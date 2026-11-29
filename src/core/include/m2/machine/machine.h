@@ -1,0 +1,64 @@
+#pragma once
+
+#include <memory>
+#include <span>
+
+#include "m2/bda/bda.h"
+#include "m2/boards/board.h"
+#include "m2/bus/address_bus.h"
+#include "m2/cde/cde.h"
+#include "m2/common/scheduler.h"
+#include "m2/cpu/ppc602.h"
+#include "m2/machine/machine_profile.h"
+
+namespace m2 {
+
+struct MachineConfig {
+    HardwareProfile profile = HardwareProfile::ConsumerFZ35S;
+    CpuExecutionMode cpu_mode = CpuExecutionMode::Interpreter;
+    u32 override_ram_bytes = 0;  // 0 = use profile default
+};
+
+/// Top-level 3DO M2 / M2X emulated machine owning the dual PowerPC 602 CPUs,
+/// Bulldog ASIC (BDA), Custom Device Engine (CDE), board expansion, memory bus,
+/// and deterministic cycle scheduler.
+class Machine {
+public:
+    explicit Machine(const MachineConfig& config = {});
+
+    void Reset();
+    void LoadBootRom(std::span<const u8> rom_bytes);
+
+    /// Advance the emulated system by one video frame (~1/60s NTSC or ~1/50s PAL).
+    void RunFrame();
+
+    [[nodiscard]] const MachineProfileSpec& ProfileSpec() const noexcept { return spec_; }
+    [[nodiscard]] u64 FrameCount() const noexcept { return frame_count_; }
+
+    [[nodiscard]] AddressBus& Bus() noexcept { return bus_; }
+    [[nodiscard]] const AddressBus& Bus() const noexcept { return bus_; }
+    [[nodiscard]] Scheduler& MasterScheduler() noexcept { return scheduler_; }
+    [[nodiscard]] Ppc602& MasterCpu() noexcept { return master_cpu_; }
+    [[nodiscard]] Ppc602& SlaveCpu() noexcept { return slave_cpu_; }
+    [[nodiscard]] Bda& Bulldog() noexcept { return bda_; }
+    [[nodiscard]] Cde& SystemCde() noexcept { return cde_; }
+    [[nodiscard]] BoardExpansion& Board() noexcept { return *board_; }
+
+    [[nodiscard]] FramebufferView CurrentFramebuffer() const noexcept {
+        return bda_.VideoUnit().Framebuffer();
+    }
+
+private:
+    MachineConfig config_;
+    MachineProfileSpec spec_;
+    Scheduler scheduler_;
+    AddressBus bus_;
+    Bda bda_;
+    Cde cde_;
+    std::unique_ptr<BoardExpansion> board_;
+    Ppc602 master_cpu_;
+    Ppc602 slave_cpu_;
+    u64 frame_count_ = 0;
+};
+
+}  // namespace m2

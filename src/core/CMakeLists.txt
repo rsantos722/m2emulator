@@ -1,0 +1,24 @@
+add_library(m2core STATIC
+  src/common/log.cpp
+  src/common/scheduler.cpp
+  src/bus/address_bus.cpp
+  src/cpu/ppc602.cpp
+  src/bda/bda.cpp
+  src/bda/triangle_engine.cpp
+  src/bda/dspp.cpp
+  src/bda/vdu.cpp
+  src/cde/cde.cpp
+  src/boards/board.cpp
+  src/media/boot_rom.cpp
+  src/machine/machine.cpp
+)
+
+target_include_directories(m2core
+  PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+target_link_libraries(m2core
+  PUBLIC
+    m2_project_options
+)

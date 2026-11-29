@@ -1,0 +1,29 @@
+# Build directories
+/build/
+/build-*/
+/out/
+/dist/
+CMakeUserPresets.json
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# User ROMs, disc images, saves, and dumps (never commit!)
+/roms/
+/bios/
+/discs/
+/userdata/
+*.iso
+*.bin
+*.cue
+*.chd
+*.img
+*.rom
+*.nvram
+*.sav
+*.trace

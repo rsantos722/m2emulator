@@ -1,0 +1,13 @@
+function(m2_add_unit_test test_name source_file)
+  add_executable(${test_name} ${source_file})
+  target_link_libraries(${test_name}
+    PRIVATE
+      m2core
+      m2_project_options
+  )
+  add_test(NAME ${test_name} COMMAND ${test_name})
+endfunction()
+
+m2_add_unit_test(test_common test_common.cpp)
+m2_add_unit_test(test_bus_and_profiles test_bus_and_profiles.cpp)
+m2_add_unit_test(test_cpu_and_machine test_cpu_and_machine.cpp)

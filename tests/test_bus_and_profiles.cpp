@@ -1,0 +1,77 @@
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+
+#include "m2/bus/memory_map.h"
+#include "m2/machine/machine.h"
+
+#define CHECK(cond)                                                                         \
+    do {                                                                                    \
+        if (!(cond)) {                                                                      \
+            std::cerr << "CHECK failed at " << __FILE__ << ":" << __LINE__ << ": " #cond    \
+                      << "\n";                                                              \
+            return EXIT_FAILURE;                                                            \
+        }                                                                                   \
+    } while (0)
+
+int main() {
+    // Consumer FZ-35S profile (8 MiB, Dual CPU)
+    {
+        m2::Machine machine(m2::MachineConfig{m2::HardwareProfile::ConsumerFZ35S});
+        CHECK(machine.Bus().Sdram().size() == m2::mem::kSdram8MiB);
+        CHECK(machine.Board().Name() == "Board::ConsumerFZ35S");
+
+        // Big-endian SDRAM read/write
+        machine.Bus().Write32(m2::mem::kSdramBase + 0x100U, 0xCAFEBABEU);
+        CHECK(machine.Bus().Read32(m2::mem::kSdramBase + 0x100U) == 0xCAFEBABEU);
+        CHECK(machine.Bus().Read8(m2::mem::kSdramBase + 0x100U) == 0xCAU);
+        CHECK(machine.Bus().Read8(m2::mem::kSdramBase + 0x103U) == 0xBEU);
+
+        // WHOAMI differentiates Master vs Slave CPU
+        CHECK(machine.Bus().Read32(m2::mem::kWhoAmIBase, m2::CpuId::Master) ==
+              m2::mem::kWhoAmIMaster);
+        CHECK(machine.Bus().Read32(m2::mem::kWhoAmIBase, m2::CpuId::Slave) ==
+              m2::mem::kWhoAmISlave);
+
+        // BDA PowerBus interrupt enable/status set & clear (+0x400)
+        machine.Bus().Write32(m2::mem::kBdaPctlBase + 0x40U, 0x01000000U);  // Enable VINT0
+        machine.Bulldog().RaiseInterrupt(0x01000000U);
+        CHECK(machine.Bulldog().HasPendingInterrupt());
+        machine.Bus().Write32(m2::mem::kBdaPctlBase + 0x450U, 0x01000000U);  // Clear status
+        CHECK(!machine.Bulldog().HasPendingInterrupt());
+
+        // CDE device ID and interrupt clear
+        CHECK(machine.Bus().Read32(m2::mem::kCdeBase + 0x00U) == 0x00010000U);
+        machine.Bus().Write32(m2::mem::kCdeBase + 0x1CU, 0x00000004U);
+        machine.Bus().Write32(m2::mem::kCdeBase + 0x18U, 0x00000004U);
+        CHECK(machine.SystemCde().HasPendingInterrupt());
+        machine.Bus().Write32(m2::mem::kCdeBase + 0x418U, 0x00000004U);
+        CHECK(!machine.SystemCde().HasPendingInterrupt());
+
+        // Boot ROM mirror at both 0x20000000 and 0xFFF00000
+        std::vector<m2::u8> rom(0x1000U, 0);
+        m2::WriteBe32(rom.data() + 0x100U, 0x60000000U);
+        machine.LoadBootRom(rom);
+        CHECK(machine.Bus().Read32(m2::mem::kBootRomBase + 0x100U) == 0x60000000U);
+        CHECK(machine.Bus().Read32(m2::mem::kPpcResetVector) == 0x60000000U);
+    }
+
+    // Konami M2 Arcade profile (8 MiB, JAMMA active-low default)
+    {
+        m2::Machine arcade(m2::MachineConfig{m2::HardwareProfile::KonamiArcade});
+        CHECK(arcade.Bus().Sdram().size() == m2::mem::kSdram8MiB);
+        CHECK(arcade.Board().Name() == "Board::KonamiM2Arcade");
+        CHECK(arcade.Bus().Read32(0x37A00020U) == 0xFFFFFFFFU);
+    }
+
+    // Panasonic M2/M2X Kiosk profile (16 MiB)
+    {
+        m2::Machine kiosk(m2::MachineConfig{m2::HardwareProfile::KioskM2X});
+        CHECK(kiosk.Bus().Sdram().size() == m2::mem::kSdram16MiB);
+        CHECK(kiosk.Board().Name() == "Board::KioskM2X");
+        kiosk.Bus().Write32(m2::mem::kBioBusExpansionBase, 0x13572468U);
+        CHECK(kiosk.Bus().Read32(m2::mem::kBioBusExpansionBase) == 0x13572468U);
+    }
+
+    return EXIT_SUCCESS;
+}
