@@ -5,11 +5,13 @@
 
 #include <iomanip>
 #include <sstream>
+#include <utility>
 
 namespace m2 {
 Ppc602::Ppc602(CpuId id, AddressBus &bus) : id_(id), bus_(bus) { Reset(); }
 void Ppc602::Reset() {
     state_ = {};
+    temporary_gpr_ = {};
     itlb_ = {};
     dtlb_ = {};
     reservation_valid_ = false;
@@ -41,12 +43,20 @@ void Ppc602::Tick(CycleCount ticks) noexcept {
         state_.decrementer_pending = true;
     state_.dec -= static_cast<u32>(ticks);
 }
+void Ppc602::WriteMsr(u32 value) {
+    if (((state_.msr ^ value) & 0x20000U) != 0)
+        for (unsigned i = 0; i < 4; ++i) std::swap(state_.gpr[i], temporary_gpr_[i]);
+    state_.msr = value;
+}
 void Ppc602::RaiseException(u32 vector, u32 cause, bool next_instruction) {
     state_.srr0 = state_.pc + (next_instruction ? 4U : 0U);
     state_.srr1 = (state_.msr & 0x87C0FFFFU) | cause;
     const u32 prefix = (state_.msr & 0x40U) != 0 ? 0xFFF00000U : state_.ibr & 0xFFFF0000U;
-    state_.msr &= ~0x00C6EF36U;
-    state_.msr = (state_.msr & ~1U) | ((state_.msr >> 16U) & 1U);
+    u32 msr = state_.msr & ~0x00C6EF36U;
+    msr = (msr & ~1U) | ((msr >> 16U) & 1U);
+    // Software TLB reload handlers use the temporary bank of r0-r3.
+    if (vector == 0x1000U || vector == 0x1100U || vector == 0x1200U) msr |= 0x20000U;
+    WriteMsr(msr);
     state_.pc = prefix | vector;
     reservation_valid_ = false;
     fault_ = true;

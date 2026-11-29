@@ -47,9 +47,15 @@ void Vdu::AdvanceCycles(CycleCount cpu_cycles) noexcept {
             current_line_ = 0;
             field_parity_ ^= 1U;
         }
-        if (on_interrupt_) {
-            if ((vint_ & 0x80000000U) && current_line_ == ((vint_ >> 20U) & 0x7ffU)) on_interrupt_(0x01000000U);
-            if ((vint_ & 0x8000U) && current_line_ == ((vint_ >> 4U) & 0x7ffU)) on_interrupt_(0x00800000U);
+        // VINT bits are latched status, not comparator enables. The OS clears
+        // them after each field and expects the next comparison to reassert.
+        if (current_line_ == ((vint_ >> 20U) & 0x7ffU)) {
+            vint_ |= 0x80000000U;
+            if (on_interrupt_) on_interrupt_(0x01000000U);
+        }
+        if (current_line_ == ((vint_ >> 4U) & 0x7ffU)) {
+            vint_ |= 0x8000U;
+            if (on_interrupt_) on_interrupt_(0x00800000U);
         }
     }
 }
@@ -172,7 +178,13 @@ u32 Vdu::Read32(PhysAddr offset, CpuId) {
 void Vdu::Write32(PhysAddr offset, u32 value, CpuId) {
     switch (offset) {
         case 0x0004U: vint_ = value; break;
-        case 0x0404U: vint_ &= ~value; break;
+        case 0x0404U:
+            vint_ &= ~value;
+            if (on_interrupt_clear_) {
+                if (value & 0x80000000U) on_interrupt_clear_(0x01000000U);
+                if (value & 0x8000U) on_interrupt_clear_(0x00800000U);
+            }
+            break;
         case 0x0008U: vdc0_ = value; break;
         case 0x000CU: vdc1_ = value; break;
         case 0x0010U: fv0a_ = value; break;

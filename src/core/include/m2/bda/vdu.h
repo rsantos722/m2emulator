@@ -28,6 +28,7 @@ public:
     explicit Vdu(AddressBus& bus);
 
     void SetInterruptCallback(std::function<void(u32)> cb) { on_interrupt_ = std::move(cb); }
+    void SetInterruptClearCallback(std::function<void(u32)> cb) { on_interrupt_clear_ = std::move(cb); }
     void Reset(bool pal = false);
 
     /// Advance the video raster by `cpu_cycles` (updates VLOC scanline & field bit).
@@ -54,6 +55,7 @@ private:
     static constexpr CycleCount kPalCyclesPerLine = 4260U;
 
     std::function<void(u32)> on_interrupt_;
+    std::function<void(u32)> on_interrupt_clear_;
     AddressBus& bus_;
     bool pal_ = false;
     u32 width_ = kDefaultWidth;

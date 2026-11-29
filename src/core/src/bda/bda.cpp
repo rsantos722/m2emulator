@@ -5,6 +5,7 @@
 namespace m2 {
 
 Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus) {
+    vdu_.SetInterruptClearCallback([this](u32 mask) { ClearInterrupt(mask); });
     vdu_.SetInterruptCallback([this](u32 mask) { RaiseInterrupt(mask); });
     Reset(mem::kSdram8MiB, false);
 }

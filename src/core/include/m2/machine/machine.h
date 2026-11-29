@@ -40,6 +40,8 @@ public:
     /// Load a debug-ROM `DebuggerInfo` block (e.g. `dbinfo.flash`) at top of SDRAM.
     void LoadDebugInfo(std::span<const u8> dbinfo_bytes);
 
+    void SetHostFsRoot(std::filesystem::path root);
+    void QueueConsoleCommand(std::string command);
     void SetConsoleCallback(ConsoleCallback callback);
 
     /// Advance the emulated system by `cpu_cycles` cycles (stepping CPUs, VDU, scheduler).

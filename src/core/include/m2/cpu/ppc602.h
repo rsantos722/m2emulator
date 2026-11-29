@@ -84,6 +84,8 @@ class Ppc602 {
         bool protection_only = false;
     };
     std::array<TlbEntry, 32> itlb_{}, dtlb_{};
+    std::array<u32, 4> temporary_gpr_{};
+    void WriteMsr(u32 value);
     bool reservation_valid_ = false;
     u32 reservation_address_ = 0;
     u64 reservation_generation_ = 0;

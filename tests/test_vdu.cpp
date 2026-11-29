@@ -50,14 +50,15 @@ int main() {
     // Null and malformed lists must blank and terminate without host reads.
     vdu.Write32(0x10, list + 48); vdu.Write32(0x14, 0xffffffff); vdu.RenderFrame(); fb = vdu.Framebuffer();
     for (u32 i = 0; i < 640U * 480U; ++i) CHECK(fb.rgba8888[i] == 0xff000000);
-    vdu.Write32(4, 0x80008000U | (1U << 20U) | (2U << 4U));
+    vdu.Write32(4, (1U << 20U) | (2U << 4U));
     vdu.AdvanceCycles(4237); CHECK((machine.Bulldog().Read32(0x10050) & 0x01800000) == 0x01000000);
     vdu.AdvanceCycles(4237); CHECK((machine.Bulldog().Read32(0x10050) & 0x01800000) == 0x01800000);
     machine.Bulldog().Write32(0x10450, 0x01800000);
     vdu.Write32(0x404, 0x80008000);
     CHECK((vdu.Read32(4) & 0x80008000) == 0);
-    vdu.AdvanceCycles(4237U * 263U);
     CHECK((machine.Bulldog().Read32(0x10050) & 0x01800000) == 0);
+    vdu.AdvanceCycles(4237U * 263U);
+    CHECK((machine.Bulldog().Read32(0x10050) & 0x01800000) == 0x01800000); // comparators rearm after acknowledgement
     // Monitor protocol: ask cause, accept lifecycle events, preserve faults.
     auto& bridge = machine.DebugBridge();
     constexpr u32 info = 0x407fff00, in = 0x40003000, out = 0x40004000;

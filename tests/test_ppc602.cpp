@@ -494,5 +494,29 @@ int main() {
     s.msr = 0x2200;
     f.Exec((18U << 26U) | 8U);
     CHECK(s.pc == 0xD00 && s.srr0 == code + 8);
+    // TLB reload vectors run with banked r0-r3; rfi and mtmsr restore
+    // interrupted arguments, even when a newly loaded module misses the ITLB.
+    for (const u32 vector : {0x1000U, 0x1100U, 0x1200U}) {
+        Fixture reload;
+        auto& regs = reload.cpu.MutableState();
+        regs.msr = 0;
+        for (unsigned i = 0; i < 4; ++i) regs.gpr[i] = 0xabc00000U + i;
+        regs.pc = code;
+        reload.cpu.RaiseException(vector);
+        CHECK((regs.msr & 0x20000U) != 0);
+        for (unsigned i = 0; i < 4; ++i) {
+            CHECK(regs.gpr[i] == 0);
+            reload.Exec(D(14, i, 0, 100U + i));
+        }
+        reload.Exec((19U << 26U) | (50U << 1U)); // rfi
+        CHECK(regs.pc == code && (regs.msr & 0x20000U) == 0);
+        for (unsigned i = 0; i < 4; ++i) CHECK(regs.gpr[i] == 0xabc00000U + i);
+        regs.gpr[5] = 0x20000U;
+        reload.Exec(X(146, 5, 0, 0)); // mtmsr: explicit bank selection
+        for (unsigned i = 0; i < 4; ++i) CHECK(regs.gpr[i] == 100U + i);
+        regs.gpr[5] = 0;
+        reload.Exec(X(146, 5, 0, 0));
+        for (unsigned i = 0; i < 4; ++i) CHECK(regs.gpr[i] == 0xabc00000U + i);
+    }
     return EXIT_SUCCESS;
 }

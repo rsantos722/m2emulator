@@ -99,6 +99,9 @@ void Machine::LoadDebugInfo(std::span<const u8> dbinfo_bytes) {
     WriteDebugInfoToSdram();
 }
 
+void Machine::SetHostFsRoot(std::filesystem::path root) { bridgit_.SetHostFsRoot(std::move(root)); }
+void Machine::QueueConsoleCommand(std::string command) { bridgit_.QueueConsoleCommand(std::move(command)); }
+
 void Machine::SetConsoleCallback(ConsoleCallback callback) {
     console_cb_ = std::move(callback);
     cde_.SetConsoleCallback(console_cb_);

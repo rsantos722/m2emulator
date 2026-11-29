@@ -79,7 +79,7 @@ int main() {
     m.Bus().Write32(request + 20, 2); send();
     CHECK(m.Bus().Read32(reply + 4) == 0xffffffff);
     m.Bus().Write8(request + 1, 2); send(); // no host filesystem attached
-    CHECK(m.Bus().Read32(reply + 4) == 0xffffffff);
+    CHECK((m.Bus().Read32(reply + 4) & 0x80000000U) != 0);
     // CDE mask, BDA mask, external exception, and source deassertion.
     cd.Write32(0x1c, 0x400);
     m.Bulldog().Write32(0x10040, 8);

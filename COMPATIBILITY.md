@@ -23,7 +23,7 @@ Progress tracker for known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmw
 | Panasonic FZ-35S Boot ROM | `ConsumerFZ35S` / `KioskM2X` | `Nothing` | |
 | Panasonic FZ-21S / FZ-21S1 Boot ROM | `KioskM2X` | `Nothing` | |
 | Konami M2 Boot ROMs (`BOOTROM.8Q`) | `KonamiArcade` | `Nothing` | Per-game 16 Mbit MaskROMs |
-| Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | Mounts /rom, /CD-ROM and /CD-ROM_1; executes shell startup through date/eventbroker and controlport/eventport driver loading |
+| Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | Mounts /rom, /CD-ROM, /CD-ROM_1 and read-only /remote; executes queued shell commands and SDK binaries |
 | Portfolio OS (other v2.7 / v3.0 / v3.1 builds) — Kernel & Shell | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Other builds not tested |
 | Portfolio OS — Storage Manager (`storagemgr`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
 | Portfolio OS — Eject Disk (`EjectDisk`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
@@ -105,7 +105,7 @@ Individual sample applications from the dumped Portfolio OS v3.0 / M2 SDK source
 
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
-| `graphics/graphicsfolio/basicview` | Minimal VDU / VDL view creation | `Nothing` | Good first VDU test |
+| `graphics/graphicsfolio/basicview` | Minimal VDU / VDL view creation | `Playable` | Displays blue RGB555 view, waits 300 VBLs and exits normally; bottom two scanlines black |
 | `graphics/graphicsfolio/autosizeview` | Automatic view sizing | `Nothing` | |
 | `graphics/graphicsfolio/dbuf` | Double-buffered VBlank swapping | `Nothing` | |
 | `graphics/graphicsfolio/manyview` | Multiple stacked VDL views | `Nothing` | |
@@ -159,6 +159,11 @@ Individual sample applications from the dumped Portfolio OS v3.0 / M2 SDK source
 | `assembly/numbers` | PPC602 arithmetic / formatting | `Nothing` | |
 | `kernel` samples | `UserExceptions`, `msgpassing`, `signals`, `timerread`, `timersleep`, `fasttiming`, `metronome`, `memdebug` | `Nothing` | Core kernel / timer / exception bring-up |
 | `eventbroker/EventBrokerTests` | Control Port / gamepad input events | `Nothing` | |
-| `filesystem` samples | `ls`, `type`, `walker` | `Nothing` | OperaFS / File Folio bring-up |
+| `filesystem/ls` | Directory listing | `Playable` | Prebuilt FileSystem/ls lists /remote; shell ls lists /CD-ROM and /remote |
+| `filesystem` samples | `type`, `walker` | `Nothing` | |
 | `misc/dbgconsole` | Debug serial console I/O | `Nothing` | |
-| `misc/compression` | Compression folio tests | `Nothing` | |
+| `misc/compression` | Compression folio tests | `Playable` | 603-word input compresses to 513 words and decompresses identically |
+| `kernel/argpassing` | Thread argument passing | `Playable` | Child receives arguments 123 and 456 |
+| `Tests/Kernel/setjmp` | Nonlocal jumps | `Playable` | Initial setjmp succeeds; longjmp returns 107 |
+| `Tests/Math/f16_muldiv` | Float and fixed-point arithmetic | `Playable` | Inputs 3.5 and 2 produce product 7 and quotient 1.75 for all three paths |
+| `Tests/MP/testMP` | Multiprocessor dispatch | `Boots` | Loads mp.driver; no test completion output through 1000 frames |

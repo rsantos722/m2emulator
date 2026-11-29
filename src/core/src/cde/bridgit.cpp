@@ -1,6 +1,10 @@
 #include "m2/cde/bridgit.h"
 
 #include <string>
+#include <algorithm>
+#include <fstream>
+#include <limits>
+#include <vector>
 
 #include "m2/bus/address_bus.h"
 
@@ -15,10 +19,14 @@ void Bridgit::Reset(PhysAddr debugger_info_addr) {
     misc_reg_ = 0;
     monitor_query_ = false;
     host_cycles_ = 0;
+    host_tokens_.clear();
+    next_token_ = 1;
+    console_requests_.clear();
 }
 
 void Bridgit::AdvanceCycles(CycleCount cycles) {
     ServiceMonitor();
+    ServiceConsole();
     // Host latency is deliberately nonzero: an inline reply can complete an
     // IOReq while Portfolio still marks it IO_INTERNAL during dispatch.
     if (host_cycles_ == 0) return;
@@ -28,13 +36,21 @@ void Bridgit::AdvanceCycles(CycleCount cycles) {
 }
 
 void Bridgit::ServiceHost() {
-    // Service the debug-ROM mailbox. Host filesystem requests fail
-    // explicitly; HOST_CD exposes the same read-only mounted image.
+    // The shared receive channel must remain intact until the guest consumes it.
     if (const u8* info = bus_.SdramPointer(debugger_info_addr_, 0x20U)) {
         if (ReadBe32(info) != kDebuggerMagic) { return; }
         u8* request = bus_.SdramPointer(ReadBe32(info + 0x18), 32);
         u8* reply = bus_.SdramPointer(ReadBe32(info + 0x10), 32);
-        if (request && reply) {
+        if (request && reply && request[0]) {
+            if (reply[0]) { host_cycles_ = 64; return; }
+            if (request[1] == 6 && request[2] == 0) {
+                std::array<u8, 32> pending{};
+                std::copy_n(request, 32, pending.begin());
+                console_requests_.push_back(pending);
+                request[0] = 0;
+                ServiceConsole();
+                return;
+            }
             for (unsigned i = 0; i < 32; ++i) reply[i] = 0;
             reply[1] = request[1]; reply[2] = request[2];
             u32 error = 0xffffffffU;
@@ -61,12 +77,175 @@ void Bridgit::ServiceHost() {
                     }
                 } else if (command == 2) error = 0;
             }
+            if (request[1] == 2) {
+                ServiceFileSystem(request, reply);
+                error = ReadBe32(reply + 4);
+                actual = ReadBe32(reply + 8);
+            }
             WriteBe32(reply + 4, error);
             WriteBe32(reply + 8, actual);
             WriteBe32(reply + 28, ReadBe32(request + 28));
             request[0] = 0; reply[0] = 1;
         }
     }
+}
+
+void Bridgit::SetHostFsRoot(std::filesystem::path root) {
+    std::error_code ec;
+    host_root_ = root.empty() ? std::filesystem::path{} : std::filesystem::canonical(root, ec);
+    if (ec || !std::filesystem::is_directory(host_root_, ec)) host_root_.clear();
+    host_tokens_.clear();
+    next_token_ = 1;
+}
+
+void Bridgit::QueueConsoleCommand(std::string command) {
+    console_commands_.push_back(std::move(command));
+}
+
+void Bridgit::ServiceConsole() {
+    if (console_requests_.empty() || console_commands_.empty()) return;
+    const u8* info = bus_.SdramPointer(debugger_info_addr_, 32);
+    if (!info || ReadBe32(info) != kDebuggerMagic) return;
+    u8* reply = bus_.SdramPointer(ReadBe32(info + 16), 32);
+    if (!reply || reply[0]) return;
+    const auto& request = console_requests_.front();
+    const u32 capacity = ReadBe32(request.data() + 16);
+    u8* dst = bus_.SdramPointer(ReadBe32(request.data() + 12), capacity);
+    std::fill_n(reply, 32, u8{0});
+    reply[1] = 6;
+    WriteBe32(reply + 28, ReadBe32(request.data() + 28));
+    if (!dst || capacity == 0 || console_commands_.front().size() > capacity) {
+        WriteBe32(reply + 4, 0xffffffffU);
+    } else {
+        const auto& command = console_commands_.front();
+        std::copy(command.begin(), command.end(), dst);
+        WriteBe32(reply + 8, static_cast<u32>(command.size()));
+        console_commands_.pop_front();
+    }
+    console_requests_.pop_front();
+    reply[0] = 1;
+}
+
+void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
+    // Portfolio file-folio errors: MakeFErr(ER_SEVERE, ER_C_NSTND, code).
+    constexpr u32 file_error = 0x80000000U | (42U << 25U) | ((42U * 64U + 55U) << 13U) | (2U << 11U) | 0x100U;
+    constexpr u32 block_size = 8192;
+    u32 error = file_error | 1U; // FILE_ERR_NOFILE, including directory end
+    u32 actual = 0;
+    const u8 command = request[2];
+    const u32 token = ReadBe32(request + 24);
+    const u32 offset = ReadBe32(request + 20);
+    const u32 length = ReadBe32(request + 16);
+    u8* dst = length ? bus_.SdramPointer(ReadBe32(request + 12), length) : nullptr;
+    const auto copy_result = [&](const u8* data, std::size_t size) {
+        if (!dst) { error = file_error | 7U; return; }
+        actual = static_cast<u32>(std::min<std::size_t>(length, size));
+        std::copy_n(data, actual, dst);
+        error = 0;
+    };
+    try {
+        if (host_root_.empty()) { WriteBe32(reply + 4, error); return; }
+        if (command == 0) {
+            if (offset == 0) {
+                constexpr u8 name[]{'r','e','m','o','t','e',0};
+                copy_result(name, sizeof(name));
+                if (!error) {
+                    host_tokens_[next_token_] = host_root_;
+                    WriteBe32(reply + 12, next_token_++);
+                }
+            }
+        } else if (const auto it = host_tokens_.find(token); it != host_tokens_.end()) {
+            // Revalidate canonical paths at use time, including symlink targets.
+            const auto confined = [&](const std::filesystem::path& path) {
+                const auto canonical = std::filesystem::canonical(path);
+                auto root_it = host_root_.begin();
+                auto path_it = canonical.begin();
+                for (; root_it != host_root_.end(); ++root_it, ++path_it)
+                    if (path_it == canonical.end() || *root_it != *path_it) return std::filesystem::path{};
+                return canonical;
+            };
+            auto path = confined(it->second);
+            if (path.empty()) { WriteBe32(reply + 4, error); return; }
+            if (command == 2 || command == 16) {
+                host_tokens_.erase(it);
+                error = 0;
+            } else if (command == 1 || command == 6 || command == 7 || command == 11) {
+                if (command == 1 || command == 6) {
+                    const u32 size = ReadBe32(request + 8);
+                    const u8* name = size && size <= 256 ? bus_.SdramPointer(ReadBe32(request + 4), size) : nullptr;
+                    if (!name) { WriteBe32(reply + 4, file_error | 7U); return; }
+                    const auto end = std::find(name, name + size, u8{0});
+                    if (end == name + size) { WriteBe32(reply + 4, file_error | 4U); return; }
+                    const std::string component(reinterpret_cast<const char*>(name), static_cast<std::size_t>(end - name));
+                    const std::filesystem::path child(component);
+                    if (child.is_absolute()) { WriteBe32(reply + 4, error); return; }
+                    path = confined(path / child);
+                } else if (command == 7) {
+                    std::vector<std::filesystem::path> entries;
+                    for (const auto& entry : std::filesystem::directory_iterator(path)) entries.push_back(entry.path());
+                    std::sort(entries.begin(), entries.end());
+                    if (offset == 0 || offset > entries.size()) { WriteBe32(reply + 4, error); return; }
+                    path = confined(entries[offset - 1]);
+                }
+                if (path.empty()) { WriteBe32(reply + 4, error); return; }
+                const bool directory = std::filesystem::is_directory(path);
+                if (!directory && !std::filesystem::is_regular_file(path)) { WriteBe32(reply + 4, error); return; }
+                if (command == 1) {
+                    host_tokens_[next_token_] = path;
+                    WriteBe32(reply + 12, next_token_++);
+                    error = 0;
+                } else {
+                    const auto size = directory ? 0U : std::filesystem::file_size(path);
+                    if (size > std::numeric_limits<u32>::max()) { WriteBe32(reply + 4, file_error | 7U); return; }
+                    const u32 bytes = static_cast<u32>(size);
+                    const u32 blocks = static_cast<u32>((size + block_size - 1) / block_size);
+                    const u32 flags = directory ? 0x2bU : 2U;
+                    std::array<u8, 80> data{};
+                    if (command == 11) { // FileStatus (40-byte DeviceStatus prefix)
+                        data[0] = 4; data[2] = 3;
+                        WriteBe32(data.data() + 4, 68);
+                        WriteBe32(data.data() + 8, block_size);
+                        WriteBe32(data.data() + 12, blocks);
+                        WriteBe32(data.data() + 40, bytes);
+                        WriteBe32(data.data() + 48, flags);
+                        WriteBe32(data.data() + 52, directory ? 0x2a646972U : 0x20202020U);
+                        copy_result(data.data(), 68);
+                    } else {
+                        WriteBe32(data.data(), flags);
+                        WriteBe32(data.data() + 8, directory ? 0x2a646972U : 0x20202020U);
+                        WriteBe32(data.data() + 12, block_size);
+                        WriteBe32(data.data() + 16, bytes);
+                        WriteBe32(data.data() + 20, blocks);
+                        const auto name = path.filename().string();
+                        std::copy_n(name.begin(), std::min<std::size_t>(name.size(), 31), data.begin() + 36);
+                        copy_result(data.data(), data.size());
+                    }
+                }
+            } else if (command == 9) {
+                if (dst && std::filesystem::is_regular_file(path)) {
+                    std::ifstream file(path, std::ios::binary);
+                    file.seekg(static_cast<std::streamoff>(static_cast<u64>(offset) * block_size));
+                    std::fill_n(dst, length, u8{0});
+                    file.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(length));
+                    if (!file.bad()) { actual = static_cast<u32>(file.gcount()); error = 0; }
+                }
+            } else if (command == 12) {
+                std::array<u8, 104> data{};
+                // Only report block size and mount name; no invented free space.
+                WriteBe32(data.data(), 0x28);
+                constexpr char mount_name[] = "remote";
+                std::copy_n(mount_name, 7, data.begin() + 44);
+                WriteBe32(data.data() + 84, block_size);
+                copy_result(data.data(), data.size());
+            } else {
+                error = file_error | 12U; // FILE_ERR_READONLY for mutations
+            }
+        }
+    } catch (const std::filesystem::filesystem_error&) {
+        error = file_error | 1U;
+    }
+    WriteBe32(reply + 4, error);
+    WriteBe32(reply + 8, actual);
 }
 
 // The debug OS stops on every module/task notification even without a GUI

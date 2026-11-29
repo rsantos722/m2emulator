@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <iostream>
 #include <string_view>
+#include <string>
 #include <vector>
 
 #include "m2/machine/machine.h"
@@ -19,6 +20,8 @@ void PrintUsage() {
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
         << "  --disc <path>                             ISO-2048 disc image\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
+        << "  --remote <dir>                            Read-only /remote host filesystem\n"
+        << "  --cmd <line>                              Queue shell command (repeatable)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
         << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
         << "  --steps <N>                               Execute N CPU cycles instead of frames\n"
@@ -70,6 +73,8 @@ int main(int argc, char** argv) {
     std::filesystem::path dbinfo_path;
     std::filesystem::path disc_path;
     std::filesystem::path dump_path;
+    std::filesystem::path remote_path;
+    std::vector<std::string> commands;
     m2::u64 frames_to_run = 1;
     m2::u64 steps_to_run = 0;
     bool use_steps = false;
@@ -97,6 +102,8 @@ int main(int argc, char** argv) {
             rom_path = argv[++i];
             continue;
         }
+        if (arg == "--remote" && (i + 1) < argc) { remote_path = argv[++i]; continue; }
+        if (arg == "--cmd" && (i + 1) < argc) { commands.emplace_back(argv[++i]); continue; }
         if (arg == "--dump-frame" && (i + 1) < argc) { dump_path = argv[++i]; continue; }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--dbinfo" && (i + 1) < argc) {
@@ -160,6 +167,15 @@ int main(int argc, char** argv) {
         if (!disc->Load(disc_path, error)) { std::cerr << error << "\n"; return EXIT_FAILURE; }
         machine.MountDisc(std::move(disc));
     }
+    if (!remote_path.empty()) {
+        std::error_code error;
+        if (!std::filesystem::is_directory(remote_path, error)) {
+            std::cerr << "Invalid remote directory: " << remote_path << "\n";
+            return EXIT_FAILURE;
+        }
+        machine.SetHostFsRoot(remote_path);
+    }
+    for (auto& command : commands) machine.QueueConsoleCommand(std::move(command));
     if (trace_mmio) {
         machine.Bus().SetMmioTraceCallback(
             [](m2::CpuId cpu, m2::PhysAddr addr, m2::u32 value, m2::u8 width, bool is_write) {

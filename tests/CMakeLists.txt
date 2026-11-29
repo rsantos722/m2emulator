@@ -16,3 +16,5 @@ m2_add_unit_test(test_ppc602 test_ppc602.cpp)
 m2_add_unit_test(test_disc_and_interrupts test_disc_and_interrupts.cpp)
 
 m2_add_unit_test(test_vdu test_vdu.cpp)
+
+m2_add_unit_test(test_bridgit_host test_bridgit_host.cpp)

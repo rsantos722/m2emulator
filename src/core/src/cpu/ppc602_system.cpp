@@ -222,7 +222,7 @@ bool Ppc602::ExecuteSystem(u32 op) {
         }
         if (xo == 50) {
             if (!privileged()) {
-                state_.msr = state_.srr1 & 0x87C0FFFFU;
+                WriteMsr(state_.srr1 & 0x87C0FFFFU);
                 state_.pc = state_.srr0 & ~3U;
                 fault_ = true;
             }
@@ -307,7 +307,7 @@ bool Ppc602::ExecuteSystem(u32 op) {
         return true;
     case 146:
         if (!privileged())
-            state_.msr = state_.gpr[d];
+            WriteMsr(state_.gpr[d]);
         return true;
     case 596: // esa: enter supervisor access, retaining state for dsa.
         state_.esasrr = ((state_.msr & 0x8000U) ? 1U : 0U) |

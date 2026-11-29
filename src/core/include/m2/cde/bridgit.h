@@ -1,6 +1,11 @@
 #pragma once
 
 #include <functional>
+#include <array>
+#include <deque>
+#include <filesystem>
+#include <map>
+#include <string>
 #include <memory>
 #include "m2/media/disc_image.h"
 #include <string_view>
@@ -22,6 +27,8 @@ public:
     explicit Bridgit(AddressBus& bus);
 
     void MountDisc(std::shared_ptr<const DiscImage> disc) { disc_ = std::move(disc); }
+    void SetHostFsRoot(std::filesystem::path root);
+    void QueueConsoleCommand(std::string command);
     void Reset(PhysAddr debugger_info_addr = 0x407FFF00U);
     void SetConsoleCallback(ConsoleCallback cb) { on_console_ = std::move(cb); }
 
@@ -44,6 +51,13 @@ private:
     bool monitor_query_ = false;
     CycleCount host_cycles_ = 0;
     void ServiceHost();
+    void ServiceConsole();
+    void ServiceFileSystem(const u8* request, u8* reply);
+    std::filesystem::path host_root_;
+    std::map<u32, std::filesystem::path> host_tokens_;
+    u32 next_token_ = 1;
+    std::deque<std::string> console_commands_;
+    std::deque<std::array<u8, 32>> console_requests_;
     ConsoleCallback on_console_;
 };
 
