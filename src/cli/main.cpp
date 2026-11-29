@@ -20,6 +20,7 @@ void PrintUsage() {
         << "  --disc <path>                             ISO-2048 disc image\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
+        << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
         << "  --steps <N>                               Execute N CPU cycles instead of frames\n"
         << "  --diag-port                               Simulate diagnostic serial terminal attached\n"
         << "  --trace-mmio                              Log MMIO reads and writes to stderr\n"
@@ -68,6 +69,7 @@ int main(int argc, char** argv) {
     std::filesystem::path rom_path;
     std::filesystem::path dbinfo_path;
     std::filesystem::path disc_path;
+    std::filesystem::path dump_path;
     m2::u64 frames_to_run = 1;
     m2::u64 steps_to_run = 0;
     bool use_steps = false;
@@ -95,6 +97,7 @@ int main(int argc, char** argv) {
             rom_path = argv[++i];
             continue;
         }
+        if (arg == "--dump-frame" && (i + 1) < argc) { dump_path = argv[++i]; continue; }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--dbinfo" && (i + 1) < argc) {
             dbinfo_path = argv[++i];
@@ -176,6 +179,18 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (!dump_path.empty()) {
+        machine.Bulldog().VideoUnit().RenderFrame();
+        const auto fb = machine.CurrentFramebuffer();
+        std::ofstream out(dump_path, std::ios::binary);
+        out << "P6\n" << fb.width << ' ' << fb.height << "\n255\n";
+        for (std::size_t i = 0; i < static_cast<std::size_t>(fb.width) * fb.height; ++i) {
+            const auto color = fb.rgba8888[i];
+            const char rgb[3]{static_cast<char>(color >> 16U), static_cast<char>(color >> 8U), static_cast<char>(color)};
+            out.write(rgb, 3);
+        }
+        if (!out) { std::cerr << "Failed to write framebuffer: " << dump_path << "\n"; return EXIT_FAILURE; }
+    }
     const auto& spec = machine.ProfileSpec();
     std::cout << "\nProfile: " << spec.name << " (" << (spec.sdram_bytes / (1024U * 1024U))
               << " MiB SDRAM, " << (spec.dual_cpu ? "Dual" : "Single") << " PPC602)\n"

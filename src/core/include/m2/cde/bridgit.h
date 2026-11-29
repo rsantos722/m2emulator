@@ -26,6 +26,8 @@ public:
     void SetConsoleCallback(ConsoleCallback cb) { on_console_ = std::move(cb); }
 
     [[nodiscard]] std::string_view Name() const noexcept override { return "Bridgit"; }
+    void ServiceMonitor();
+    void AdvanceCycles(CycleCount cycles);
     u32 Read32(PhysAddr offset, CpuId requester = CpuId::Master) override;
     void Write32(PhysAddr offset, u32 value, CpuId requester = CpuId::Master) override;
 
@@ -39,6 +41,9 @@ private:
     u32 int_status_ = 0;
     u32 int_enable_ = 0;
     u32 misc_reg_ = 0;
+    bool monitor_query_ = false;
+    CycleCount host_cycles_ = 0;
+    void ServiceHost();
     ConsoleCallback on_console_;
 };
 

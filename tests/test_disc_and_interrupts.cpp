@@ -39,7 +39,7 @@ int main() {
     CHECK((cd.Read32(0x18) & 0x18) == 0);
     cd.Write32(0x308, 0x40001000); cd.Write32(0x30c, 2344);
     cd.Write32(0x318, 0x40002000); cd.Write32(0x31c, 2344);
-    cd.Write32(0x300, 0xe0);
+    cd.Write32(0x300, 0xc0);
     cd.Write32(0x28, 8); cd.Write32(0x28, 3);
     cd.AdvanceCycles(444444);
     CHECK((cd.Read32(0x18) & 0x400) != 0);
@@ -57,7 +57,13 @@ int main() {
     constexpr u32 info = 0x407fff00, request = 0x40003000, reply = 0x40003100;
     m.Bus().Write32(info, 0xe36ca3c8);
     m.Bus().Write32(info + 0x10, reply); m.Bus().Write32(info + 0x18, request);
-    auto send = [&]() { m.DebugBridge().Write32(0x34, 0x00818000); };
+    auto send = [&]() {
+        m.Bus().Write8(request, 1); m.Bus().Write8(reply, 0);
+        m.DebugBridge().Write32(0x34, 0x00818000);
+        m.DebugBridge().AdvanceCycles(4095);
+        if (m.Bus().Read8(request) != 1 || m.Bus().Read8(reply) != 0) std::abort();
+        m.DebugBridge().AdvanceCycles(1);
+    };
     m.Bus().Write8(request, 1); m.Bus().Write8(request + 1, 5); m.Bus().Write8(request + 2, 0);
     send();
     CHECK(m.Bus().Read8(request) == 0 && m.Bus().Read8(reply) == 1);

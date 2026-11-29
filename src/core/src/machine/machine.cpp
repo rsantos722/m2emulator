@@ -131,6 +131,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
                 ProcessPendingResets();
             }
         }
+        bridgit_.AdvanceCycles(slice);
         cde_.AdvanceCycles(slice);
         bda_.VideoUnit().AdvanceCycles(slice);
         scheduler_.AdvanceBy(slice);

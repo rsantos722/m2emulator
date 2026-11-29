@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "m2/bus/address_bus.h"
+
 namespace m2 {
 
 Vdu::Vdu(AddressBus& bus) : bus_(bus) {
@@ -27,7 +29,7 @@ void Vdu::Reset(bool pal) {
     dmt1_ = 0;
     lfsr_ = 0;
     vrst_ = 3U;
-    framebuffer_.assign(static_cast<std::size_t>(width_) * height_, 0xFF10141CU);
+    framebuffer_.assign(static_cast<std::size_t>(width_) * height_, 0xFF000000U);
 }
 
 void Vdu::AdvanceCycles(CycleCount cpu_cycles) noexcept {
@@ -53,8 +55,98 @@ void Vdu::AdvanceCycles(CycleCount cpu_cycles) noexcept {
 }
 
 void Vdu::RenderFrame() {
-    (void)bus_;
-    std::fill(framebuffer_.begin(), framebuffer_.end(), 0xFF10141CU);
+    // Present both interlaced fields from the current guest lists. Coordinates
+    // exclude the encoder's horizontal delay and the 16-line vertical porch.
+    height_ = pal_ ? 576U : kDefaultHeight;
+    framebuffer_.assign(static_cast<std::size_t>(width_) * height_, 0xFF000000U);
+    if (vrst_ != 0) return;
+    for (u32 field = 0; field < 2U; ++field) {
+        u32 list = field == 0 ? fv0a_ : fv1a_;
+        u32 lower = 0, upper = 0;
+        u32 av = avdi_, lc = vdli_;
+        u32 dc[2]{vdc0_, vdc1_};
+        u32 line = 0;
+        const u32 limit = pal_ ? kPalLinesPerField : kNtscLinesPerField;
+        // Bound even malformed, circular zero-line lists to one field.
+        for (u32 entry = 0; entry < limit && line < limit; ++entry) {
+            const u8* header = bus_.SdramPointer(list, 16);
+            if (!header || (list & 3U) != 0) break;
+            const u32 dma = ReadBe32(header);
+            if ((dma & 0x10000U) != 0) lower = ReadBe32(header + 4);
+            if ((dma & 0x8000U) != 0) upper = ReadBe32(header + 8);
+            const u32 next = ReadBe32(header + 12);
+            const u32 words = (dma >> 9U) & 63U;
+            if (words < 4U) break;
+            const u8* control = bus_.SdramPointer(list, static_cast<std::size_t>(words) * 4U);
+            if (!control) break;
+            for (u32 w = 4; w < words; ++w) {
+                const u32 cmd = ReadBe32(control + w * 4U);
+                switch (cmd & 0xE0000000U) {
+                    case 0x80000000U: {
+                        auto& dest = dc[(cmd >> 28U) & 1U];
+                        for (const auto shift : {17U, 15U, 11U, 9U}) {
+                            const u32 ctl = (cmd >> shift) & 3U;
+                            const u32 bit = shift == 17U ? 25U : shift == 15U ? 24U : shift == 11U ? 22U : 21U;
+                            if (ctl < 2U) dest = (dest & ~(1U << bit)) | (ctl << bit);
+                        }
+                        break;
+                    }
+                    case 0xA0000000U:
+                        if (cmd & 0x20000U) av = (av & ~0xFFE00000U) | (((cmd >> 18U) & 0x7FFU) << 21U);
+                        if (cmd & 0x20U) av = (av & ~0x3FF80U) | (((cmd >> 6U) & 0x7FFU) << 7U);
+                        if (cmd & 4U) av = (av & ~8U) | ((cmd & 16U) >> 1U);
+                        if (cmd & 2U) av = (av & ~4U) | ((cmd & 8U) >> 1U);
+                        break;
+                    case 0xC0000000U:
+                        if (cmd & 0x1000U) lc = (lc & ~0x04000000U) | ((cmd & 0x800000U) << 3U);
+                        if (cmd & 0x2000U) lc = (lc & ~0x10000000U) | ((cmd & 0x02000000U) << 3U);
+                        break;
+                    default: break;
+                }
+            }
+            const u32 count = dma & 511U;
+            // NLINES=0 holds this entry until the next field (null VDL).
+            const u32 end = count == 0 ? limit : std::min(limit, line + count);
+            const u32 stride = (dma >> 24U) * 32U;
+            const u32 pixels = (av >> 7U) & 0x7FFU;
+            const u32 pixel_bytes = (lc & 0x04000000U) ? 4U : 2U;
+            const u32 scale = (av & 8U) ? 2U : 1U;
+            const int left = static_cast<int>(av >> 21U) - 112;
+            auto pixel = [&](u32 address, u32 x) -> u32 {
+                const u8* src = bus_.SdramPointer(address + x * pixel_bytes, pixel_bytes);
+                if (!src) return 0U;
+                if (pixel_bytes == 4U) return ReadBe32(src) & 0xFFFFFFU;
+                const u32 rgb = ReadBe16(src);
+                const auto expand = [](u32 v) { return (v << 3U) | (v >> 2U); };
+                return (expand((rgb >> 10U) & 31U) << 16U) |
+                       (expand((rgb >> 5U) & 31U) << 8U) | expand(rgb & 31U);
+            };
+            for (; line < end; ++line) {
+                if (line >= 16U && (line - 16U) * 2U < height_ && (dma & 0x200000U)) {
+                    const u32 y = (line - 16U) * 2U + (field ^ 1U);
+                    for (u32 x = 0; x < pixels; ++x) {
+                        u32 color = pixel(lower, x);
+                        // Vertical interpolation mixes the current and bucket line.
+                        if ((av & 4U) && (dc[field] & 0x01000000U)) {
+                            const u32 other = pixel(upper, x);
+                            color = ((color & 0xFEFEFEU) >> 1U) + ((other & 0xFEFEFEU) >> 1U);
+                        }
+                        for (u32 repeat = 0; repeat < scale; ++repeat) {
+                            const int out = left + static_cast<int>(x * scale + repeat);
+                            if (out >= 0 && static_cast<u32>(out) < width_)
+                                framebuffer_[static_cast<std::size_t>(y) * width_ + static_cast<u32>(out)] = 0xFF000000U | color;
+                        }
+                    }
+                }
+                if (dma & 0x200000U) {
+                    if ((dma & 0x20000U) == 0) upper = lower;
+                    lower += stride;
+                }
+            }
+            if (count == 0) break;
+            list = next;
+        }
+    }
 }
 
 u32 Vdu::Read32(PhysAddr offset, CpuId) {
@@ -80,6 +172,7 @@ u32 Vdu::Read32(PhysAddr offset, CpuId) {
 void Vdu::Write32(PhysAddr offset, u32 value, CpuId) {
     switch (offset) {
         case 0x0004U: vint_ = value; break;
+        case 0x0404U: vint_ &= ~value; break;
         case 0x0008U: vdc0_ = value; break;
         case 0x000CU: vdc1_ = value; break;
         case 0x0010U: fv0a_ = value; break;

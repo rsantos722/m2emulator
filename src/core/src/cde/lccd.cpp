@@ -30,7 +30,9 @@ void Cde::CdCommand(u32 value) {
     int_status_ |= 0x20U;
     if (value == 0x180U) {
         if (!cd_packets_.empty() && cd_status_index_ >= cd_packets_.front().size()) { cd_packets_.pop_front(); cd_status_index_ = 0; }
-        if (!cd_packets_.empty()) int_status_ |= 0x18U;
+        // The next packet follows the serial FIFO-empty handshake. Delay its
+        // flush edge until the host has acknowledged the preceding interrupt.
+        if (!cd_packets_.empty()) cd_status_cycles_ = 512U;
         return;
     }
     cd_command_.push_back(static_cast<u8>(value));
@@ -100,13 +102,18 @@ void Cde::CdTransfer() {
             transferred = true;
             if ((dma.control & 0x40U) != 0) {
                 dma.address = dma.next_address; dma.count = dma.next_count;
-                dma.control &= ~0x40U;
+                if ((dma.control & 0x20U) == 0) dma.control &= ~0x40U;
             } else dma.control &= ~0x80U;
         }
     }
     if (transferred) ++cd_sector_;
 }
 void Cde::AdvanceCycles(CycleCount cycles) {
+    AdvanceDma(cycles);
+    if (cd_status_cycles_ != 0) {
+        if (cycles >= cd_status_cycles_) { cd_status_cycles_ = 0; int_status_ |= 0x18U; }
+        else cd_status_cycles_ -= cycles;
+    }
     if (unique_id_cycles_ != 0) {
         if (cycles >= unique_id_cycles_) { unique_id_cycles_ = 0; int_status_ |= 0x00100000U; }
         else unique_id_cycles_ -= cycles;

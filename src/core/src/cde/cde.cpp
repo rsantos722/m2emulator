@@ -1,4 +1,6 @@
 #include "m2/cde/cde.h"
+#include "m2/bus/address_bus.h"
+#include <algorithm>
 
 namespace m2 {
 
@@ -49,9 +51,11 @@ void Cde::Reset(HardwareProfile profile, VideoStandard video_standard) {
     dev0_cycle_time_ = 0;
     system_conf_ = BuildRawSysConf(profile, video_standard);
     visa_dis_ = 0;
+    general_dma_ = {};
     cd_dma_ = {}; cd_command_.clear(); cd_packets_.clear(); cd_status_index_ = 0;
     cd_state_ = disc_ ? 2U : 0U; cd_format_ = 0x78; cd_cip_report_ = 0; cd_q_report_ = 0;
     unique_id_cycles_ = 0;
+    cd_status_cycles_ = 0;
     cd_q_point_ = 0; cd_sector_ = 150; cd_cycles_ = 0;
     if (disc_) bblock_ |= 0x88U;
 }
@@ -66,6 +70,8 @@ void Cde::SetDiagPortConnected(bool connected) noexcept {
 }
 
 u32 Cde::Read32(PhysAddr offset, CpuId) {
+    if (offset >= 0x1000U && offset <= 0x103cU)
+        return general_dma_[(offset - 0x1000U) / 0x20U][(offset & 0x1fU) / 4U];
     if (offset >= 0x300U && offset <= 0x33cU) {
         const auto& dma = cd_dma_[(offset - 0x300U) / 0x20U];
         switch (offset & 0x1fU) {
@@ -102,6 +108,15 @@ u32 Cde::Read32(PhysAddr offset, CpuId) {
 
 void Cde::Write32(PhysAddr offset, u32 value, CpuId) {
     const PhysAddr base = offset & ~0x400U;
+    if (base >= 0x1000U && base <= 0x103cU) {
+        auto& dma = general_dma_[(base - 0x1000U) / 0x20U];
+        const u32 reg = (base & 0x1fU) / 4U;
+        if (reg == 0 && (value & 0x200U) && (offset & 0x400U) == 0) dma = {};
+        else if (offset & 0x400U) dma[reg] &= ~value;
+        else if (reg == 0) dma[reg] |= value;
+        else dma[reg] = value;
+        return;
+    }
     if (base >= 0x300U && base <= 0x33cU) {
         auto& dma = cd_dma_[(base - 0x300U) / 0x20U];
         switch (base & 0x1fU) {
@@ -157,6 +172,26 @@ void Cde::Write32(PhysAddr offset, u32 value, CpuId) {
         case 0x0284U: visa_dis_ |= value; break;
         case 0x0684U: visa_dis_ &= ~value; break;
         default:      break;
+    }
+}
+
+void Cde::AdvanceDma(CycleCount cycles) {
+    if (!bus_) return;
+    for (std::size_t channel = 0; channel < general_dma_.size(); ++channel) {
+        auto& dma = general_dma_[channel];
+        if ((dma[0] & 0x80U) == 0) continue;
+        const u32 count = static_cast<u32>(std::min<CycleCount>(dma[3], cycles * 4U));
+        for (u32 byte = 0; byte < count; ++byte) {
+            if (dma[0] & 0x400U) bus_->Write8(dma[1]++, bus_->Read8(dma[2]++));
+            else bus_->Write8(dma[2]++, bus_->Read8(dma[1]++));
+        }
+        dma[3] -= count;
+        if (dma[3] != 0) continue;
+        int_status_ |= 0x80U << channel;
+        if (dma[0] & 0x40U) {
+            dma[1] = dma[5]; dma[2] = dma[6]; dma[3] = dma[7];
+            if ((dma[0] & 0x20U) == 0) dma[0] &= ~0x40U;
+        } else dma[0] &= ~0x80U;
     }
 }
 

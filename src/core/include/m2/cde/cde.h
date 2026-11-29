@@ -47,6 +47,8 @@ public:
 
 private:
     struct CdDma { u32 control = 0, address = 0, count = 0, next_address = 0, next_count = 0; };
+    std::array<std::array<u32, 8>, 2> general_dma_{};
+    void AdvanceDma(CycleCount cycles);
     AddressBus* bus_ = nullptr;
     std::shared_ptr<const DiscImage> disc_;
     std::array<CdDma, 2> cd_dma_{};
@@ -56,6 +58,7 @@ private:
     u8 cd_state_ = 0, cd_format_ = 0x78, cd_cip_report_ = 0, cd_q_report_ = 0, cd_q_point_ = 0;
     u32 cd_sector_ = 150;
     CycleCount cd_cycles_ = 0;
+    CycleCount cd_status_cycles_ = 0;
     CycleCount unique_id_cycles_ = 0;
     void CdCommand(u32 value);
     void CdPacket(std::vector<u8> packet);
