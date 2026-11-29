@@ -40,13 +40,45 @@ int main() {
         machine.Bus().Write32(m2::mem::kBdaPctlBase + 0x450U, 0x01000000U);  // Clear status
         CHECK(!machine.Bulldog().HasPendingInterrupt());
 
-        // CDE device ID and interrupt clear
+        // CDE device ID, hard-reset BBLOCK_EN, serial debug output, and interrupt clear
         CHECK(machine.Bus().Read32(m2::mem::kCdeBase + 0x00U) == 0x00010000U);
+        CHECK((machine.Bus().Read32(m2::mem::kCdeBase + 0x208U) & 1U) == 1U);
+        std::string serial_out;
+        machine.SetConsoleCallback([&](std::string_view text) { serial_out.append(text); });
+        machine.Bus().Write32(m2::mem::kCdeBase + 0x14U, 'M');
+        machine.Bus().Write32(m2::mem::kCdeBase + 0x14U, '2');
+        CHECK(serial_out == "M2");
+
+        // Bridgit DEBUGGER_SENDCHARS console bridge
+        std::vector<m2::u8> dbinfo(0x40U, 0);
+        m2::WriteBe32(dbinfo.data() + 0x00U, 0xE36CA3C8U);  // DEBUGGER_INFO_MAGIC
+        m2::WriteBe32(dbinfo.data() + 0x20U, 0x407FFF80U);  // dbg_PrintfPtr
+        m2::WriteBe32(dbinfo.data() + 0x24U, 0x40U);        // dbg_PrintfSize
+        machine.LoadDebugInfo(dbinfo);
+        machine.Bus().Write8(0x407FFF80U, 'O');
+        machine.Bus().Write8(0x407FFF81U, 'K');
+        CHECK(machine.Bus().Read32(m2::mem::kBridgitBase + 0x34U) == 0U);
+        machine.Bus().Write32(m2::mem::kBridgitBase + 0x34U, (2U << 16U) | 0x8000U);
+        CHECK(serial_out == "M2OK");
+
+        // VDU scanline progression once brought out of reset
+        CHECK(machine.Bus().Read32(m2::mem::kBdaVduBase + 0x34U) == 3U);
+        machine.Bus().Write32(m2::mem::kBdaVduBase + 0x34U, 0U);
+        machine.Bulldog().VideoUnit().AdvanceCycles(4237U * 20U);
+        CHECK(((machine.Bus().Read32(m2::mem::kBdaVduBase) >> 3U) & 0x7FFU) == 20U);
+
+        // CDE interrupt set/clear (+0x400)
         machine.Bus().Write32(m2::mem::kCdeBase + 0x1CU, 0x00000004U);
         machine.Bus().Write32(m2::mem::kCdeBase + 0x18U, 0x00000004U);
         CHECK(machine.SystemCde().HasPendingInterrupt());
         machine.Bus().Write32(m2::mem::kCdeBase + 0x418U, 0x00000004U);
         CHECK(!machine.SystemCde().HasPendingInterrupt());
+
+        // Soft reset clears CDE_BBLOCK_EN without wiping SDRAM
+        machine.Bus().Write32(m2::mem::kSdramBase + 0x200U, 0x12345678U);
+        machine.SoftReset();
+        CHECK((machine.Bus().Read32(m2::mem::kCdeBase + 0x208U) & 1U) == 0U);
+        CHECK(machine.Bus().Read32(m2::mem::kSdramBase + 0x200U) == 0x12345678U);
 
         // Boot ROM mirror at both 0x20000000 and 0xFFF00000
         std::vector<m2::u8> rom(0x1000U, 0);

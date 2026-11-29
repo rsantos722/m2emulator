@@ -18,6 +18,8 @@ constexpr PhysAddr kBdaCpBase = 0x00070000U;    // Control Port (serial gamepad/
 constexpr PhysAddr kBdaMpegBase = 0x00080000U;  // Hardware MPEG-1 Video/Audio Unit
 
 // PowerBus expansion slots (PBUSADDR(slot) = slot << 24)
+constexpr PhysAddr kBridgitBase = 0x03000000U;  // Bridgit debug/host bridge (PowerBus slot 3)
+constexpr PhysAddr kBridgitSize = 0x01000000U;
 constexpr PhysAddr kCdeBase = 0x04000000U;  // Custom Device Engine (CDE / CDE2, PowerBus slot 4)
 constexpr PhysAddr kCdeSize = 0x01000000U;
 

@@ -19,10 +19,12 @@ Progress tracker for known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmw
 
 | Title | Profile | Status | Notes |
 | --- | --- | --- | --- |
+| Portfolio OS SDK Debug Flash Boot ROM (`ROM.m2.flash.debug`) | `ConsumerFZ35S` / `DevKit16MB` | `Boots` | Completes POST, clock calibration, and DIPIR; hands off to disc OS |
 | Panasonic FZ-35S Boot ROM | `ConsumerFZ35S` / `KioskM2X` | `Nothing` | |
 | Panasonic FZ-21S / FZ-21S1 Boot ROM | `KioskM2X` | `Nothing` | |
 | Konami M2 Boot ROMs (`BOOTROM.8Q`) | `KonamiArcade` | `Nothing` | Per-game 16 Mbit MaskROMs |
-| Portfolio OS (v2.7 / v3.0 / v3.1) — Kernel & Shell | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Source-dumped OS; kernel, folios, Event Broker, shell |
+| Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | Reaches dual-CPU kernel/operator/filesystem init banners; shell/apps not yet verified |
+| Portfolio OS (other v2.7 / v3.0 / v3.1 builds) — Kernel & Shell | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Other builds not tested |
 | Portfolio OS — Storage Manager (`storagemgr`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
 | Portfolio OS — Eject Disk (`EjectDisk`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
 | Portfolio OS — pForth (`pforth`) | `DevKit16MB` | `Nothing` | Built-in Forth interpreter |

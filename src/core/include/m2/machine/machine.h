@@ -1,11 +1,15 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <span>
+#include <string_view>
+#include <vector>
 
 #include "m2/bda/bda.h"
 #include "m2/boards/board.h"
 #include "m2/bus/address_bus.h"
+#include "m2/cde/bridgit.h"
 #include "m2/cde/cde.h"
 #include "m2/common/scheduler.h"
 #include "m2/cpu/ppc602.h"
@@ -20,16 +24,28 @@ struct MachineConfig {
 };
 
 /// Top-level 3DO M2 / M2X emulated machine owning the dual PowerPC 602 CPUs,
-/// Bulldog ASIC (BDA), Custom Device Engine (CDE), board expansion, memory bus,
-/// and deterministic cycle scheduler.
+/// Bulldog ASIC (BDA), Custom Device Engine (CDE), Bridgit debug bridge,
+/// board expansion, memory bus, and deterministic cycle scheduler.
 class Machine {
 public:
+    using ConsoleCallback = std::function<void(std::string_view text)>;
+
     explicit Machine(const MachineConfig& config = {});
 
     void Reset();
+    void SoftReset();
+    void MountDisc(std::shared_ptr<const DiscImage> disc);
     void LoadBootRom(std::span<const u8> rom_bytes);
 
-    /// Advance the emulated system by one video frame (~1/60s NTSC or ~1/50s PAL).
+    /// Load a debug-ROM `DebuggerInfo` block (e.g. `dbinfo.flash`) at top of SDRAM.
+    void LoadDebugInfo(std::span<const u8> dbinfo_bytes);
+
+    void SetConsoleCallback(ConsoleCallback callback);
+
+    /// Advance the emulated system by `cpu_cycles` cycles (stepping CPUs, VDU, scheduler).
+    void RunCycles(CycleCount cpu_cycles);
+
+    /// Advance the emulated system by one video field/frame (~1/60s NTSC or ~1/50s PAL).
     void RunFrame();
 
     [[nodiscard]] const MachineProfileSpec& ProfileSpec() const noexcept { return spec_; }
@@ -41,6 +57,7 @@ public:
     [[nodiscard]] Ppc602& MasterCpu() noexcept { return master_cpu_; }
     [[nodiscard]] Ppc602& SlaveCpu() noexcept { return slave_cpu_; }
     [[nodiscard]] Bda& Bulldog() noexcept { return bda_; }
+    [[nodiscard]] Bridgit& DebugBridge() noexcept { return bridgit_; }
     [[nodiscard]] Cde& SystemCde() noexcept { return cde_; }
     [[nodiscard]] BoardExpansion& Board() noexcept { return *board_; }
 
@@ -49,15 +66,23 @@ public:
     }
 
 private:
+    void WriteDebugInfoToSdram();
+    void ProcessPendingResets();
+
     MachineConfig config_;
     MachineProfileSpec spec_;
     Scheduler scheduler_;
     AddressBus bus_;
     Bda bda_;
+    Bridgit bridgit_;
     Cde cde_;
     std::unique_ptr<BoardExpansion> board_;
     Ppc602 master_cpu_;
     Ppc602 slave_cpu_;
+    std::vector<u8> dbinfo_bytes_;
+    ConsoleCallback console_cb_;
+    bool pending_soft_reset_ = false;
+    bool pending_hard_reset_ = false;
     u64 frame_count_ = 0;
 };
 

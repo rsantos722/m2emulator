@@ -3,7 +3,6 @@
 #include <algorithm>
 
 #include "m2/bus/memory_map.h"
-#include "m2/common/log.h"
 
 namespace m2 {
 
@@ -52,7 +51,6 @@ bool AddressBus::TryResolveRomOffset(PhysAddr addr, std::size_t width,
         return false;
     }
 
-    // Mirror smaller ROMs (e.g., 1 MiB) cleanly across the 2 MiB window.
     if (raw_offset >= boot_rom_.size()) {
         raw_offset %= boot_rom_.size();
     }
@@ -71,22 +69,29 @@ u8 AddressBus::Read8(PhysAddr addr, CpuId requester) {
     if (TryResolveRomOffset(addr, 1, rom_offset)) {
         return boot_rom_[rom_offset];
     }
+    u8 val = 0;
     if (addr <= mem::kBdaEnd && bda_ != nullptr) {
-        return bda_->Read8(addr - mem::kBdaBase, requester);
-    }
-    if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) && cde_ != nullptr) {
-        return cde_->Read8(addr - mem::kCdeBase, requester);
-    }
-    if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
-        board_expansion_ != nullptr) {
-        return board_expansion_->Read8(addr - mem::kBioBusExpansionBase, requester);
-    }
-    if ((addr & ~3U) == mem::kWhoAmIBase) {
-        const u32 whoami = Read32(mem::kWhoAmIBase, requester);
+        val = bda_->Read8(addr - mem::kBdaBase, requester);
+    } else if (addr >= mem::kBridgitBase && addr < (mem::kBridgitBase + mem::kBridgitSize) &&
+               bridgit_ != nullptr) {
+        val = bridgit_->Read8(addr - mem::kBridgitBase, requester);
+    } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
+               cde_ != nullptr) {
+        val = cde_->Read8(addr - mem::kCdeBase, requester);
+    } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
+               board_expansion_ != nullptr) {
+        val = board_expansion_->Read8(addr - mem::kBioBusExpansionBase, requester);
+    } else if ((addr & ~3U) == mem::kWhoAmIBase) {
+        const u32 whoami = dual_cpu_ ? ((requester == CpuId::Master) ? mem::kWhoAmIMaster
+                                                                     : mem::kWhoAmISlave)
+                                     : mem::kWhoAmISingleCpu;
         const u32 shift = (3U - (addr & 3U)) * 8U;
-        return static_cast<u8>((whoami >> shift) & 0xFFU);
+        val = static_cast<u8>((whoami >> shift) & 0xFFU);
     }
-    return 0;
+    if (mmio_trace_) {
+        mmio_trace_(requester, addr, val, 1, false);
+    }
+    return val;
 }
 
 u16 AddressBus::Read16(PhysAddr addr, CpuId requester) {
@@ -97,22 +102,29 @@ u16 AddressBus::Read16(PhysAddr addr, CpuId requester) {
     if (TryResolveRomOffset(addr, 2, rom_offset)) {
         return ReadBe16(boot_rom_.data() + rom_offset);
     }
+    u16 val = 0;
     if (addr <= mem::kBdaEnd && bda_ != nullptr) {
-        return bda_->Read16(addr - mem::kBdaBase, requester);
-    }
-    if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) && cde_ != nullptr) {
-        return cde_->Read16(addr - mem::kCdeBase, requester);
-    }
-    if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
-        board_expansion_ != nullptr) {
-        return board_expansion_->Read16(addr - mem::kBioBusExpansionBase, requester);
-    }
-    if ((addr & ~3U) == mem::kWhoAmIBase) {
-        const u32 whoami = Read32(mem::kWhoAmIBase, requester);
+        val = bda_->Read16(addr - mem::kBdaBase, requester);
+    } else if (addr >= mem::kBridgitBase && addr < (mem::kBridgitBase + mem::kBridgitSize) &&
+               bridgit_ != nullptr) {
+        val = bridgit_->Read16(addr - mem::kBridgitBase, requester);
+    } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
+               cde_ != nullptr) {
+        val = cde_->Read16(addr - mem::kCdeBase, requester);
+    } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
+               board_expansion_ != nullptr) {
+        val = board_expansion_->Read16(addr - mem::kBioBusExpansionBase, requester);
+    } else if ((addr & ~3U) == mem::kWhoAmIBase) {
+        const u32 whoami = dual_cpu_ ? ((requester == CpuId::Master) ? mem::kWhoAmIMaster
+                                                                     : mem::kWhoAmISlave)
+                                     : mem::kWhoAmISingleCpu;
         const u32 shift = (addr & 2U) ? 0U : 16U;
-        return static_cast<u16>((whoami >> shift) & 0xFFFFU);
+        val = static_cast<u16>((whoami >> shift) & 0xFFFFU);
     }
-    return 0;
+    if (mmio_trace_) {
+        mmio_trace_(requester, addr, val, 2, false);
+    }
+    return val;
 }
 
 u32 AddressBus::Read32(PhysAddr addr, CpuId requester) {
@@ -123,23 +135,29 @@ u32 AddressBus::Read32(PhysAddr addr, CpuId requester) {
     if (TryResolveRomOffset(addr, 4, rom_offset)) {
         return ReadBe32(boot_rom_.data() + rom_offset);
     }
+    u32 val = 0;
     if (addr == mem::kWhoAmIBase) {
         if (!dual_cpu_) {
-            return mem::kWhoAmISingleCpu;
+            val = mem::kWhoAmISingleCpu;
+        } else {
+            val = (requester == CpuId::Master) ? mem::kWhoAmIMaster : mem::kWhoAmISlave;
         }
-        return (requester == CpuId::Master) ? mem::kWhoAmIMaster : mem::kWhoAmISlave;
+    } else if (addr <= mem::kBdaEnd && bda_ != nullptr) {
+        val = bda_->Read32(addr - mem::kBdaBase, requester);
+    } else if (addr >= mem::kBridgitBase && addr < (mem::kBridgitBase + mem::kBridgitSize) &&
+               bridgit_ != nullptr) {
+        val = bridgit_->Read32(addr - mem::kBridgitBase, requester);
+    } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
+               cde_ != nullptr) {
+        val = cde_->Read32(addr - mem::kCdeBase, requester);
+    } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
+               board_expansion_ != nullptr) {
+        val = board_expansion_->Read32(addr - mem::kBioBusExpansionBase, requester);
     }
-    if (addr <= mem::kBdaEnd && bda_ != nullptr) {
-        return bda_->Read32(addr - mem::kBdaBase, requester);
+    if (mmio_trace_) {
+        mmio_trace_(requester, addr, val, 4, false);
     }
-    if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) && cde_ != nullptr) {
-        return cde_->Read32(addr - mem::kCdeBase, requester);
-    }
-    if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
-        board_expansion_ != nullptr) {
-        return board_expansion_->Read32(addr - mem::kBioBusExpansionBase, requester);
-    }
-    return 0;
+    return val;
 }
 
 u64 AddressBus::Read64(PhysAddr addr, CpuId requester) {
@@ -152,66 +170,76 @@ u64 AddressBus::Read64(PhysAddr addr, CpuId requester) {
 }
 
 void AddressBus::Write8(PhysAddr addr, u8 value, CpuId requester) {
+    ++write_generation_;
     if (u8* ram = SdramPointer(addr, 1)) {
         *ram = value;
         return;
     }
+    if (mmio_trace_) {
+        mmio_trace_(requester, addr, value, 1, true);
+    }
     if (addr <= mem::kBdaEnd && bda_ != nullptr) {
         bda_->Write8(addr - mem::kBdaBase, value, requester);
-        return;
-    }
-    if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) && cde_ != nullptr) {
+    } else if (addr >= mem::kBridgitBase && addr < (mem::kBridgitBase + mem::kBridgitSize) &&
+               bridgit_ != nullptr) {
+        bridgit_->Write8(addr - mem::kBridgitBase, value, requester);
+    } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
+               cde_ != nullptr) {
         cde_->Write8(addr - mem::kCdeBase, value, requester);
-        return;
-    }
-    if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
-        board_expansion_ != nullptr) {
+    } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
+               board_expansion_ != nullptr) {
         board_expansion_->Write8(addr - mem::kBioBusExpansionBase, value, requester);
-        return;
     }
 }
 
 void AddressBus::Write16(PhysAddr addr, u16 value, CpuId requester) {
+    ++write_generation_;
     if (u8* ram = SdramPointer(addr, 2)) {
         WriteBe16(ram, value);
         return;
     }
+    if (mmio_trace_) {
+        mmio_trace_(requester, addr, value, 2, true);
+    }
     if (addr <= mem::kBdaEnd && bda_ != nullptr) {
         bda_->Write16(addr - mem::kBdaBase, value, requester);
-        return;
-    }
-    if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) && cde_ != nullptr) {
+    } else if (addr >= mem::kBridgitBase && addr < (mem::kBridgitBase + mem::kBridgitSize) &&
+               bridgit_ != nullptr) {
+        bridgit_->Write16(addr - mem::kBridgitBase, value, requester);
+    } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
+               cde_ != nullptr) {
         cde_->Write16(addr - mem::kCdeBase, value, requester);
-        return;
-    }
-    if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
-        board_expansion_ != nullptr) {
+    } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
+               board_expansion_ != nullptr) {
         board_expansion_->Write16(addr - mem::kBioBusExpansionBase, value, requester);
-        return;
     }
 }
 
 void AddressBus::Write32(PhysAddr addr, u32 value, CpuId requester) {
+    ++write_generation_;
     if (u8* ram = SdramPointer(addr, 4)) {
         WriteBe32(ram, value);
         return;
     }
+    if (mmio_trace_) {
+        mmio_trace_(requester, addr, value, 4, true);
+    }
     if (addr <= mem::kBdaEnd && bda_ != nullptr) {
         bda_->Write32(addr - mem::kBdaBase, value, requester);
-        return;
-    }
-    if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) && cde_ != nullptr) {
+    } else if (addr >= mem::kBridgitBase && addr < (mem::kBridgitBase + mem::kBridgitSize) &&
+               bridgit_ != nullptr) {
+        bridgit_->Write32(addr - mem::kBridgitBase, value, requester);
+    } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
+               cde_ != nullptr) {
         cde_->Write32(addr - mem::kCdeBase, value, requester);
-        return;
-    }
-    if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
-        board_expansion_ != nullptr) {
+    } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
+               board_expansion_ != nullptr) {
         board_expansion_->Write32(addr - mem::kBioBusExpansionBase, value, requester);
-        return;
     }
 }
 
 void AddressBus::Write64(PhysAddr addr, u64 value, CpuId requester) {
+    ++write_generation_;
     if (u8* ram = SdramPointer(addr, 8)) {
         WriteBe64(ram, value);
         return;

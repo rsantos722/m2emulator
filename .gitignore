@@ -14,6 +14,7 @@ CMakeUserPresets.json
 Thumbs.db
 
 # User ROMs, disc images, saves, and dumps (never commit!)
+/reference/
 /roms/
 /bios/
 /discs/

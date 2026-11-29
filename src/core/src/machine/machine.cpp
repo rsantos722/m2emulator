@@ -1,5 +1,9 @@
 #include "m2/machine/machine.h"
 
+#include <algorithm>
+#include <cstring>
+
+#include "m2/bus/memory_map.h"
 #include "m2/common/log.h"
 
 namespace m2 {
@@ -8,6 +12,7 @@ Machine::Machine(const MachineConfig& config)
     : config_(config),
       spec_(GetProfileSpec(config.profile)),
       bda_(bus_),
+      bridgit_(bus_),
       board_(CreateBoardExpansion(config.profile)),
       master_cpu_(CpuId::Master, bus_),
       slave_cpu_(CpuId::Slave, bus_) {
@@ -18,51 +23,126 @@ Machine::Machine(const MachineConfig& config)
     bus_.ConfigureRam(spec_.sdram_bytes);
     bus_.SetDualCpu(spec_.dual_cpu);
     bus_.AttachBda(&bda_);
+    bus_.AttachBridgit(&bridgit_);
     bus_.AttachCde(&cde_);
+    cde_.AttachBus(&bus_);
     bus_.AttachBoardExpansion(board_.get());
+
+    // Time Base ticks at BusClock / 4 = CPUClock / 8 (8.333 MHz on 66.67 MHz M2).
+    const u32 tb_divider =
+        (spec_.bus_clock_hz > 0) ? std::max<u32>(1U, (spec_.cpu_clock_hz * 4U) / spec_.bus_clock_hz)
+                                 : 8U;
+    master_cpu_.SetTimeBaseDivider(tb_divider);
+    slave_cpu_.SetTimeBaseDivider(tb_divider);
 
     master_cpu_.SetExecutionMode(config_.cpu_mode);
     slave_cpu_.SetExecutionMode(config_.cpu_mode);
 
+    cde_.SetResetCallbacks(
+        [this]() { pending_soft_reset_ = true; },
+        [this]() { pending_hard_reset_ = true; });
+
     Reset();
 }
 
+void Machine::WriteDebugInfoToSdram() {
+    if (dbinfo_bytes_.empty()) {
+        return;
+    }
+    const PhysAddr dbg_addr = mem::kSdramBase + spec_.sdram_bytes - 0x100U;
+    if (u8* dst = bus_.SdramPointer(dbg_addr, dbinfo_bytes_.size())) {
+        std::memcpy(dst, dbinfo_bytes_.data(), dbinfo_bytes_.size());
+    }
+}
+
 void Machine::Reset() {
+    pending_soft_reset_ = false;
+    pending_hard_reset_ = false;
+
+    const bool pal = (spec_.video_standard == VideoStandard::Pal);
+    const PhysAddr dbg_addr = mem::kSdramBase + spec_.sdram_bytes - 0x100U;
+
     scheduler_.Reset();
-    bda_.Reset(spec_.sdram_bytes);
-    cde_.Reset();
+    bda_.Reset(spec_.sdram_bytes, pal);
+    bridgit_.Reset(dbg_addr);
+    cde_.Reset(spec_.profile, spec_.video_standard);
     if (board_) {
         board_->Reset();
     }
     master_cpu_.Reset();
     slave_cpu_.Reset();
+    if (spec_.dual_cpu) slave_cpu_.MutableState().halted = false;
+    WriteDebugInfoToSdram();
     frame_count_ = 0;
 
     LogMessage(LogLevel::Info, "Machine", "Reset complete");
 }
+
+void Machine::SoftReset() {
+    pending_soft_reset_ = false;
+    cde_.ClearBlockEnableForSoftReset();
+    master_cpu_.Reset();
+    slave_cpu_.Reset();
+    if (spec_.dual_cpu) slave_cpu_.MutableState().halted = false;
+    LogMessage(LogLevel::Info, "Machine", "Soft reset complete");
+}
+
+void Machine::MountDisc(std::shared_ptr<const DiscImage> disc) { bridgit_.MountDisc(disc); cde_.MountDisc(std::move(disc)); }
 
 void Machine::LoadBootRom(std::span<const u8> rom_bytes) {
     bus_.SetBootRom(rom_bytes);
     Reset();
 }
 
+void Machine::LoadDebugInfo(std::span<const u8> dbinfo_bytes) {
+    dbinfo_bytes_.assign(dbinfo_bytes.begin(), dbinfo_bytes.end());
+    WriteDebugInfoToSdram();
+}
+
+void Machine::SetConsoleCallback(ConsoleCallback callback) {
+    console_cb_ = std::move(callback);
+    cde_.SetConsoleCallback(console_cb_);
+    bridgit_.SetConsoleCallback(console_cb_);
+}
+
+void Machine::ProcessPendingResets() {
+    if (pending_hard_reset_) {
+        Reset();
+    } else if (pending_soft_reset_) {
+        SoftReset();
+    }
+}
+
+void Machine::RunCycles(CycleCount cpu_cycles) {
+    constexpr CycleCount kSliceCycles = 64U;
+    CycleCount remaining = cpu_cycles;
+    while (remaining > 0) {
+        const CycleCount slice = (remaining < kSliceCycles) ? remaining : kSliceCycles;
+        for (CycleCount i = 0; i < slice; ++i) {
+            if (cde_.HasPendingInterrupt()) bda_.RaiseInterrupt(8U);
+            else bda_.ClearInterrupt(8U);
+            master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
+            master_cpu_.Step();
+            if (spec_.dual_cpu) {
+                slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
+                slave_cpu_.Step();
+            }
+            if (pending_hard_reset_ || pending_soft_reset_) {
+                ProcessPendingResets();
+            }
+        }
+        cde_.AdvanceCycles(slice);
+        bda_.VideoUnit().AdvanceCycles(slice);
+        scheduler_.AdvanceBy(slice);
+        remaining -= slice;
+    }
+}
+
 void Machine::RunFrame() {
     const u32 fps = (spec_.video_standard == VideoStandard::Pal) ? 50U : 60U;
     const CycleCount cycles_per_frame = spec_.cpu_clock_hz / fps;
 
-    // Interleave small time slices between Master and Slave CPUs + scheduler events.
-    constexpr CycleCount kSliceCycles = 1024U;
-    CycleCount remaining = cycles_per_frame;
-    while (remaining > 0) {
-        const CycleCount slice = (remaining < kSliceCycles) ? remaining : kSliceCycles;
-        master_cpu_.RunCycles(slice);
-        if (spec_.dual_cpu) {
-            slave_cpu_.RunCycles(slice);
-        }
-        scheduler_.AdvanceBy(slice);
-        remaining -= slice;
-    }
-
+    RunCycles(cycles_per_frame);
     bda_.VideoUnit().RenderFrame();
     ++frame_count_;
 }

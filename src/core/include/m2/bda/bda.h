@@ -24,12 +24,17 @@ class Bda final : public MmioDevice {
 public:
     explicit Bda(AddressBus& bus);
 
-    void Reset(u32 ram_size_bytes);
+    void Reset(u32 ram_size_bytes, bool pal = false);
 
     void RaiseInterrupt(u32 mask) noexcept;
     void ClearInterrupt(u32 mask) noexcept;
     [[nodiscard]] bool HasPendingInterrupt() const noexcept {
         return (pb_int_stat_ & pb_int_en_) != 0;
+    }
+
+    [[nodiscard]] bool SlaveInterruptAsserted() const noexcept {
+        // GPIO3 drives the slave's active-low external interrupt input.
+        return (mref_ & 0x00e00000U) == 0x00c00000U;
     }
 
     [[nodiscard]] Vdu& VideoUnit() noexcept { return vdu_; }
@@ -47,6 +52,8 @@ private:
     u32 pb_control_ = 0;
     u32 pb_int_en_ = 0;
     u32 pb_int_stat_ = 0;
+    u32 pb_err_stat_ = 0;
+    u32 pb_err_addr_ = 0;
 
     // Memory Controller (0x00020000)
     u32 mconfig_ = 0;

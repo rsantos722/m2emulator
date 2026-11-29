@@ -1,15 +1,15 @@
 #pragma once
 
-#include <array>
-
 #include "m2/bus/address_bus.h"
 #include "m2/common/types.h"
+
+#include <array>
 
 namespace m2 {
 
 enum class CpuExecutionMode : u8 {
     Interpreter = 0,
-    Jit,  // Future x86_64 / ARM64 dynamic recompiler backend
+    Jit, // Future x86_64 / ARM64 dynamic recompiler backend
 };
 
 /// Architectural register state of a Motorola/IBM PowerPC 602 processor.
@@ -37,18 +37,24 @@ struct Ppc602State {
     std::array<u32, 8> ibat{};
     std::array<u32, 8> dbat{};
 
-    u32 pvr = 0x00050201U;  // PowerPC 602 Processor Version Register
+    u32 pvr = 0x00050201U; // PowerPC 602 Processor Version Register
     u32 hid0 = 0;
     u32 dec = 0;
     u64 tb = 0;
 
+    u32 sdr1 = 0, ear = 0, iabr = 0, dabr = 0;
+    u32 tcr = 0, ibr = 0, esasrr = 0, sebr = 0, ser = 0;
+    u32 sp = 0, lt = 0;
+    // Software-reloaded MMU registers (DMISS through RPA).
+    std::array<u32, 7> mmu{};
+    bool decrementer_pending = false;
     bool halted = false;
     bool external_irq_pending = false;
 };
 
 class Ppc602 {
-public:
-    explicit Ppc602(CpuId id, AddressBus& bus);
+  public:
+    explicit Ppc602(CpuId id, AddressBus &bus);
 
     void Reset();
     void SetExecutionMode(CpuExecutionMode mode) noexcept { mode_ = mode; }
@@ -60,17 +66,46 @@ public:
     /// Execute up to `budget_cycles` and return actual cycles executed.
     CycleCount RunCycles(CycleCount budget_cycles);
 
+    /// Advance architectural timers by CPU ticks (one tick per interpreted instruction).
+    void Tick(CycleCount ticks = 1) noexcept;
+    void SetTimeBaseDivider(u32 divider) noexcept { tb_divider_ = (divider == 0) ? 1U : divider; }
+    void RaiseException(u32 vector, u32 cause = 0, bool next_instruction = false);
+
     void SetExternalInterrupt(bool asserted) noexcept { state_.external_irq_pending = asserted; }
 
     [[nodiscard]] CpuId Id() const noexcept { return id_; }
-    [[nodiscard]] const Ppc602State& State() const noexcept { return state_; }
-    [[nodiscard]] Ppc602State& MutableState() noexcept { return state_; }
+    [[nodiscard]] const Ppc602State &State() const noexcept { return state_; }
+    [[nodiscard]] Ppc602State &MutableState() noexcept { return state_; }
 
-private:
+  private:
+    struct TlbEntry {
+        u32 address = 0, vsid = 0, permissions = 0;
+        bool valid = false;
+        bool protection_only = false;
+    };
+    std::array<TlbEntry, 32> itlb_{}, dtlb_{};
+    bool reservation_valid_ = false;
+    u32 reservation_address_ = 0;
+    u64 reservation_generation_ = 0;
+    u32 tb_divider_ = 1;
+    u32 tb_cycle_accum_ = 0;
+    bool fault_ = false;
+    void AdvanceTimersForStep() noexcept;
+    bool Translate(u32 ea, bool instruction, bool store, u32 &pa);
+    u64 Load(u32 ea, unsigned width);
+    void Store(u32 ea, u64 value, unsigned width);
+    void SetCrField(unsigned field, u32 value);
+    void Record(u32 value);
+    bool ExecuteInteger(u32 op);
+    bool ExecuteMemory(u32 op);
+    bool ExecuteFloat(u32 op);
+    bool ExecuteSystem(u32 op);
+    u32 ReadSpr(unsigned spr);
+    bool WriteSpr(unsigned spr, u32 value);
     CpuId id_;
-    AddressBus& bus_;
+    AddressBus &bus_;
     CpuExecutionMode mode_ = CpuExecutionMode::Interpreter;
     Ppc602State state_{};
 };
 
-}  // namespace m2
+} // namespace m2

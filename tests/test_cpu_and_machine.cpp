@@ -29,7 +29,7 @@ int main() {
 
     CHECK(machine.MasterCpu().State().pc == m2::mem::kPpcResetVector);
     CHECK(!machine.MasterCpu().State().halted);
-    CHECK(machine.SlaveCpu().State().halted);
+    CHECK(!machine.SlaveCpu().State().halted);
 
     machine.MasterCpu().Step();
     CHECK(machine.MasterCpu().State().gpr[3] == 0x1234U);

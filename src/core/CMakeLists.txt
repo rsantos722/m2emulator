@@ -3,12 +3,19 @@ add_library(m2core STATIC
   src/common/scheduler.cpp
   src/bus/address_bus.cpp
   src/cpu/ppc602.cpp
+  src/cpu/ppc602_integer.cpp
+  src/cpu/ppc602_memory.cpp
+  src/cpu/ppc602_system.cpp
+  src/cpu/ppc602_float.cpp
   src/bda/bda.cpp
   src/bda/triangle_engine.cpp
   src/bda/dspp.cpp
   src/bda/vdu.cpp
+  src/cde/bridgit.cpp
   src/cde/cde.cpp
   src/boards/board.cpp
+  src/media/disc_image.cpp
+  src/cde/lccd.cpp
   src/media/boot_rom.cpp
   src/machine/machine.cpp
 )

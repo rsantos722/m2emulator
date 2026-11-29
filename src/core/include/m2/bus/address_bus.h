@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -11,11 +12,17 @@ namespace m2 {
 /// Physical 32-bit big-endian PowerBus address router for the M2 architecture.
 class AddressBus {
 public:
+    using MmioTraceCallback =
+        std::function<void(CpuId requester, PhysAddr addr, u32 value, u8 width_bytes, bool is_write)>;
+
+    [[nodiscard]] u64 WriteGeneration() const noexcept { return write_generation_; }
     void ConfigureRam(u32 ram_size_bytes);
     void SetDualCpu(bool dual_cpu) noexcept { dual_cpu_ = dual_cpu; }
     void SetBootRom(std::span<const u8> rom_bytes);
+    void SetMmioTraceCallback(MmioTraceCallback callback) { mmio_trace_ = std::move(callback); }
 
     void AttachBda(MmioDevice* bda) noexcept { bda_ = bda; }
+    void AttachBridgit(MmioDevice* bridgit) noexcept { bridgit_ = bridgit; }
     void AttachCde(MmioDevice* cde) noexcept { cde_ = cde; }
     void AttachBoardExpansion(MmioDevice* board) noexcept { board_expansion_ = board; }
 
@@ -43,11 +50,14 @@ private:
 
     std::vector<u8> sdram_;
     std::vector<u8> boot_rom_;
+    u64 write_generation_ = 0;
     bool dual_cpu_ = true;
 
     MmioDevice* bda_ = nullptr;
+    MmioDevice* bridgit_ = nullptr;
     MmioDevice* cde_ = nullptr;
     MmioDevice* board_expansion_ = nullptr;
+    MmioTraceCallback mmio_trace_;
 };
 
 }  // namespace m2

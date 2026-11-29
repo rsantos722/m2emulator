@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include <functional>
 
 #include "m2/bus/mmio_device.h"
 #include "m2/common/types.h"
@@ -18,7 +19,7 @@ struct FramebufferView {
 
 /// Bulldog Video Display Unit (VDU) at physical base 0x00030000.
 /// Interprets Video Display Lists (VDLs) from SDRAM, generates VINT0/VINT1 interrupts,
-/// and scans out 16-bit RGB555 or 32-bit RGB888 frames.
+/// tracks scanline/field timing in VLOC, and scans out RGB555 or RGB888 frames.
 class Vdu final : public MmioDevice {
 public:
     static constexpr u32 kDefaultWidth = 640U;
@@ -26,7 +27,11 @@ public:
 
     explicit Vdu(AddressBus& bus);
 
-    void Reset();
+    void SetInterruptCallback(std::function<void(u32)> cb) { on_interrupt_ = std::move(cb); }
+    void Reset(bool pal = false);
+
+    /// Advance the video raster by `cpu_cycles` (updates VLOC scanline & field bit).
+    void AdvanceCycles(CycleCount cpu_cycles) noexcept;
 
     /// Scan out the current VDL/framebuffer into the RGBA8888 output buffer.
     void RenderFrame();
@@ -34,22 +39,41 @@ public:
     [[nodiscard]] FramebufferView Framebuffer() const noexcept {
         return FramebufferView{width_, height_, framebuffer_.data()};
     }
+    [[nodiscard]] u32 CurrentLine() const noexcept { return current_line_; }
+    [[nodiscard]] u32 FieldParity() const noexcept { return field_parity_; }
 
     [[nodiscard]] std::string_view Name() const noexcept override { return "BDA::VDU"; }
     u32 Read32(PhysAddr offset, CpuId requester = CpuId::Master) override;
     void Write32(PhysAddr offset, u32 value, CpuId requester = CpuId::Master) override;
 
 private:
+    static constexpr u32 kNtscLinesPerField = 263U;
+    static constexpr u32 kPalLinesPerField = 313U;
+    // 66.666667 MHz / (59.94 Hz * 262.5 lines) ~= 4237 CPU cycles per NTSC scanline.
+    static constexpr CycleCount kNtscCyclesPerLine = 4237U;
+    static constexpr CycleCount kPalCyclesPerLine = 4260U;
+
+    std::function<void(u32)> on_interrupt_;
     AddressBus& bus_;
+    bool pal_ = false;
     u32 width_ = kDefaultWidth;
     u32 height_ = kDefaultHeight;
-    u32 vloc_ = 0;
+    u32 current_line_ = 0;
+    u32 field_parity_ = 0;
+    CycleCount line_cycle_accum_ = 0;
+
     u32 vint_ = 0;
     u32 vdc0_ = 0;
     u32 vdc1_ = 0;
     u32 fv0a_ = 0;
     u32 fv1a_ = 0;
+    u32 avdi_ = 0;
+    u32 vdli_ = 0;
     u32 vcfg_ = 0;
+    u32 dmt0_ = 0;
+    u32 dmt1_ = 0;
+    u32 lfsr_ = 0;
+    u32 vrst_ = 3U;  // VDU + DVE start in reset on power-up
     std::vector<u32> framebuffer_;
 };
 

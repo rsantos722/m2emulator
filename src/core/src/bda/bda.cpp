@@ -5,21 +5,26 @@
 namespace m2 {
 
 Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus) {
-    Reset(mem::kSdram8MiB);
+    vdu_.SetInterruptCallback([this](u32 mask) { RaiseInterrupt(mask); });
+    Reset(mem::kSdram8MiB, false);
 }
 
-void Bda::Reset(u32 ram_size_bytes) {
+void Bda::Reset(u32 ram_size_bytes, bool pal) {
     pb_device_id_ = 0x00010000U;
     pb_control_ = 0;
     pb_int_en_ = 0;
     pb_int_stat_ = 0;
+    pb_err_stat_ = 0;
+    pb_err_addr_ = 0;
 
-    // Encode nominal bank size fields in MConfig based on configured SDRAM size.
-    mconfig_ = (ram_size_bytes >= mem::kSdram16MiB) ? 0x0000A800U : 0x00005400U;
+    // Encode SS0 (bits 12..10) and SS1 (bits 15..13) using M2 SSTable {0,2,4,4,4,8,16,0}:
+    //   8 MiB  => SS0=5 (8 MiB), SS1=0 (0 MiB) => 0x00001400
+    //   16 MiB => SS0=5 (8 MiB), SS1=5 (8 MiB) => 0x0000B400
+    mconfig_ = (ram_size_bytes >= mem::kSdram16MiB) ? 0x0000B400U : 0x00001400U;
     mref_ = 0;
     mcntl_ = 0;
 
-    vdu_.Reset();
+    vdu_.Reset(pal);
     te_.Reset();
     dspp_.Reset();
 }
@@ -43,6 +48,8 @@ u32 Bda::Read32(PhysAddr offset, CpuId requester) {
                 case 0x0010U: return pb_control_;
                 case 0x0040U: return pb_int_en_;
                 case 0x0050U: return pb_int_stat_;
+                case 0x0060U: return pb_err_stat_;
+                case 0x0070U: return pb_err_addr_;
                 default:      return 0;
             }
         case mem::kBdaMctlBase:
@@ -71,10 +78,12 @@ void Bda::Write32(PhysAddr offset, u32 value, CpuId requester) {
         case mem::kBdaPctlBase:
             switch (local) {
                 case 0x0010U: pb_control_ = value; break;
-                case 0x0040U: pb_int_en_ |= value; break;   // PBINTENSET
-                case 0x0440U: pb_int_en_ &= ~value; break;  // PBINTENCLR (+0x400)
+                case 0x0040U: pb_int_en_ |= value; break;    // PBINTENSET
+                case 0x0440U: pb_int_en_ &= ~value; break;   // PBINTENCLR (+0x400)
                 case 0x0050U: pb_int_stat_ |= value; break;
                 case 0x0450U: pb_int_stat_ &= ~value; break;
+                case 0x0060U: pb_err_stat_ &= ~value; break;  // ERRSTAT write-1-to-clear
+                case 0x0070U: pb_err_addr_ = value; break;
                 default:      break;
             }
             break;

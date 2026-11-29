@@ -2,38 +2,160 @@
 
 namespace m2 {
 
-void Cde::Reset() {
+namespace {
+
+u32 BuildRawSysConf(HardwareProfile profile, VideoStandard video_standard) noexcept {
+    // Boot ROM computes `temp = ~CDE_READ(CDE_BASE, CDE_SYSTEM_CONF)`.
+    // Audio: BG_AUDIO_CONFIG_ASAHI (0 << 29), Language: US English (0), Encoder: 3DO DENC (0).
+    u32 decoded = 0;
+    switch (profile) {
+        case HardwareProfile::ConsumerFZ35S:
+            decoded |= (0U << 15U);  // SYSINFO_SYSTYPE_PLAYER
+            break;
+        case HardwareProfile::DevKit16MB:
+            decoded |= (3U << 15U);  // SYSINFO_SYSTYPE_DEVCARD
+            break;
+        case HardwareProfile::KonamiArcade:
+            decoded |= (0U << 15U);  // Coreboard / Player
+            break;
+        case HardwareProfile::KioskM2X:
+            decoded |= (0U << 15U);  // Player / Kiosk
+            break;
+    }
+    if (video_standard == VideoStandard::Pal) {
+        decoded |= 0x00000001U;  // SC_VIDEO_MODE_3DO_PAL
+    }
+    return ~decoded;
+}
+
+}  // namespace
+
+void Cde::Reset(HardwareProfile profile, VideoStandard video_standard) {
     device_id_ = 0x00010000U;
     device_rev_ = 0x00000002U;
-    int_status_ = 0;
+    sdbg_cntl_ = 0;
+    sdbg_rd_ = 0;
+    int_status_ = kIntSdbgWrtDone | (diag_port_connected_ ? kIntSdbgRdDone : 0U);
     int_enable_ = 0;
     reset_cntl_ = 0;
+    rom_disable_ = 0;
     gpio1_ = 0;
     gpio2_ = 0;
+
+    dev_detect_ = 0;
+    bblock_ = 0;
+    bblock_en_ = 1U;  // Guaranteed 1 after hard reset
+    dev0_setup_ = 0x0800U;
+    dev0_cycle_time_ = 0;
+    system_conf_ = BuildRawSysConf(profile, video_standard);
+    visa_dis_ = 0;
+    cd_dma_ = {}; cd_command_.clear(); cd_packets_.clear(); cd_status_index_ = 0;
+    cd_state_ = disc_ ? 2U : 0U; cd_format_ = 0x78; cd_cip_report_ = 0; cd_q_report_ = 0;
+    unique_id_cycles_ = 0;
+    cd_q_point_ = 0; cd_sector_ = 150; cd_cycles_ = 0;
+    if (disc_) bblock_ |= 0x88U;
+}
+
+void Cde::SetDiagPortConnected(bool connected) noexcept {
+    diag_port_connected_ = connected;
+    if (connected) {
+        int_status_ |= kIntSdbgRdDone;
+    } else {
+        int_status_ &= ~kIntSdbgRdDone;
+    }
 }
 
 u32 Cde::Read32(PhysAddr offset, CpuId) {
+    if (offset >= 0x300U && offset <= 0x33cU) {
+        const auto& dma = cd_dma_[(offset - 0x300U) / 0x20U];
+        switch (offset & 0x1fU) {
+            case 0: return dma.control; case 8: return dma.address; case 12: return dma.count;
+            case 24: return dma.next_address; case 28: return dma.next_count; default: return 0;
+        }
+    }
     switch (offset) {
+        case 0x002cU:
+            if (cd_packets_.empty() || cd_status_index_ >= cd_packets_.front().size()) return 0;
+            return 0x100U | cd_packets_.front()[cd_status_index_++];
         case 0x0000U: return device_id_;
         case 0x0004U: return device_rev_;
+        case 0x000CU: return sdbg_cntl_;
+        case 0x0010U: return sdbg_rd_;
         case 0x0018U: return int_status_;
         case 0x001CU: return int_enable_;
         case 0x0020U: return reset_cntl_;
+        case 0x0024U: return rom_disable_;
         case 0x0030U: return gpio1_;
         case 0x0034U: return gpio2_;
+        case 0x0224U: return 1U; // Dallas one-wire bus pulled high: no ID chip installed
+        case 0x0200U: return dev_detect_;
+        case 0x0204U: return bblock_;
+        case 0x0208U: return bblock_en_;
+        case 0x0240U: return dev0_setup_;
+        case 0x0244U: return dev0_cycle_time_;
+        case 0x0280U: return system_conf_;
+        case 0x02A0U: return 0x00000008U; // Microcard CARDLESS (no card installed)
+        case 0x0284U: return visa_dis_;
         default:      return 0;
     }
 }
 
 void Cde::Write32(PhysAddr offset, u32 value, CpuId) {
+    const PhysAddr base = offset & ~0x400U;
+    if (base >= 0x300U && base <= 0x33cU) {
+        auto& dma = cd_dma_[(base - 0x300U) / 0x20U];
+        switch (base & 0x1fU) {
+            case 0:
+                if (offset & 0x400U) dma.control &= ~value;
+                else if (value & 0x200U) dma = {};
+                else dma.control |= value;
+                break;
+            case 8: dma.address = value; break; case 12: dma.count = value; break;
+            case 24: dma.next_address = value; break; case 28: dma.next_count = value; break;
+            default: break;
+        }
+        return;
+    }
     switch (offset) {
+        case 0x0028U: CdCommand(value); break;
+        case 0x000CU: sdbg_cntl_ = value; break;
+        case 0x0014U: {
+            const char ch = static_cast<char>(value & 0xFFU);
+            if (on_console_) {
+                on_console_(std::string_view(&ch, 1));
+            }
+            int_status_ |= kIntSdbgWrtDone;
+            break;
+        }
         case 0x0018U: int_status_ |= value; break;   // CDE_INT_STS (set)
         case 0x0418U: int_status_ &= ~value; break;  // CDE_INT_STC (clear, +0x400)
         case 0x001CU: int_enable_ |= value; break;   // CDE_INT_ENABLE (set)
         case 0x041CU: int_enable_ &= ~value; break;  // CDE_INT_MASKC (clear, +0x400)
-        case 0x0020U: reset_cntl_ = value; break;
+        case 0x0020U:
+            reset_cntl_ = value;
+            if ((value & 0x2U) != 0 && on_hard_reset_) {
+                on_hard_reset_();
+            } else if ((value & 0x1U) != 0 && on_soft_reset_) {
+                on_soft_reset_();
+            }
+            break;
+        case 0x0024U: rom_disable_ |= value; break;
+        case 0x0424U: rom_disable_ &= ~value; break;
         case 0x0030U: gpio1_ = value; break;
         case 0x0034U: gpio2_ = value; break;
+        case 0x0220U:
+            // Command completion is asynchronous: kernel clears ID_READY
+            // immediately after writing as a workaround for a CDE silicon bug.
+            unique_id_cycles_ = 512U;
+            break;
+        case 0x0204U: bblock_ |= value; break;
+        case 0x0604U: bblock_ &= ~value; break;
+        case 0x0208U: bblock_en_ |= value; break;
+        case 0x0608U: bblock_en_ &= ~value; break;
+        case 0x0240U: dev0_setup_ = value; break;
+        case 0x0244U: dev0_cycle_time_ = value; break;
+        case 0x0284U: visa_dis_ |= value; break;
+        case 0x0684U: visa_dis_ &= ~value; break;
         default:      break;
     }
 }
