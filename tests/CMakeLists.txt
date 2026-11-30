@@ -22,3 +22,5 @@ m2_add_unit_test(test_bridgit_host test_bridgit_host.cpp)
 m2_add_unit_test(test_triangle_engine test_triangle_engine.cpp)
 
 m2_add_unit_test(test_dspp test_dspp.cpp)
+
+m2_add_unit_test(test_control_port test_control_port.cpp)

@@ -4,7 +4,10 @@
 
 namespace m2 {
 
-Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus) {
+Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus), control_port_(bus) {
+    control_port_.SetInterruptCallback([this](bool pending) {
+        if (pending) RaiseInterrupt(0x200U); else ClearInterrupt(0x200U);
+    });
     dspp_.SetInterruptCallback([this](bool pending) {
         if (pending) RaiseInterrupt(0x02000000U); else ClearInterrupt(0x02000000U);
     });
@@ -32,6 +35,7 @@ void Bda::Reset(u32 ram_size_bytes, bool pal) {
     vdu_.Reset(pal);
     te_.Reset();
     dspp_.Reset();
+    control_port_.Reset(pal);
 }
 
 void Bda::RaiseInterrupt(u32 mask) noexcept {
@@ -70,6 +74,7 @@ u32 Bda::Read32(PhysAddr offset, CpuId requester) {
             return te_.Read32(local, requester);
         case mem::kBdaDsppBase:
             return dspp_.Read32(local, requester);
+        case 0x00070000U: return control_port_.Read32(local, requester);
         case 0x000c0000U: return te_.ReadTram(local);
         default:
             return 0;
@@ -110,6 +115,7 @@ void Bda::Write32(PhysAddr offset, u32 value, CpuId requester) {
         case mem::kBdaDsppBase:
             dspp_.Write32(local, value, requester);
             break;
+        case 0x00070000U: control_port_.Write32(local, value, requester); break;
         case 0x000c0000U: te_.WriteTram(local, value); break;
         default:
             break;

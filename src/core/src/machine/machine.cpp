@@ -137,6 +137,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
         bridgit_.AdvanceCycles(slice);
         cde_.AdvanceCycles(slice);
         bda_.VideoUnit().AdvanceCycles(slice);
+        bda_.ControllerPort().AdvanceCycles(slice, bda_.VideoUnit().CurrentLine());
         bda_.GraphicsEngine().AdvanceCycles(slice);
         bda_.AudioDsp().AdvanceCycles(slice, spec_.cpu_clock_hz);
         scheduler_.AdvanceBy(slice);

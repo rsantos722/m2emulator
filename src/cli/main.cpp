@@ -1,4 +1,7 @@
 #include <cstdlib>
+#include <charconv>
+#include <limits>
+#include <utility>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +26,8 @@ void PrintUsage() {
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
         << "  --remote <dir>                            Read-only /remote host filesystem\n"
         << "  --cmd <line>                              Queue shell command (repeatable)\n"
+        << "  --input <frame>:<buttons>[:<duration>]      Pad 0 pulse (repeatable, default 1 frame)\n"
+        << "     Buttons: UP+DOWN+LEFT+RIGHT+A+B+C+L+R+START/PLAY+STOP/X\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
         << "  --dump-audio <path.wav>                    Write 44.1 kHz stereo PCM audio\n"
         << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
@@ -67,6 +72,38 @@ bool LoadSmallFile(const std::filesystem::path& path, std::vector<m2::u8>& out) 
     return static_cast<bool>(file.read(reinterpret_cast<char*>(out.data()), size));
 }
 
+struct InputPulse { m2::u64 start{}, duration{1}; m2::ControlPadButtons buttons{}; };
+bool ParseInput(std::string_view text, InputPulse& out) {
+    const auto colon = text.find(':');
+    if (colon == text.npos) return false;
+    auto number = [](std::string_view n, m2::u64& value) {
+        const auto result = std::from_chars(n.data(), n.data() + n.size(), value);
+        return !n.empty() && result.ec == std::errc{} && result.ptr == n.data() + n.size();
+    };
+    if (!number(text.substr(0, colon), out.start)) return false;
+    text.remove_prefix(colon + 1);
+    const auto end = text.find(':');
+    if (end != text.npos) {
+        if (!number(text.substr(end + 1), out.duration) || out.duration == 0) return false;
+        text = text.substr(0, end);
+    }
+    if (out.duration > std::numeric_limits<m2::u64>::max() - out.start) return false;
+    using B = m2::ControlPadButtons;
+    constexpr std::pair<std::string_view, B> names[]{{"UP", B::Up}, {"DOWN", B::Down}, {"LEFT", B::Left},
+        {"RIGHT", B::Right}, {"A", B::A}, {"B", B::B}, {"C", B::C}, {"L", B::L},
+        {"R", B::R}, {"START", B::Start}, {"PLAY", B::Start}, {"P", B::Start},
+        {"STOP", B::Stop}, {"X", B::Stop}};
+    while (!text.empty()) {
+        const auto plus = text.find('+');
+        const auto token = text.substr(0, plus);
+        bool found = false;
+        for (auto [name, button] : names) if (token == name) { out.buttons = out.buttons | button; found = true; break; }
+        if (!found) return false;
+        if (plus == text.npos) return true;
+        text.remove_prefix(plus + 1);
+    }
+    return false;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -78,6 +115,7 @@ int main(int argc, char** argv) {
     std::filesystem::path audio_path;
     std::filesystem::path remote_path;
     std::vector<std::string> commands;
+    std::vector<InputPulse> inputs;
     m2::u64 frames_to_run = 1;
     m2::u64 steps_to_run = 0;
     bool use_steps = false;
@@ -114,6 +152,11 @@ int main(int argc, char** argv) {
             dbinfo_path = argv[++i];
             continue;
         }
+        if (arg == "--input" && (i + 1) < argc) {
+            InputPulse pulse;
+            if (!ParseInput(argv[++i], pulse)) { std::cerr << "Invalid --input: " << argv[i] << "\n"; return EXIT_FAILURE; }
+            inputs.push_back(pulse); continue;
+        }
         if (arg == "--frames" && (i + 1) < argc) {
             frames_to_run = static_cast<m2::u64>(std::strtoull(argv[++i], nullptr, 10));
             continue;
@@ -136,6 +179,7 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
+    if (use_steps && !inputs.empty()) { std::cerr << "--input requires frame execution\n"; return EXIT_FAILURE; }
     m2::Machine machine(config);
     machine.SetConsoleCallback([](std::string_view text) {
         for (char c : text) {
@@ -214,6 +258,9 @@ int main(int argc, char** argv) {
         }
     } else {
         for (m2::u64 f = 0; f < frames_to_run; ++f) {
+            auto buttons = m2::ControlPadButtons::None;
+            for (const auto& pulse : inputs) if (f >= pulse.start && f - pulse.start < pulse.duration) buttons = buttons | pulse.buttons;
+            machine.SetControlPadState(0, buttons);
             machine.RunFrame();
             drain_audio();
         }

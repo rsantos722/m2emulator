@@ -43,6 +43,8 @@ public:
     void SetHostFsRoot(std::filesystem::path root);
     void QueueConsoleCommand(std::string command);
     void SetConsoleCallback(ConsoleCallback callback);
+    void SetControlPadState(u32 port, ControlPadButtons buttons) { bda_.ControllerPort().SetControlPadState(port, buttons); }
+    void SetControlPadConnected(u32 port, bool connected) { bda_.ControllerPort().SetControlPadConnected(port, connected); }
 
     /// Advance the emulated system by `cpu_cycles` cycles (stepping CPUs, VDU, scheduler).
     void RunCycles(CycleCount cpu_cycles);

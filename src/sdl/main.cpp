@@ -38,9 +38,13 @@ void PrintUsage() {
         << "  --version                                 Print version and exit\n"
         << "  --help                                    Show this help\n"
         << "\nHotkeys:\n"
-        << "  Esc        Quit           P          Pause / Resume\n"
+        << "  Esc        Quit           F1         Pause / Resume\n"
         << "  F2         Step 1 frame   Tab        Toggle uncapped speed\n"
         << "  F5         Hard reset     F6         Soft reset\n"
+        << "  Pad 0: Arrows=D-Pad, Z/X/C=A/B/C, Q or A=L, E or S=R\n"
+        << "         Return=Start/Play, Backspace or RightShift=Stop/X\n"
+        << "  Gamepads 0/1: D-Pad/left stick, South/East/West=A/B/C,\n"
+        << "               shoulders=L/R, Start=Play, Back=Stop\n"
         << "  F11        Fullscreen     F12        Save PPM screenshot\n";
 }
 
@@ -311,6 +315,15 @@ int main(int argc, char* argv[]) {
     const int max_queued_audio_bytes =
         static_cast<int>(samples_per_frame * sizeof(m2::i16) * 4U);
 
+    std::array<SDL_Gamepad*, 2> gamepads{};
+    auto add_gamepad = [&](SDL_JoystickID id) {
+        for (auto* pad : gamepads) if (pad && SDL_GetGamepadID(pad) == id) return;
+        for (auto& pad : gamepads) if (!pad) { pad = SDL_OpenGamepad(id); return; }
+    };
+    int gamepad_count = 0;
+    auto* gamepad_ids = SDL_GetGamepads(&gamepad_count);
+    for (int i = 0; i < gamepad_count; ++i) add_gamepad(gamepad_ids[i]);
+    SDL_free(gamepad_ids);
     bool running = true;
     bool paused = false;
     bool fullscreen = start_fullscreen;
@@ -326,12 +339,18 @@ int main(int argc, char* argv[]) {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
+            } else if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
+                add_gamepad(event.gdevice.which);
+            } else if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                for (auto& pad : gamepads) if (pad && SDL_GetGamepadID(pad) == event.gdevice.which) {
+                    SDL_CloseGamepad(pad); pad = nullptr;
+                }
             } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 const SDL_Keycode key = event.key.key;
                 const bool alt = (event.key.mod & SDL_KMOD_ALT) != 0;
                 if (key == SDLK_ESCAPE) {
                     running = false;
-                } else if (key == SDLK_P) {
+                } else if (key == SDLK_F1) {
                     paused = !paused;
                     SDL_SetWindowTitle(window,
                                        FormatTitle(machine.ProfileSpec().name, measured_fps,
@@ -366,6 +385,38 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        using B = m2::ControlPadButtons;
+        const bool* keys = SDL_GetKeyboardState(nullptr);
+        for (m2::u32 port = 0; port < 2; ++port) {
+            auto buttons = B::None;
+            auto press = [&](bool down, B button) { if (down) buttons = buttons | button; };
+            if (port == 0 && SDL_GetKeyboardFocus() == window) {
+                press(keys[SDL_SCANCODE_UP], B::Up); press(keys[SDL_SCANCODE_DOWN], B::Down);
+                press(keys[SDL_SCANCODE_LEFT], B::Left); press(keys[SDL_SCANCODE_RIGHT], B::Right);
+                press(keys[SDL_SCANCODE_Z], B::A); press(keys[SDL_SCANCODE_X], B::B);
+                press(keys[SDL_SCANCODE_C], B::C);
+                press(keys[SDL_SCANCODE_Q] || keys[SDL_SCANCODE_A], B::L);
+                press(keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_S], B::R);
+                press(keys[SDL_SCANCODE_RETURN], B::Start);
+                press(keys[SDL_SCANCODE_BACKSPACE] || keys[SDL_SCANCODE_RSHIFT], B::Stop);
+            }
+            if (auto* pad = gamepads[port]) {
+                const auto x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+                const auto y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+                auto held = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
+                press(held(SDL_GAMEPAD_BUTTON_DPAD_UP) || y < -16000, B::Up);
+                press(held(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || y > 16000, B::Down);
+                press(held(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || x < -16000, B::Left);
+                press(held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || x > 16000, B::Right);
+                press(held(SDL_GAMEPAD_BUTTON_SOUTH), B::A); press(held(SDL_GAMEPAD_BUTTON_EAST), B::B);
+                press(held(SDL_GAMEPAD_BUTTON_WEST), B::C);
+                press(held(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), B::L);
+                press(held(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), B::R);
+                press(held(SDL_GAMEPAD_BUTTON_START), B::Start); press(held(SDL_GAMEPAD_BUTTON_BACK), B::Stop);
+            }
+            machine.SetControlPadConnected(port, port == 0 || gamepads[port] != nullptr);
+            machine.SetControlPadState(port, buttons);
+        }
         if (!paused || step_one) {
             machine.RunFrame();
             ++title_frames;
@@ -431,6 +482,7 @@ int main(int argc, char* argv[]) {
     if (framebuffer_tex) {
         SDL_DestroyTexture(framebuffer_tex);
     }
+    for (auto* pad : gamepads) if (pad) SDL_CloseGamepad(pad);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();

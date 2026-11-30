@@ -1,6 +1,7 @@
 #pragma once
 
 #include "m2/bda/dspp.h"
+#include "m2/bda/control_port.h"
 #include "m2/bda/triangle_engine.h"
 #include "m2/bda/vdu.h"
 #include "m2/bus/mmio_device.h"
@@ -40,6 +41,7 @@ public:
     [[nodiscard]] Vdu& VideoUnit() noexcept { return vdu_; }
     [[nodiscard]] const Vdu& VideoUnit() const noexcept { return vdu_; }
     [[nodiscard]] TriangleEngine& GraphicsEngine() noexcept { return te_; }
+    [[nodiscard]] ControlPort& ControllerPort() noexcept { return control_port_; }
     [[nodiscard]] Dspp& AudioDsp() noexcept { return dspp_; }
 
     [[nodiscard]] std::string_view Name() const noexcept override { return "BDA"; }
@@ -64,6 +66,7 @@ private:
     Vdu vdu_;
     TriangleEngine te_;
     Dspp dspp_;
+    ControlPort control_port_;
 };
 
 }  // namespace m2

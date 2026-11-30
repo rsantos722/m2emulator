@@ -1,0 +1,78 @@
+#include "m2/bda/control_port.h"
+#include "m2/bus/address_bus.h"
+#include <algorithm>
+
+namespace m2 {
+void ControlPort::Reset(bool pal) {
+    line_cycles_ = pal ? 4260U : 4237U;
+    normal_divider_ = pal ? 88U : 74U;
+    regs_.fill(0); output_.fill(0); remaining_ = 0; waiting_ = false;
+    UpdateInterrupt();
+}
+void ControlPort::SetControlPadState(u32 port, ControlPadButtons buttons) {
+    if (port < buttons_.size()) buttons_[port] = buttons;
+}
+void ControlPort::SetControlPadConnected(u32 port, bool connected) {
+    if (port < connected_.size()) connected_[port] = connected;
+}
+void ControlPort::UpdateInterrupt() {
+    if (interrupt_) interrupt_((regs_[0] & regs_[1] & 7U) != 0);
+}
+u32 ControlPort::Read32(PhysAddr offset, CpuId) {
+    return offset < 32 && (offset & 3U) == 0 ? regs_[offset / 4] : 0;
+}
+void ControlPort::Write32(PhysAddr offset, u32 value, CpuId) {
+    const bool clear = (offset & 0x400U) != 0;
+    offset &= ~0x400U;
+    if (offset >= 32 || (offset & 3U) != 0) return;
+    auto& reg = regs_[offset / 4];
+    if (clear) reg &= ~value; else reg = value;
+    if (offset == 28) {
+        waiting_ = (reg & 0x80000000U) != 0;
+        remaining_ = 0;
+    }
+    UpdateInterrupt();
+}
+void ControlPort::AdvanceCycles(CycleCount cycles, u32 scanline) {
+    if (waiting_ && scanline == (regs_[4] & 0x1ffU)) {
+        waiting_ = false;
+        // Long latch pulse plus serial clocks. Normal clock transfers one byte
+        // per scanline; CPCFG1's short-clock divider also supports fast pods.
+        remaining_ = 2U * ((regs_[2] >> 16U) + 1U) * line_cycles_ +
+            static_cast<CycleCount>(regs_[7] & 0xffffU) * line_cycles_ *
+                ((regs_[2] & 0xffffU) + 1U) / normal_divider_;
+    }
+    if (remaining_ == 0) return;
+    if (cycles < remaining_) { remaining_ -= cycles; return; }
+    remaining_ = 0;
+    Transfer();
+}
+void ControlPort::Transfer() {
+    const u32 count = regs_[7] & 0xffffU;
+    auto* in = bus_.SdramPointer(regs_[5], count);
+    const auto* out = bus_.SdramPointer(regs_[6], count);
+    regs_[7] &= ~0x80000000U;
+    if (!in || count == 0) regs_[0] |= 4U;
+    if (!out || count == 0) regs_[0] |= 2U;
+    if (in && out && count != 0) {
+        std::fill_n(in, count, static_cast<u8>(0xff));
+        u32 index = 0;
+        for (u32 port = 0; port < 2; ++port) {
+            if (!connected_[port]) continue;
+            const u32 b = static_cast<u32>(buttons_[port]);
+            // ControlPadDriver.c: 101 DURLABC DEF SXRL, then capability bits,
+            // four analog bytes and one reserved byte. No analog/audio fitted.
+            const u32 wire = 0xa00000U | ((b >> 11U) & 0x1fc000U) | ((b >> 14U) & 0x780U);
+            const std::array<u8, 8> pod{static_cast<u8>(wire >> 16U),
+                static_cast<u8>(wire >> 8U), static_cast<u8>(wire), 0, 0, 0, 0, 0};
+            for (u8 byte : pod) { if (index < count) in[index] = byte; ++index; }
+            // EventBroker PackControlBits packs the first pod at the low end
+            // of the last big-endian word, then works backwards through DMA.
+            const u32 ordinal = index / 8U;
+            output_[port] = ordinal <= count ? out[count - ordinal] : 0;
+        }
+        regs_[0] |= 1U;
+    }
+    UpdateInterrupt();
+}
+} // namespace m2

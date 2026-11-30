@@ -1,0 +1,46 @@
+#pragma once
+#include <array>
+#include <functional>
+#include <utility>
+#include "m2/bus/mmio_device.h"
+
+namespace m2 {
+class AddressBus;
+// Matches Portfolio event.h; pressed buttons are active high.
+enum class ControlPadButtons : u32 {
+    None = 0, Down = 0x80000000U, Up = 0x40000000U,
+    Right = 0x20000000U, Left = 0x10000000U, A = 0x08000000U,
+    B = 0x04000000U, C = 0x02000000U, Start = 0x01000000U,
+    Stop = 0x00800000U, R = 0x00400000U, L = 0x00200000U
+};
+constexpr ControlPadButtons operator|(ControlPadButtons a, ControlPadButtons b) noexcept {
+    return static_cast<ControlPadButtons>(static_cast<u32>(a) | static_cast<u32>(b));
+}
+class ControlPort final : public MmioDevice {
+public:
+    explicit ControlPort(AddressBus& bus) : bus_(bus) {}
+    void Reset(bool pal = false);
+    void SetInterruptCallback(std::function<void(bool)> cb) { interrupt_ = std::move(cb); }
+    void SetControlPadState(u32 port, ControlPadButtons buttons);
+    void SetControlPadConnected(u32 port, bool connected);
+    // Last eight output bits shifted into each M2 pod (audio configuration).
+    [[nodiscard]] u8 PadOutput(u32 port) const { return port < 2 ? output_[port] : 0; }
+    void AdvanceCycles(CycleCount cycles, u32 scanline);
+    [[nodiscard]] std::string_view Name() const noexcept override { return "BDA::ControlPort"; }
+    u32 Read32(PhysAddr offset, CpuId requester = CpuId::Master) override;
+    void Write32(PhysAddr offset, u32 value, CpuId requester = CpuId::Master) override;
+private:
+    void UpdateInterrupt();
+    void Transfer();
+    AddressBus& bus_;
+    std::function<void(bool)> interrupt_;
+    std::array<u32, 8> regs_{};
+    std::array<bool, 2> connected_{true, false};
+    std::array<ControlPadButtons, 2> buttons_{};
+    std::array<u8, 2> output_{};
+    CycleCount line_cycles_ = 4237;
+    u32 normal_divider_ = 74;
+    CycleCount remaining_ = 0;
+    bool waiting_ = false;
+};
+} // namespace m2
