@@ -83,36 +83,39 @@ constexpr std::array<std::array<int, 8>, 8> kInverseCosine{{
     {5793, -6811, 3135, 1598, -5793, 8035, -7568, 4551},
     {5793, -8035, 7568, -6811, 5793, -4551, 3135, -1598},
 }};
-// Table B.1: macroblock address increments 1..33, escape, stuffing.
-constexpr std::array<u16, 35> kAddressCode{1,  3,  2,  3,  2,  3,  2,  7,  6,  11, 10, 9,
+// Table B.1: macroblock address increments 1..33.
+constexpr std::array<u16, 33> kAddressCode{1,  3,  2,  3,  2,  3,  2,  7,  6,  11, 10, 9,
                                            8,  7,  6,  23, 22, 21, 20, 19, 18, 35, 34, 33,
-                                           32, 31, 30, 29, 28, 27, 26, 25, 24, 8,  15};
-constexpr std::array<u8, 35> kAddressBits{1,  3,  3,  4,  4,  5,  5,  7,  7,  8,  8,  8,
+                                           32, 31, 30, 29, 28, 27, 26, 25, 24};
+constexpr std::array<u8, 33> kAddressBits{1,  3,  3,  4,  4,  5,  5,  7,  7,  8,  8,  8,
                                           8,  8,  8,  10, 10, 10, 10, 10, 10, 11, 11, 11,
-                                          11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11};
+                                          11, 11, 11, 11, 11, 11, 11, 11, 11};
 int AddressIncrement(Bits& bits) {
+    constexpr u32 kAddressVlcBits = 11, kAddressEscape = 8, kMacroblockStuffing = 15;
     int increment = 0;
-    // Limit stuffing/escape chains as well as their resulting address.
-    for (unsigned tries = 0; tries < 128; ++tries) {
-        u32 code = 0;
-        bool found = false;
-        for (u32 count = 1; count <= 11 && bits.Valid(); ++count) {
-            code = (code << 1U) | bits.Read(1);
-            for (std::size_t i = 0; i < kAddressCode.size(); ++i) {
-                if (kAddressBits[i] != count || kAddressCode[i] != code)
-                    continue;
-                if (i < 33)
-                    return increment + static_cast<int>(i) + 1;
-                if (i == 33)
-                    increment += 33;
-                found = true;
-                break;
-            }
-            if (found)
-                break;
+    while (bits.Valid()) {
+        const u32 prefix = bits.Peek(kAddressVlcBits);
+        if (prefix == kMacroblockStuffing) {
+            bits.Read(kAddressVlcBits);
+            continue;
         }
-        if (!found)
-            return -1;
+        if (prefix == kAddressEscape) {
+            bits.Read(kAddressVlcBits);
+            increment += 33;
+            continue;
+        }
+        // A slice can end with macroblock stuffing followed by zero padding.
+        // An outstanding address escape still requires a coded macroblock.
+        if (prefix == 0 && bits.Peek(23) == 0)
+            return increment == 0 ? 0 : -1;
+        for (std::size_t i = 0; i < kAddressCode.size(); ++i) {
+            const u32 length = kAddressBits[i];
+            if ((prefix >> (kAddressVlcBits - length)) != kAddressCode[i])
+                continue;
+            bits.Read(length);
+            return bits.Valid() ? increment + static_cast<int>(i) + 1 : -1;
+        }
+        return -1;
     }
     return -1;
 }
@@ -412,9 +415,11 @@ bool MpegUnit::DecodePicture(u32 width, u32 height, std::vector<u8>& planes) con
                 }
                 return true;
             };
-            while (bits.Valid() && bits.Remaining() > 1 && bits.Peek(23) != 0) {
+            while (bits.Valid()) {
                 const int increment = AddressIncrement(bits);
-                if (increment <= 0 || address + increment >= static_cast<int>(mb_width * mb_height))
+                if (increment == 0)
+                    break;
+                if (increment < 0 || address + increment >= static_cast<int>(mb_width * mb_height))
                     return false;
                 if (first_macroblock) {
                     // The first increment is an absolute column offset within

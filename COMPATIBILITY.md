@@ -67,7 +67,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Title | Version / Discs | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
-| Pon Pon Land M2 Vol. 1 | 1 disc | `ConsumerFZ35S` / `KioskM2X` | `Boots` | Stalls at “Now Loading” |
+| Pon Pon Land M2 Vol. 1 | 1 disc | `ConsumerFZ35S` / `KioskM2X` | `In-Game` | |
 | vizHouse | 1 disc | `KioskM2X` | `Nothing` | Japanese 3D architectural / floor-plan app |
 | General Motors — Cadillac | `v1.0`, `v2003.5` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | General Motors — Chevrolet Truck | `v2.0` | `KioskM2X` | `Nothing` | Dealership kiosk |

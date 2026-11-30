@@ -35,6 +35,26 @@ int main() {
     Machine machine;
     machine.MountDisc(mounted);
     auto& cd = machine.SystemCde();
+    cd.Write32(0x28, 0x0b);
+    cd.Write32(0x28, 3); // enable detailed drive-state reports
+    CHECK(cd.Read32(0x2c) == 0x10b);
+    CHECK(cd.Read32(0x2c) == 0x11b);
+    CHECK(cd.Read32(0x2c) == 0x102); // paused, in the same status flush
+    CHECK(cd.Read32(0x2c) == 0);
+    cd.Write32(0x28, 0x180);
+    cd.Write32(0x28, 8);
+    cd.Write32(0x28, 3); // switch to playing
+    CHECK(cd.Read32(0x2c) == 0x108);
+    CHECK(cd.Read32(0x2c) == 0);
+    cd.Write32(0x28, 0x180);
+    cd.AdvanceCycles(512);
+    CHECK(cd.Read32(0x2c) == 0x11b);
+    CHECK(cd.Read32(0x2c) == 0x103);
+    cd.Write32(0x28, 0x180);
+    cd.Write32(0x28, 0x0b);
+    cd.Write32(0x28, 0); // disable reports
+    CHECK(cd.Read32(0x2c) == 0x10b);
+    cd.Write32(0x28, 0x180);
     const u32 seek = last - 1U + 150U;
     for (u32 byte : {9U, seek >> 16U, (seek >> 8U) & 255U, seek & 255U}) cd.Write32(0x28, byte);
     for (u32 byte : {6U, 0U, 0U}) cd.Write32(0x28, byte); // cooked data, no header

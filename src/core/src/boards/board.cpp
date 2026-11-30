@@ -130,6 +130,8 @@ public:
                 return static_cast<u8>((composite_select & ~gpio_direction_) | (gpio_output_ & gpio_direction_));
             }
             if (offset == kGpioBase + 6U) return gpio_direction_;
+            // SYSINFO_TAG_BATT checks this strap before exposing the Splitter Jr.
+            if (offset == kBoardOptions) return kSplitterJrPresent;
             if (offset >= kInterruptBase && offset < kInterruptBase + interrupt_registers_.size()) {
                 if (offset == kInterruptBase) return IdeInterruptPending() ? 0x40U : 0;
                 return interrupt_registers_[offset - kInterruptBase];
@@ -208,13 +210,15 @@ private:
     static constexpr PhysAddr kSerialB = 0x0e400000U;
     static constexpr PhysAddr kGpioBase = 0x0e800000U;
     static constexpr PhysAddr kInterruptBase = 0x0f800000U;
+    static constexpr PhysAddr kBoardOptions = kInterruptBase + 9U;
+    static constexpr u8 kSplitterJrPresent = 0x20U;
     HardwareProfile profile_;
     AtapiDrive drive_;
     AtaDisk disk_;
     bool select_slave_ = false;
     u8 gpio_direction_ = 0, gpio_output_ = 0;
     std::array<Ns16550, 2> serial_;
-    std::array<u8, 10> interrupt_registers_{};
+    std::array<u8, 9> interrupt_registers_{};
     u32 status_reg_ = 0;
 };
 

@@ -31,6 +31,9 @@ int main() {
     CHECK(bus.Read32(cde + 0x280) == ~0x04040000U);
     CHECK(bus.Read32(cde + 0x200) == 0x80);
     CHECK(bus.Read32(mem::kBdaMctlBase) == 0x1400);
+    CHECK(bus.Read8(board + 9U) == 0x20);
+    bus.Write8(board + 9U, 0);
+    CHECK(bus.Read8(board + 9U) == 0x20);
     {
         Machine expanded({HardwareProfile::ConsumerFZ35S, CpuExecutionMode::Interpreter, mem::kSdram16MiB});
         CHECK(expanded.Bus().Read32(mem::kBdaMctlBase) == 0xb400);

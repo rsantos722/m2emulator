@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <vector>
 #define CHECK(x)                                                                                   \
     do {                                                                                           \
         if (!(x)) {                                                                                \
@@ -79,6 +80,31 @@ int main() {
     // The reconstructed YCbCr reference surface is bounded and deterministic.
     CHECK(bus.Read32(0x40010000) == 0x80808080U);
     CHECK(bus.Read32(0x4001017c) == 0x80808080U);
+    // A CBR stream may stuff the end of a slice before the next start code.
+    const auto stuffed_slice = [&](bool dangling_escape) {
+        std::vector<u8> stream{0, 0, 1, 1};
+        u32 bit = 32;
+        const auto append = [&](u32 value, u32 count) {
+            for (u32 i = count; i > 0; --i, ++bit) {
+                if (bit % 8U == 0) stream.push_back(0);
+                stream.back() |= static_cast<u8>(((value >> (i - 1U)) & 1U) << (7U - bit % 8U));
+            }
+        };
+        append(0x427, 12); // quantizer, address increment, forward type, two zero vectors
+        for (unsigned i = 0; i < 200; ++i) append(15, 11);
+        if (dangling_escape) append(8, 11);
+        stream.insert(stream.end(), {0, 0, 1, 0xb7, 0xaa, 0xbb, 0xcc});
+        return stream;
+    };
+    for (const bool dangling_escape : {false, true}) {
+        setup(0x101001);
+        const auto stuffed = stuffed_slice(dangling_escape);
+        std::copy(stuffed.begin(), stuffed.end(), bus.SdramPointer(0x40005000, stuffed.size()));
+        mpeg.Write32(0x18, 0x40005000);
+        mpeg.Write32(0x1c, static_cast<u32>(stuffed.size()));
+        mpeg.AdvanceCycles(stuffed.size());
+        CHECK(mpeg.Read32(0xc) == (dangling_escape ? 4U : 0x3aU));
+    }
     // Full headers are accepted as well as Portfolio's already parsed slices.
     const u8 stream[]{0, 0, 1, 0xb3, 2, 0,    16,   0x13, 0, 0, 1,    0,    0,    8,   0,
                       0, 0, 0, 1,    1, 0x42, 0x70, 0,    0, 1, 0xb7, 0xaa, 0xbb, 0xcc};

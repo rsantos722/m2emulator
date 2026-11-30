@@ -54,6 +54,11 @@ void Cde::CdCommand(u32 value) {
         // Cooked sector images do not contain the physical W channel used
         // by pressed-disc authentication. Report unsupported, never invent it.
         CdPacket({0xa4, 0, 0, 0, 0, 0, 0, 0});
+    } else if (cmd == 0x0b && cd_command_[1] >= 2) {
+        // Enabling drive-state reports returns the current state with the
+        // command acknowledgment. The driver uses it as soon as the command completes.
+        cd_cip_report_ = cd_command_[1];
+        CdPacket({cmd, 0x1b, cd_state_});
     } else {
         CdPacket({cmd});
         const u8 arg = cd_command_[1];
@@ -69,7 +74,7 @@ void Cde::CdCommand(u32 value) {
                 if (cd_cip_report_) CdPacket({0x1b, cd_state_});
                 break;
             case 0x0b:
-                cd_cip_report_ = arg >= 2 ? arg : 0U;
+                cd_cip_report_ = 0;
                 if (arg) CdPacket({0x1b, cd_state_});
                 break;
             case 0x0c:
