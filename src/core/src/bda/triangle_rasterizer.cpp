@@ -1,0 +1,302 @@
+#include "m2/bda/triangle_engine.h"
+#include "m2/bus/address_bus.h"
+
+#include <algorithm>
+#include <cmath>
+namespace m2 {
+namespace {
+float Unit(float f) {
+    return std::isfinite(f) ? std::clamp(f, 0.0F, 1.0F) : 0.0F;
+}
+u32 Byte(float f) {
+    return static_cast<u32>(Unit(f) * 255.0F + 0.5F);
+}
+std::array<float, 5> Unpack(u32 v) {
+    return {static_cast<float>((v >> 16U) & 255U) / 255.0F,
+            static_cast<float>((v >> 8U) & 255U) / 255.0F, static_cast<float>(v & 255U) / 255.0F,
+            static_cast<float>((v >> 24U) & 127U) / 127.0F, static_cast<float>(v >> 31U)};
+}
+std::array<float, 5> Unpack16(u16 v) {
+    return {static_cast<float>((v >> 10U) & 31U) / 31.0F,
+            static_cast<float>((v >> 5U) & 31U) / 31.0F, static_cast<float>(v & 31U) / 31.0F, 1.0F,
+            static_cast<float>(v >> 15U)};
+}
+int Signed12(u32 v) {
+    const int n = static_cast<int>(v & 4095U);
+    return n >= 2048 ? n - 4096 : n;
+}
+} // namespace
+TriangleEngine::Color TriangleEngine::Texture(float u, float v) const {
+    auto reg = [&](u32 r) { return registers_[r / 4U]; };
+    const u32 format = reg(0x643c), cd = format & 15U, ad = (format >> 4U) & 15U;
+    const bool literal = (format & 0x1000U) != 0, color = (format & 0x400U) != 0,
+               alpha = (format & 0x800U) != 0, ssb = (format & 0x200U) != 0;
+    const u32 bits = (color ? cd * (literal ? 3U : 1U) : 0U) + (alpha ? ad : 0U) + (ssb ? 1U : 0U);
+    const u32 umax = (reg(0x642c) >> 16U) & 1023U, vmax = reg(0x642c) & 1023U;
+    const u32 umask = (reg(0x6430) >> 16U) & 1023U, vmask = reg(0x6430) & 1023U;
+    const u32 lod = std::min(reg(0x6408) & 15U, 3U);
+    const u32 width = (std::min(umax, umask) + 1U) << lod;
+    auto sample = [&](int x, int y) {
+        const u32 tx = std::min(static_cast<u32>(x) & umask, umax << lod);
+        const u32 ty = std::min(static_cast<u32>(y) & vmask, vmax << lod);
+        u32 at = (reg(0x6414) * 8U) + (ty * width + tx) * bits;
+        auto read = [&](u32 n) {
+            u32 value = 0;
+            for (u32 i = 0; i < n; ++i, ++at)
+                value = (value << 1U) | ((tram_[(at / 8U) & 16383U] >> (7U - at % 8U)) & 1U);
+            return value;
+        };
+        const u32 sb = ssb ? read(1) : 0, av = alpha ? read(ad) : 0;
+        Color tex{1, 1, 1, 1, 0};
+        u32 index = 0;
+        auto scale = [](u32 val, u32 n) {
+            return n == 0 ? 0.0F : static_cast<float>(val) / static_cast<float>((1U << n) - 1U);
+        };
+        if (color) {
+            if (literal) {
+                for (u32 c = 0; c < 3; ++c)
+                    tex[c] = scale(read(cd), cd);
+            } else
+                index = read(cd);
+        }
+        tex[4] = static_cast<float>(sb);
+        tex[3] = alpha ? scale(av, ad) : 1.0F;
+        const Color pip = Unpack(reg(0x6000U + (((index + (reg(0x640c) & 255U)) & 255U) * 4U)));
+        const Color constant = Unpack(reg(sb ? 0x6444 : 0x6440));
+        const u32 pc = (reg(0x640c) >> 8U) & 7U, pa = (reg(0x640c) >> 11U) & 7U;
+        for (u32 c = 0; c < 3; ++c)
+            tex[c] = pc == 0 ? constant[c] : pc == 2 ? pip[c] : tex[c];
+        tex[3] = pa == 0 ? constant[3] : pa == 2 ? pip[3] : tex[3];
+        const u32 ps = (reg(0x640c) >> 14U) & 7U;
+        tex[4] = ps == 0 ? constant[4] : ps == 2 ? pip[4] : tex[4];
+        return tex;
+    };
+    if (!std::isfinite(u) || !std::isfinite(v) || std::abs(u) > 1048576.0F ||
+        std::abs(v) > 1048576.0F)
+        return Color{};
+    const int x = static_cast<int>(std::floor(u)), y = static_cast<int>(std::floor(v));
+    Color result = sample(x, y);
+    if (((reg(0x6408) >> 4U) & 7U) == 2 || ((reg(0x6408) >> 7U) & 7U) == 2) {
+        const float fx = u - std::floor(u), fy = v - std::floor(v);
+        const Color b = sample(x + 1, y), c = sample(x, y + 1), d = sample(x + 1, y + 1);
+        for (u32 i = 0; i < 4; ++i)
+            result[i] =
+                (result[i] * (1 - fx) + b[i] * fx) * (1 - fy) + (c[i] * (1 - fx) + d[i] * fx) * fy;
+    }
+    return result;
+}
+void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, bool perspective) {
+    if ((Reg(0x8004) & 1U) == 0)
+        return;
+    for (const auto& v : {a, b, c})
+        if (!std::isfinite(v.x) || !std::isfinite(v.y) || std::abs(v.x) > 1048576.0F ||
+            std::abs(v.y) > 1048576.0F)
+            return;
+    auto edge = [](const Vertex& p, const Vertex& q, float x, float y) {
+        return (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
+    };
+    float area = edge(a, b, c.x, c.y);
+    if (!std::isfinite(area) || area == 0)
+        return;
+    if (area < 0) {
+        std::swap(b, c);
+        area = -area;
+    }
+    const int width = static_cast<int>((Reg(0x8018) >> 16U) & 2047U),
+              height = static_cast<int>(Reg(0x8018) & 2047U);
+    if (std::min({a.x, b.x, c.x}) < 0 || std::min({a.y, b.y, c.y}) < 0 ||
+        std::max({a.x, b.x, c.x}) > static_cast<float>(width) ||
+        std::max({a.y, b.y, c.y}) > static_cast<float>(height)) {
+        Reg(0x8010) |= 0x8000U;
+        if ((Reg(0x8014) & 0x80000000U) != 0)
+            Reg(0x24) |= 0x40000U;
+    }
+    const int x0 = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
+    const int y0 = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
+    const int x1 = std::min(width, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+    const int y1 = std::min(height, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    const u32 user = Reg(0x8008), tab = Reg(0x6410), discard = Reg(0x800c);
+    auto top = [](const Vertex& p, const Vertex& q) {
+        return q.y < p.y || (q.y == p.y && q.x > p.x);
+    };
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            const float px = static_cast<float>(x) + 0.5F, py = static_cast<float>(y) + 0.5F;
+            const float ea = edge(b, c, px, py), eb = edge(c, a, px, py), ec = edge(a, b, px, py);
+            if (ea < 0 || eb < 0 || ec < 0 || (ea == 0 && !top(b, c)) || (eb == 0 && !top(c, a)) ||
+                (ec == 0 && !top(a, b)))
+                continue;
+            const bool inside = x >= static_cast<int>((Reg(0x801c) >> 16U) & 2047U) &&
+                                x < static_cast<int>(Reg(0x801c) & 2047U) &&
+                                y >= static_cast<int>((Reg(0x8020) >> 16U) & 2047U) &&
+                                y < static_cast<int>(Reg(0x8020) & 2047U);
+            if (((user & 0x100U) != 0 && inside) || ((user & 0x80U) != 0 && !inside)) {
+                Reg(0x8010) |= 0x4000;
+                Reg(0x24) |= 0x800;
+                continue;
+            }
+            const float wa = ea / area, wb = eb / area, wc = ec / area;
+            auto interp = [&](float av, float bv, float cv) { return wa * av + wb * bv + wc * cv; };
+            Color prim{interp(a.r, b.r, c.r), interp(a.g, b.g, c.g), interp(a.b, b.b, c.b),
+                       interp(a.a, b.a, c.a)},
+                out = prim;
+            const float w = interp(a.w, b.w, c.w);
+            if (textured && (Reg(0) & 2U) == 0 && (Reg(0x6408) & 0x2000U) != 0) {
+                float u = interp(a.u, b.u, c.u), v = interp(a.v, b.v, c.v);
+                if (perspective && (Reg(0x4000) & 4U) == 0) {
+                    if (!std::isfinite(w) || w == 0)
+                        continue;
+                    u /= w;
+                    v /= w;
+                }
+                const Color tex = Texture(u, v), constant = Unpack(Reg(0x6448));
+                auto select = [&](u32 s, u32 ch) {
+                    switch (s) {
+                    case 0:
+                        return prim[3];
+                    case 1:
+                        return prim[ch];
+                    case 2:
+                        return tex[3];
+                    case 3:
+                        return tex[ch];
+                    case 4:
+                        return constant[3];
+                    default:
+                        return constant[ch];
+                    }
+                };
+                for (u32 ch = 0; ch < 3; ++ch) {
+                    const u32 mode = (tab >> 9U) & 3U;
+                    const float first = select(tab & 7U, ch), second = select((tab >> 3U) & 7U, ch),
+                                third = select((tab >> 6U) & 7U, ch);
+                    out[ch] = mode == 0               ? prim[ch]
+                              : mode == 1             ? tex[ch]
+                              : (tab & 0x20000U) != 0 ? first * second
+                                                      : first * third + second * (1 - third);
+                }
+                out[4] = tex[4];
+                const u32 am = (tab >> 15U) & 3U;
+                auto as = [&](u32 s) { return s == 0 ? prim[3] : s == 1 ? tex[3] : constant[3]; };
+                out[3] = am == 0   ? prim[3]
+                         : am == 1 ? tex[3]
+                                   : as((tab >> 11U) & 3U) * as((tab >> 13U) & 3U);
+            }
+            if (((discard & 4U) != 0 && out[4] == 0) || ((discard & 1U) != 0 && out[3] <= 0) ||
+                ((discard & 2U) != 0 && out[0] == 0 && out[1] == 0 && out[2] == 0))
+                continue;
+            if ((Reg(0) & 16U) == 0 && (user & 0x600U) != 0) {
+                const int zx = x + Signed12(Reg(0x8048) >> 16U), zy = y + Signed12(Reg(0x8048));
+                const u32 zw = (Reg(0x804c) >> 16U) & 2047U, zh = Reg(0x804c) & 2047U;
+                if (zx < 0 || zy < 0 || static_cast<u32>(zx) >= zw || static_cast<u32>(zy) >= zh) {
+                    if ((discard & 8U) != 0)
+                        continue;
+                } else {
+                    const u32 za = 0x40000000U | (Reg(0x8044) & 0x3fffffffU);
+                    const u32 addr = za + (static_cast<u32>(zy) * zw + static_cast<u32>(zx)) * 2U;
+                    const u16 z = static_cast<u16>(Unit(w) * 65535.0F), old = bus_.Read16(addr);
+                    // The packet supplies reciprocal depth: larger W is a smaller camera Z.
+                    const u32 shift = z > old ? 0U : z == old ? 2U : 4U;
+                    if ((user & 0x200U) != 0 && ((Reg(0x8040) >> (shift + 1U)) & 1U) != 0)
+                        bus_.Write16(addr, z);
+                    if ((user & 0x400U) != 0 && ((Reg(0x8040) >> shift) & 1U) == 0)
+                        continue;
+                }
+            }
+            const u32 pixel = static_cast<u32>(y) * (Reg(0x802c) & 2047U) + static_cast<u32>(x);
+            const bool bpp32 = (Reg(0x8024) & 1U) != 0;
+            const u32 addr =
+                (0x40000000U | (Reg(0x8028) & 0x3fffffffU)) + pixel * (bpp32 ? 4U : 2U);
+            if ((user & 0x40U) != 0 && (Reg(0) & 8U) == 0) {
+                Color src{};
+                if ((user & 0x20U) != 0) {
+                    const int sx = x + Signed12(Reg(0x803c) >> 16U), sy = y + Signed12(Reg(0x803c));
+                    if (sx >= 0 && sy >= 0) {
+                        const u32 sp =
+                            static_cast<u32>(sy) * (Reg(0x8038) & 2047U) + static_cast<u32>(sx);
+                        const bool s32 = (Reg(0x8030) & 1U) != 0;
+                        u32 sa = (0x40000000U | (Reg(0x8034) & 0x3fffffffU)) + sp * (s32 ? 4U : 2U);
+                        // Portfolio's first-silicon workaround adds 16 MiB to DB source DMA
+                        // addresses.
+                        if (!bus_.SdramPointer(sa, s32 ? 4U : 2U) && (sa & 0x01000000U) != 0 &&
+                            bus_.SdramPointer(sa & ~0x01000000U, s32 ? 4U : 2U))
+                            sa &= ~0x01000000U;
+                        src = s32 ? Unpack(bus_.Read32(sa)) : Unpack16(bus_.Read16(sa));
+                    }
+                }
+                const Color constant = Unpack(Reg(0x8054));
+                const bool assb = ((Reg(0x8058) >> 3U) & 3U) == 1 ? src[4] != 0 : out[4] != 0;
+                const bool bssb = ((Reg(0x8064) >> 3U) & 3U) == 1 ? src[4] != 0 : out[4] != 0;
+                const Color ac = Unpack(Reg(assb ? 0x8060 : 0x805c)),
+                            bc = Unpack(Reg(bssb ? 0x806c : 0x8068));
+                for (u32 ch = 0; ch < 3; ++ch) {
+                    auto mult = [&](u32 ctl, bool side) {
+                        const u32 sel = (ctl >> 6U) & 3U, coef = (ctl >> 1U) & 0x19U;
+                        float input = sel == 0   ? (side ? out[ch] : src[ch])
+                                      : sel == 1 ? constant[ch]
+                                      : sel == 2 ? 1 - (side ? src[ch] : out[ch])
+                                      : side     ? out[3]
+                                                 : src[3];
+                        float factor = (coef & 0x18U) == 0    ? out[3]
+                                       : (coef & 0x18U) == 8  ? src[3]
+                                       : (coef & 0x18U) == 16 ? (side ? ac[ch] : bc[ch])
+                                       : side                 ? src[ch]
+                                                              : out[ch];
+                        if ((coef & 1U) != 0)
+                            factor = 1 - factor;
+                        return input * factor;
+                    };
+                    const float av = mult(Reg(0x8058), true), bv = mult(Reg(0x8064), false);
+                    const u32 op = (Reg(0x8070) >> 3U) & 31U;
+                    out[ch] = op == 0x1c             ? av
+                              : op == 0x1a           ? bv
+                              : op == 0x10           ? 0
+                              : op == 0x1f           ? 1
+                              : op == 8 || op == 10  ? av - bv
+                              : op == 12 || op == 14 ? bv - av
+                                                     : av + bv;
+                    if (op >= 16U) {
+                        const u32 ai = Byte(av), bi = Byte(bv);
+                        u32 result = 0;
+                        for (u32 bit = 0; bit < 8U; ++bit) {
+                            const u32 select = (((ai >> bit) & 1U) << 1U) | ((bi >> bit) & 1U);
+                            result |= ((op >> select) & 1U) << bit;
+                        }
+                        out[ch] = static_cast<float>(result) / 255.0F;
+                    } else if ((op & 2U) != 0) {
+                        const int integer = static_cast<int>(
+                            (std::isfinite(out[ch]) ? std::clamp(out[ch], -2.0F, 2.0F) : 0.0F) *
+                            255.0F);
+                        out[ch] = static_cast<float>(static_cast<u32>(integer) & 255U) / 255.0F;
+                    }
+                    out[ch] /= static_cast<float>(1U << std::min(Reg(0x8070) & 7U, 2U));
+                }
+            }
+            const u32 mask = user & 15U;
+            if (bpp32) {
+                u32 val = bus_.Read32(addr);
+                for (u32 ch = 0; ch < 4; ++ch) {
+                    const u32 bit = ch == 3 ? 8U : 4U >> ch, shift = ch == 3 ? 24U : 16U - ch * 8U;
+                    if ((mask & bit) != 0)
+                        val = (val & ~(255U << shift)) |
+                              ((ch == 3 ? static_cast<u32>(Unit(out[ch]) * 127.0F) : Byte(out[ch]))
+                               << shift);
+                }
+                bus_.Write32(addr, val);
+            } else {
+                u32 val = bus_.Read16(addr);
+                for (u32 ch = 0; ch < 3; ++ch)
+                    if ((mask & (4U >> ch)) != 0) {
+                        const u32 shift = 10U - ch * 5U;
+                        val = (val & ~(31U << shift)) | ((Byte(out[ch]) >> 3U) << shift);
+                    }
+                if ((mask & 8U) != 0) {
+                    const u32 dsb = (Reg(0x8050) & 3U) == 1 ? ((Reg(0x8050) >> 2U) & 1U) : 0U;
+                    val = (val & 0x7fffU) | (dsb << 15U);
+                }
+                bus_.Write16(addr, static_cast<u16>(val));
+            }
+            Reg(0x8010) |= 1;
+        }
+}
+} // namespace m2

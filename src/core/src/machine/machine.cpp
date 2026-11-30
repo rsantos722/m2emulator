@@ -137,6 +137,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
         bridgit_.AdvanceCycles(slice);
         cde_.AdvanceCycles(slice);
         bda_.VideoUnit().AdvanceCycles(slice);
+        bda_.GraphicsEngine().AdvanceCycles(slice);
         scheduler_.AdvanceBy(slice);
         remaining -= slice;
     }

@@ -5,6 +5,7 @@
 namespace m2 {
 
 Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus) {
+    te_.SetInterruptCallback([this](u32 set, u32 clear) { ClearInterrupt(clear); RaiseInterrupt(set); });
     vdu_.SetInterruptClearCallback([this](u32 mask) { ClearInterrupt(mask); });
     vdu_.SetInterruptCallback([this](u32 mask) { RaiseInterrupt(mask); });
     Reset(mem::kSdram8MiB, false);
@@ -66,6 +67,7 @@ u32 Bda::Read32(PhysAddr offset, CpuId requester) {
             return te_.Read32(local, requester);
         case mem::kBdaDsppBase:
             return dspp_.Read32(local, requester);
+        case 0x000c0000U: return te_.ReadTram(local);
         default:
             return 0;
     }
@@ -105,6 +107,7 @@ void Bda::Write32(PhysAddr offset, u32 value, CpuId requester) {
         case mem::kBdaDsppBase:
             dspp_.Write32(local, value, requester);
             break;
+        case 0x000c0000U: te_.WriteTram(local, value); break;
         default:
             break;
     }

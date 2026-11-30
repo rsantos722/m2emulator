@@ -82,7 +82,7 @@ Individual sample applications from the dumped Portfolio OS v3.0 / M2 SDK source
 
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
-| `mercury/helloworld` | Minimal Mercury 3D scene | `Nothing` | |
+| `mercury/helloworld` | Minimal Mercury 3D scene | `Playable` | Renders 32-bit Z-buffered lit DCI-textured spacefighter (`spacefig.bsf`/`spacefig.utf`) in 3D room |
 | `mercury/anim` | Skeletal / keyframe animation | `Nothing` | |
 | `mercury/bigcircle` | Large polygon batch stress test | `Nothing` | |
 | `mercury/bigcirclempm` | Dual-CPU (Master + Slave) Mercury batching | `Nothing` | Tests MP / Slave PPC602 |
@@ -95,9 +95,9 @@ Individual sample applications from the dumped Portfolio OS v3.0 / M2 SDK source
 
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
-| `graphics/clt/gsquare` | Minimal Gouraud-shaded quad | `Nothing` | Good first TE test |
-| `graphics/clt/cltspinclip` | Rotating primitive + clip window | `Nothing` | |
-| `graphics/clt/cltsurface` | Textured surface rendering | `Nothing` | |
+| `graphics/clt/gsquare` | Minimal Gouraud-shaded quad | `Playable` | Renders textured cow quad over blue background via TE |
+| `graphics/clt/cltspinclip` | Rotating primitive + clip window | `Playable` | Renders rotating perspective-textured 3D faces with depth & clipping |
+| `graphics/clt/cltsurface` | Textured surface rendering | `In-Game` | Boots and renders TE primitives |
 | `graphics/clt/height_field` | 3D height-field mesh | `Nothing` | |
 | `graphics/clt/scrolling` | Texture scrolling | `Nothing` | |
 
@@ -115,8 +115,8 @@ Individual sample applications from the dumped Portfolio OS v3.0 / M2 SDK source
 | `graphics/blitter/scroll` | Blitter scrolling | `Nothing` | |
 | `graphics/frame2d/points` | 2D point plotting | `Nothing` | |
 | `graphics/frame2d/drawlines` | 2D line drawing | `Nothing` | |
-| `graphics/frame2d/rectangles` | 2D rectangle drawing | `Nothing` | |
-| `graphics/frame2d/simplesprite` | Single textured sprite | `Nothing` | |
+| `graphics/frame2d/rectangles` | 2D rectangle drawing | `Playable` | Renders filled 2D rectangles cleanly |
+| `graphics/frame2d/simplesprite` | Single textured sprite | `Playable` | Renders textured cow sprite cleanly |
 | `graphics/frame2d/movesprite` | Animated / moving sprite | `Nothing` | |
 | `graphics/frame2d/automapper` | Sprite UV / corner mapping | `Nothing` | |
 | `graphics/frame2d/renderorder` | Draw order / layering | `Nothing` | |

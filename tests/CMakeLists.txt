@@ -18,3 +18,5 @@ m2_add_unit_test(test_disc_and_interrupts test_disc_and_interrupts.cpp)
 m2_add_unit_test(test_vdu test_vdu.cpp)
 
 m2_add_unit_test(test_bridgit_host test_bridgit_host.cpp)
+
+m2_add_unit_test(test_triangle_engine test_triangle_engine.cpp)
