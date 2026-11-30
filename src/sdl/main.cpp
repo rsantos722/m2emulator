@@ -370,9 +370,9 @@ int main(int argc, char* argv[]) {
             machine.RunFrame();
             ++title_frames;
 
+            audio_buffer = machine.Bulldog().AudioDsp().DrainStereoSamples();
             if (audio_stream &&
                 SDL_GetAudioStreamQueued(audio_stream) < max_queued_audio_bytes) {
-                machine.Bulldog().AudioDsp().RenderStereoFrames(audio_buffer);
                 SDL_PutAudioStreamData(audio_stream, audio_buffer.data(),
                                        static_cast<int>(audio_buffer.size() * sizeof(m2::i16)));
             }

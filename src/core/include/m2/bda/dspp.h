@@ -1,7 +1,10 @@
 #pragma once
 
 #include <array>
+#include <deque>
+#include <functional>
 #include <span>
+#include <vector>
 
 #include "m2/bus/mmio_device.h"
 #include "m2/common/types.h"
@@ -31,6 +34,10 @@ public:
     /// Fill an interleaved stereo S16 buffer (`frames * 2` samples).
     void RenderStereoFrames(std::span<i16> interleaved_out);
 
+    void AdvanceCycles(CycleCount cycles, u32 cpu_clock_hz);
+    std::vector<i16> DrainStereoSamples();
+    void SetInterruptCallback(std::function<void(bool)> callback) { interrupt_callback_ = std::move(callback); }
+
     [[nodiscard]] std::string_view Name() const noexcept override { return "BDA::DSPP"; }
     u32 Read32(PhysAddr offset, CpuId requester = CpuId::Master) override;
     void Write32(PhysAddr offset, u32 value, CpuId requester = CpuId::Master) override;
@@ -39,6 +46,50 @@ private:
     AddressBus& bus_;
     std::array<u16, kNmemWords> nmem_{};
     std::array<i16, kDmemWords> dmem_{};
+    struct Channel {
+        std::array<u32, 4> dma{};
+        u32 flags = 0;
+        std::deque<i16> fifo;
+        i16 previous = 0;
+        i16 current = 0;
+    };
+    struct Operand { int address = -1; u16 value = 0; };
+    u16 ReadData(u32 address);
+    void WriteData(u32 address, u16 value);
+    u16 Fetch();
+    void Execute();
+    void ParseOperands(u32 count);
+    u16 NextOperand();
+    u32 RegisterAddress(u32 reg) const;
+    void ServiceDma(std::size_t channel);
+    i16 PopFifo(std::size_t channel);
+    void UpdateInterrupt();
+    void ResetProcessor();
+    std::array<Channel, kFdmaChannels> channels_{};
+    std::array<u32, 4> dma_shadow_{};
+    std::array<u16, 1024> io_{};
+    std::array<u32, 4> rbase_{};
+    std::array<u16, 4> stack_{};
+    std::array<Operand, 8> operands_{};
+    u32 operand_index_ = 0;
+    int writeback_ = -1;
+    u32 pc_ = 0, stack_pointer_ = 0;
+    i32 accumulator_ = 0;
+    bool negative_ = false, zero_ = false, carry_ = false, overflow_ = false, exact_ = false;
+    bool sleeping_ = false;
+    u32 enabled_ = 0, direction_ = 0, eight_bit_ = 0, sqxd_ = 0;
+    std::array<u32, 4> interrupt_status_{};
+    std::array<u32, 4> interrupt_enable_{};
+    u32 down_counter_ = 0xffffU;
+    u32 phase_ = 0, frequency_ = 0, oscillator_count_ = 0;
+    u32 noise_ = 1;
+    u32 clock_ = 0, frame_ticks_ = 0;
+    std::array<u32, 3> audio_config_{};
+    bool input_ready_ = false;
+    std::deque<std::array<i16, 2>> output_fifo_;
+    std::vector<i16> samples_;
+    u64 cycle_remainder_ = 0;
+    std::function<void(bool)> interrupt_callback_;
     u32 control_ = 0;
     u32 frame_count_ = 0;
 };

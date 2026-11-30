@@ -5,6 +5,9 @@
 namespace m2 {
 
 Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus) {
+    dspp_.SetInterruptCallback([this](bool pending) {
+        if (pending) RaiseInterrupt(0x02000000U); else ClearInterrupt(0x02000000U);
+    });
     te_.SetInterruptCallback([this](u32 set, u32 clear) { ClearInterrupt(clear); RaiseInterrupt(set); });
     vdu_.SetInterruptClearCallback([this](u32 mask) { ClearInterrupt(mask); });
     vdu_.SetInterruptCallback([this](u32 mask) { RaiseInterrupt(mask); });

@@ -128,6 +128,9 @@ Individual sample applications from the dumped Portfolio OS v3.0 / M2 SDK source
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
 | `audio/Beep` | Minimal DSPP tone output | `Nothing` | Good first DSPP test |
+| `audio/Misc/tone` | Triangle oscillator and audio cue | `Playable` | 439.41 Hz stereo triangle; two-second cue wait completes and program exits |
+| `audio/Misc/playsample` | FIFO DMA sample playback | `In-Game` | System sinewave.aiff plays through sampler_16_f1; interactive controls unavailable |
+| `audio/Misc/ta_timer` | Audio clock tests | `Boots` | Prints default duration 184 and test menu |
 | `audio/EZSound` | Simple sample playback | `Nothing` | |
 | `audio/EZ3DSound` | Simple 3D spatial audio | `Nothing` | |
 | `audio/SoundEffects` | Multi-voice SFX mixing | `Nothing` | |

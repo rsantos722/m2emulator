@@ -138,6 +138,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
         cde_.AdvanceCycles(slice);
         bda_.VideoUnit().AdvanceCycles(slice);
         bda_.GraphicsEngine().AdvanceCycles(slice);
+        bda_.AudioDsp().AdvanceCycles(slice, spec_.cpu_clock_hz);
         scheduler_.AdvanceBy(slice);
         remaining -= slice;
     }

@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -23,6 +24,7 @@ void PrintUsage() {
         << "  --remote <dir>                            Read-only /remote host filesystem\n"
         << "  --cmd <line>                              Queue shell command (repeatable)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
+        << "  --dump-audio <path.wav>                    Write 44.1 kHz stereo PCM audio\n"
         << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
         << "  --steps <N>                               Execute N CPU cycles instead of frames\n"
         << "  --diag-port                               Simulate diagnostic serial terminal attached\n"
@@ -73,6 +75,7 @@ int main(int argc, char** argv) {
     std::filesystem::path dbinfo_path;
     std::filesystem::path disc_path;
     std::filesystem::path dump_path;
+    std::filesystem::path audio_path;
     std::filesystem::path remote_path;
     std::vector<std::string> commands;
     m2::u64 frames_to_run = 1;
@@ -104,6 +107,7 @@ int main(int argc, char** argv) {
         }
         if (arg == "--remote" && (i + 1) < argc) { remote_path = argv[++i]; continue; }
         if (arg == "--cmd" && (i + 1) < argc) { commands.emplace_back(argv[++i]); continue; }
+        if (arg == "--dump-audio" && (i + 1) < argc) { audio_path = argv[++i]; continue; }
         if (arg == "--dump-frame" && (i + 1) < argc) { dump_path = argv[++i]; continue; }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--dbinfo" && (i + 1) < argc) {
@@ -187,14 +191,41 @@ int main(int argc, char** argv) {
             });
     }
 
+    std::ofstream audio;
+    m2::u64 audio_bytes = 0;
+    auto little = [&](m2::u32 value, unsigned bytes) {
+        for (unsigned i = 0; i < bytes; ++i) audio.put(static_cast<char>(value >> (i * 8U)));
+    };
+    if (!audio_path.empty()) {
+        audio.open(audio_path, std::ios::binary | std::ios::trunc);
+        if (!audio) { std::cerr << "Failed to open audio dump\n"; return EXIT_FAILURE; }
+        audio.write("RIFF", 4); little(0, 4); audio.write("WAVEfmt ", 8); little(16, 4);
+        little(1, 2); little(2, 2); little(44100, 4); little(176400, 4);
+        little(4, 2); little(16, 2); audio.write("data", 4); little(0, 4);
+    }
+    auto drain_audio = [&]() {
+        auto samples = machine.Bulldog().AudioDsp().DrainStereoSamples();
+        if (audio.is_open()) for (auto sample : samples) { little(static_cast<m2::u16>(sample), 2); audio_bytes += 2; }
+    };
     if (use_steps) {
-        machine.RunCycles(steps_to_run);
+        while (steps_to_run != 0) {
+            const auto chunk = std::min<m2::u64>(steps_to_run, 1000000U);
+            machine.RunCycles(chunk); drain_audio(); steps_to_run -= chunk;
+        }
     } else {
         for (m2::u64 f = 0; f < frames_to_run; ++f) {
             machine.RunFrame();
+            drain_audio();
         }
     }
 
+    if (audio.is_open()) {
+        if (audio_bytes > 0xffffffffULL - 36U) { std::cerr << "WAV exceeds RIFF size limit\n"; return EXIT_FAILURE; }
+        audio.seekp(4); little(static_cast<m2::u32>(audio_bytes + 36), 4);
+        audio.seekp(40); little(static_cast<m2::u32>(audio_bytes), 4);
+        audio.flush();
+        if (!audio) { std::cerr << "Failed to write audio dump\n"; return EXIT_FAILURE; }
+    }
     if (!dump_path.empty()) {
         machine.Bulldog().VideoUnit().RenderFrame();
         const auto fb = machine.CurrentFramebuffer();

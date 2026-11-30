@@ -1,0 +1,78 @@
+#include <cstdlib>
+#include <iostream>
+#include "m2/machine/machine.h"
+#define CHECK(x) do { if (!(x)) { std::cerr << __LINE__ << ": " #x "\n"; return EXIT_FAILURE; } } while (0)
+int main() {
+    using namespace m2;
+    Machine machine;
+    auto& dsp = machine.Bulldog().AudioDsp();
+    auto& bus = machine.Bus();
+    auto data = [&](u32 a, u16 v) { dsp.Write32(0x1000U + a * 4U, v); };
+    i16 l{}, r{};
+    dsp.Write32(0, 0xffff); CHECK(dsp.Read32(0) == 0xffff);
+    data(735, 0x8123); CHECK(dsp.Read32(0x1b7c) == 0x8123);
+    // Move two immediate values to DAC latches and commit exactly one pair.
+    constexpr u16 code[]{0x9ae0, 0xc123, 0x9ae1, 0xdedd, 0x9bd7, 0xc001, 0x8380};
+    for (u32 i = 0; i < 7; ++i) dsp.Write32(i * 4U, code[i]);
+    dsp.Write32(0x6070, 1); dsp.StepSampleFrame(l, r); CHECK(l == 0 && r == 0);
+    dsp.StepSampleFrame(l, r); CHECK(l == 0x123 && r == -0x123);
+    dsp.StepSampleFrame(l, r); CHECK(l == 0 && r == 0);
+    // Add with explicit destination, then branch around an unwanted move.
+    dsp.Reset();
+    constexpr u16 arithmetic[]{0x6520, 0xc123, 0xc456, 0x8010, 0x8408, 0x9810, 0xc000, 0x8000, 0x8380};
+    for (u32 i = 0; i < 9; ++i) dsp.Write32(i * 4U, arithmetic[i]);
+    dsp.Write32(0x6070, 1); dsp.StepSampleFrame(l, r);
+    CHECK(dsp.Read32(0x1040) == 0x579);
+    // Current descriptor + next promotion, PCM16 big-endian and completion.
+    dsp.Reset(); bus.Write16(0x40001000, 0x1234); bus.Write16(0x40002000, 0xfedc);
+    dsp.Write32(0x5000, 0x40001000); dsp.Write32(0x5004, 1); dsp.Write32(0x5200, 0x80000000);
+    dsp.Write32(0x5008, 0x40002000); dsp.Write32(0x500c, 1); dsp.Write32(0x5208, 0x80010001);
+    dsp.Write32(0x4018, 1); dsp.Write32(0x4008, 1); dsp.Write32(0x6000, 1);
+    CHECK(dsp.Read32(0x1c10) == 0x1234); CHECK(dsp.Read32(0x1c10) == 0xfedc);
+    CHECK(dsp.Read32(0x4010) == 1); CHECK(dsp.Read32(0x5000) == 0x40002002);
+    CHECK((machine.Bulldog().Read32(0x10050) & 0x02000000U) != 0);
+    dsp.Write32(0x4014, 1); CHECK((machine.Bulldog().Read32(0x10050) & 0x02000000U) == 0);
+    // PCM8, SQXD exact/delta expansion and looping descriptor.
+    dsp.Reset(); bus.Write8(0x40001000, 0x40); bus.Write8(0x40001001, 0x43);
+    dsp.Write32(0x5000, 0x40001000); dsp.Write32(0x5004, 2); dsp.Write32(0x5200, 0x80000000);
+    dsp.Write32(0x5008, 0x40001000); dsp.Write32(0x500c, 2); dsp.Write32(0x5208, 0x80030003);
+    dsp.Write32(0x6010, 1); dsp.Write32(0x6018, 1); dsp.Write32(0x6000, 1);
+    CHECK(dsp.Read32(0x1c10) == 8192); CHECK(dsp.Read32(0x1c10) == 10370);
+    CHECK(dsp.Read32(0x1c10) == 8192); CHECK(dsp.Read32(0x6000) == 1);
+    dsp.Write32(0x6004, 1); dsp.Write32(0x6030, 1); CHECK(dsp.Read32(0x1c14) == 0);
+    dsp.Reset(); bus.Write8(0x40001000, 0x80);
+    dsp.Write32(0x5000, 0x40001000); dsp.Write32(0x5004, 1); dsp.Write32(0x5200, 0x80000000);
+    dsp.Write32(0x6010, 1); dsp.Write32(0x6000, 1); CHECK(dsp.Read32(0x1c10) == 0x8000);
+    // Output DMA writes guest SDRAM without changing endianness.
+    dsp.Reset(); dsp.Write32(0x5000, 0x40003000); dsp.Write32(0x5004, 1); dsp.Write32(0x5200, 0x80000000);
+    dsp.Write32(0x6008, 1); dsp.Write32(0x6000, 1); data(0x304, 0x8123);
+    CHECK(bus.Read16(0x40003000) == 0x8123);
+    // Register bases, JSR/RTS, saturation, conditional branch and sleep patching.
+    dsp.Reset();
+    constexpr u16 control[]{0x9440, 0x9000, 0xee00, 0x8807, 0x8380, 0x8000, 0x8000,
+        0x6527, 0x8040, 0x8040, 0x8041, 0xa40e, 0x9812, 0xc999, 0x8200};
+    for (u32 i = 0; i < 15; ++i) dsp.Write32(i * 4U, control[i]);
+    data(0x40, 0x7000); dsp.Write32(0x6070, 1); dsp.StepSampleFrame(l, r);
+    CHECK(dsp.Read32(0x1100) == 0x7000); CHECK(dsp.Read32(0x1104) == 0x7fff);
+    CHECK(dsp.Read32(0x1048) == 0);
+    // Sleeping re-fetches its own word, allowing the folio to patch head code.
+    dsp.Write32(16, 0x9801); dsp.Write32(20, 0xc111); dsp.Write32(24, 0x8380);
+    dsp.StepSampleFrame(l, r); CHECK(dsp.Read32(0x1004) == 0x111);
+    // Down-counter underflow, masking, acknowledgement and CPU external IRQ.
+    dsp.Reset(); dsp.Write32(0x6040, 1); dsp.Write32(0x4008, 0x100);
+    dsp.StepSampleFrame(l, r); CHECK(dsp.Read32(0x4000) == 0);
+    dsp.StepSampleFrame(l, r); CHECK(dsp.Read32(0x4000) == 0x100);
+    machine.Bulldog().Write32(0x10040, 0x02000000);
+    machine.MasterCpu().MutableState().msr |= 0x8000;
+    machine.MasterCpu().MutableState().pc = 0x40000000;
+    machine.RunCycles(1); CHECK(machine.MasterCpu().State().pc == 0xfff00500U);
+    dsp.Write32(0x4004, 0x100); CHECK(!machine.Bulldog().HasPendingInterrupt());
+    // Exact rational scheduling independent of call partitioning.
+    dsp.Reset(); dsp.AdvanceCycles(66666667, 66666667); CHECK(dsp.Read32(0x6044) == 44100);
+    CHECK(dsp.DrainStereoSamples().size() == 88200);
+    CHECK(dsp.DrainStereoSamples().empty());
+    dsp.Reset(); for (u32 i = 0; i < 1000; ++i) dsp.AdvanceCycles(66666, 66666667);
+    dsp.AdvanceCycles(667, 66666667); CHECK(dsp.Read32(0x6044) == 44100);
+    std::cout << "DSPP tests passed\n";
+    return EXIT_SUCCESS;
+}
