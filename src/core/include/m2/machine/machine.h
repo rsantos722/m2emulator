@@ -70,6 +70,7 @@ public:
     }
 
 private:
+    [[nodiscard]] PhysAddr DebuggerInfoAddress() const;
     void WriteDebugInfoToSdram();
     void ProcessPendingResets();
 

@@ -144,11 +144,10 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
         error = 0;
     };
     try {
-        if (host_root_.empty()) { WriteBe32(reply + 4, error); return; }
         if (command == 0) {
             if (offset == 0) {
-                constexpr u8 name[]{'r','e','m','o','t','e',0};
-                copy_result(name, sizeof(name));
+                const std::string name = host_root_.empty() ? "host" : "remote";
+                copy_result(reinterpret_cast<const u8*>(name.c_str()), name.size() + 1);
                 if (!error) {
                     host_tokens_[next_token_] = host_root_;
                     WriteBe32(reply + 12, next_token_++);
@@ -164,8 +163,16 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
                     if (path_it == canonical.end() || *root_it != *path_it) return std::filesystem::path{};
                 return canonical;
             };
-            auto path = confined(it->second);
-            if (path.empty()) { WriteBe32(reply + 4, error); return; }
+            // Debug ROMs advertise HOST regardless of exported directories.
+            // Keep that service available as an empty read-only "host" volume
+            // when there is no export. DIPIR searches specifically for "remote"
+            // and will skip this volume, leaving the disc as the boot source.
+            // The kernel can mount it and retain the advertised host driver,
+            // whose SDK implementation does not unregister its VBL callback
+            // when the last filesystem mount fails and its module is unloaded.
+            const bool virtual_root = host_root_.empty();
+            auto path = virtual_root ? std::filesystem::path{} : confined(it->second);
+            if (!virtual_root && path.empty()) { WriteBe32(reply + 4, error); return; }
             if (command == 2 || command == 16) {
                 host_tokens_.erase(it);
                 error = 0;
@@ -179,16 +186,19 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
                     const std::string component(reinterpret_cast<const char*>(name), static_cast<std::size_t>(end - name));
                     const std::filesystem::path child(component);
                     if (child.is_absolute()) { WriteBe32(reply + 4, error); return; }
-                    path = confined(path / child);
+                    if (virtual_root) {
+                        if (component != "." && component != "..") { WriteBe32(reply + 4, error); return; }
+                    } else path = confined(path / child);
                 } else if (command == 7) {
+                    if (virtual_root) { WriteBe32(reply + 4, error); return; }
                     std::vector<std::filesystem::path> entries;
                     for (const auto& entry : std::filesystem::directory_iterator(path)) entries.push_back(entry.path());
                     std::sort(entries.begin(), entries.end());
                     if (offset == 0 || offset > entries.size()) { WriteBe32(reply + 4, error); return; }
                     path = confined(entries[offset - 1]);
                 }
-                if (path.empty()) { WriteBe32(reply + 4, error); return; }
-                const bool directory = std::filesystem::is_directory(path);
+                if (!virtual_root && path.empty()) { WriteBe32(reply + 4, error); return; }
+                const bool directory = virtual_root || std::filesystem::is_directory(path);
                 if (!directory && !std::filesystem::is_regular_file(path)) { WriteBe32(reply + 4, error); return; }
                 if (command == 1) {
                     host_tokens_[next_token_] = path;
@@ -216,13 +226,13 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
                         WriteBe32(data.data() + 12, block_size);
                         WriteBe32(data.data() + 16, bytes);
                         WriteBe32(data.data() + 20, blocks);
-                        const auto name = path.filename().string();
+                        const auto name = virtual_root ? std::string{"host"} : path.filename().string();
                         std::copy_n(name.begin(), std::min<std::size_t>(name.size(), 31), data.begin() + 36);
                         copy_result(data.data(), data.size());
                     }
                 }
             } else if (command == 9) {
-                if (dst && std::filesystem::is_regular_file(path)) {
+                if (!virtual_root && dst && std::filesystem::is_regular_file(path)) {
                     std::ifstream file(path, std::ios::binary);
                     file.seekg(static_cast<std::streamoff>(static_cast<u64>(offset) * block_size));
                     std::fill_n(dst, length, u8{0});
@@ -233,8 +243,8 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
                 std::array<u8, 104> data{};
                 // Only report block size and mount name; no invented free space.
                 WriteBe32(data.data(), 0x28);
-                constexpr char mount_name[] = "remote";
-                std::copy_n(mount_name, 7, data.begin() + 44);
+                const std::string mount_name = virtual_root ? "host" : "remote";
+                std::copy_n(mount_name.c_str(), mount_name.size() + 1, data.begin() + 44);
                 WriteBe32(data.data() + 84, block_size);
                 copy_result(data.data(), data.size());
             } else {

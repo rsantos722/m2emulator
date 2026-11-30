@@ -105,5 +105,33 @@ int main() {
         CHECK(kiosk.Bus().Read32(m2::mem::kBioBusExpansionBase) == 0x13572468U);
     }
 
+    // The SDK flash ROM's debugger page is fixed by its build, independently
+    // of installed SDRAM. Honor the mailbox addresses in its v3 dbinfo image.
+    {
+        m2::Machine machine(m2::MachineConfig{m2::HardwareProfile::DevKit16MB});
+        std::vector<m2::u8> info(72);
+        m2::WriteBe32(info.data(), 0xe36ca3c8);
+        m2::WriteBe32(info.data() + 4, 3);
+        m2::WriteBe32(info.data() + 0x10, 0x407fffc0);
+        m2::WriteBe32(info.data() + 0x18, 0x407fffe0);
+        m2::WriteBe32(info.data() + 0x20, 0x407fff80);
+        m2::WriteBe32(info.data() + 0x24, 64);
+        machine.LoadDebugInfo(info);
+        CHECK(machine.Bus().Read32(0x407fff00) == 0xe36ca3c8);
+        std::string console;
+        machine.SetConsoleCallback([&](std::string_view text) { console += text; });
+        machine.Bus().Write8(0x407fff80, 'X');
+        machine.DebugBridge().Write32(0x34, 0x18000);
+        CHECK(console == "X");
+        machine.Reset();
+        CHECK(machine.Bus().Read32(0x407fff00) == 0xe36ca3c8);
+        machine.DebugBridge().Write32(0x34, 0x18000);
+        CHECK(console == "XX");
+        // A matching 16 MiB ROM's image still uses its own debugger page.
+        m2::WriteBe32(info.data() + 0x10, 0x40ffffc0);
+        m2::WriteBe32(info.data() + 0x18, 0x40ffffe0);
+        machine.LoadDebugInfo(info);
+        CHECK(machine.Bus().Read32(0x40ffff00) == 0xe36ca3c8);
+    }
     return EXIT_SUCCESS;
 }

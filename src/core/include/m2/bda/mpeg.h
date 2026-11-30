@@ -8,8 +8,8 @@
 namespace m2 {
 class AddressBus;
 // BDA MPEG slice processor. Portfolio supplies picture configuration after its
-// software header parser. MPEG-1 intra pictures are reconstructed; predicted
-// pictures currently use neutral concealment samples.
+// software header parser. The guest driver supplies reference and formatter addresses, including
+// display-order scheduling for MPEG-1 I/P/B pictures.
 class MpegUnit final : public MmioDevice {
   public:
     explicit MpegUnit(AddressBus& bus);
@@ -26,7 +26,7 @@ class MpegUnit final : public MmioDevice {
     void UpdateInterrupts();
     void CompletePicture();
     bool OutputPicture();
-    bool DecodeIntraPicture(u32 width, u32 height, std::vector<u8>& planes) const;
+    bool DecodePicture(u32 width, u32 height, std::vector<u8>& planes) const;
     AddressBus& bus_;
     std::array<u32, 256> registers_{};
     std::function<void(u32, u32)> interrupt_;

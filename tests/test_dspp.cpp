@@ -43,6 +43,31 @@ int main() {
     dsp.Reset(); bus.Write8(0x40001000, 0x80);
     dsp.Write32(0x5000, 0x40001000); dsp.Write32(0x5004, 1); dsp.Write32(0x5200, 0x80000000);
     dsp.Write32(0x6010, 1); dsp.Write32(0x6000, 1); CHECK(dsp.Read32(0x1c10) == 0x8000);
+    // A starved oscillator must report the number of samples consumed, not
+    // the phase-derived request. This drives guest sampler position counters.
+    dsp.Reset(); data(0x303, 0); data(0x302, 0xffff);
+    CHECK(dsp.Read32(0x1c08) == 0);
+    data(0x304, 0x1234); data(0x303, 0); data(0x302, 0xffff);
+    CHECK(dsp.Read32(0x1c08) == 1 && dsp.Read32(0x1c14) == 0);
+    CHECK(dsp.Read32(0x1c00) == 0x1234);
+    // CBD2 is decoded by DSP microcode: PCM8 expansion, square, cube, then
+    // a saturating delta add. These original instructions exercise that path
+    // rather than introducing a second decompressor in FDMA.
+    for (const u8 coded : {u8{0x40}, u8{0xc0}}) {
+        dsp.Reset();
+        bus.Write8(0x40001000, coded);
+        dsp.Write32(0x5000, 0x40001000); dsp.Write32(0x5004, 1);
+        dsp.Write32(0x5200, 0x80000000); dsp.Write32(0x6010, 1); dsp.Write32(0x6000, 1);
+        constexpr u16 cubic[]{0x9820, 0x8304, 0x2400, 0x8020,
+            0x4c00, 0x8020, 0x8021, 0x4c00, 0x8020, 0x8022,
+            0x6527, 0x8022, 0x8023, 0x8024, 0x8380};
+        for (u32 i = 0; i < 15; ++i) dsp.Write32(i * 4U, cubic[i]);
+        data(0x23, coded == 0x40 ? 30000 : static_cast<u16>(-30000));
+        dsp.Write32(0x6070, 1); dsp.StepSampleFrame(l, r);
+        CHECK(dsp.Read32(0x1084) == 8192); // x squared
+        CHECK(dsp.Read32(0x1088) == (coded == 0x40 ? 4096U : 0xf000U));
+        CHECK(dsp.Read32(0x1090) == (coded == 0x40 ? 0x7fffU : 0x8000U));
+    }
     // Output DMA writes guest SDRAM without changing endianness.
     dsp.Reset(); dsp.Write32(0x5000, 0x40003000); dsp.Write32(0x5004, 1); dsp.Write32(0x5200, 0x80000000);
     dsp.Write32(0x6008, 1); dsp.Write32(0x6000, 1); data(0x304, 0x8123);

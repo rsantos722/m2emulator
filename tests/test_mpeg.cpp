@@ -1,5 +1,6 @@
 #include "m2/machine/machine.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #define CHECK(x)                                                                                   \
@@ -17,7 +18,7 @@ int main() {
     CHECK(bus.Read32(0x80000) == 0);
     bus.Write32(0x80000, 0xdeadbeef);
     CHECK(bus.Read32(0x80000) == 0);
-    const u8 first[]{0, 0, 1, 1, 0x43, 0x55, 0, 0};
+    const u8 first[]{0, 0, 1, 1, 0x42, 0x70, 0, 0};
     const u8 second[]{1, 0xb7, 0xaa, 0xbb, 0xcc, 0x99};
     for (u32 i = 0; i < sizeof(first); ++i)
         bus.Write8(0x40003000 + i, first[i]);
@@ -25,6 +26,9 @@ int main() {
         bus.Write8(0x40004000 + i, second[i]);
     auto setup = [&](u32 format) {
         mpeg.Reset();
+        std::fill_n(bus.SdramPointer(0x40010000, 384), 384, u8{128});
+        mpeg.Write32(0x24, 2);
+        mpeg.Write32(0x30, 0x40010000);
         mpeg.Write32(0x2c, 0x101); // one 16x16 macroblock
         mpeg.Write32(0x34, 0x40010000);
         mpeg.Write32(0x38, format);
@@ -70,14 +74,14 @@ int main() {
     mpeg.Write32(0x18, 0x40004000);
     mpeg.Write32(0x1c, static_cast<u32>(sizeof(second)));
     mpeg.AdvanceCycles(13);
-    CHECK(bus.Read32(0x40020000) == 0x80808080U);
-    CHECK(bus.Read32(0x400203fc) == 0x80808080U);
-    // The internal YCbCr concealment surface is bounded and deterministic.
+    CHECK(bus.Read32(0x40020000) == 0x80828282U);
+    CHECK(bus.Read32(0x400203fc) == 0x80828282U);
+    // The reconstructed YCbCr reference surface is bounded and deterministic.
     CHECK(bus.Read32(0x40010000) == 0x80808080U);
     CHECK(bus.Read32(0x4001017c) == 0x80808080U);
     // Full headers are accepted as well as Portfolio's already parsed slices.
     const u8 stream[]{0, 0, 1, 0xb3, 2, 0,    16,   0x13, 0, 0, 1,    0,    0,    8,   0,
-                      0, 0, 0, 1,    1, 0x43, 0x55, 0,    0, 1, 0xb7, 0xaa, 0xbb, 0xcc};
+                      0, 0, 0, 1,    1, 0x42, 0x70, 0,    0, 1, 0xb7, 0xaa, 0xbb, 0xcc};
     for (u32 n = 0; n < sizeof(stream); ++n)
         bus.Write8(0x40005000 + n, stream[n]);
     setup(0x101001);

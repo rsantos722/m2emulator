@@ -158,19 +158,25 @@ bool MpegUnit::OutputPicture() {
     if (width == 0 || height == 0 || width > 2048U || height > 2048U)
         return false;
     std::vector<u8> decoded;
-    const bool intra = (registers_[0x24 / 4] & 7U) == 1U;
-    if (intra && !DecodeIntraPicture(width, height, decoded))
+    if (!DecodePicture(width, height, decoded))
         return false;
     const u32 raw_address = registers_[0x34 / 4] & 0x01fff000U;
     const u32 raw_bytes = width * height * 3U / 2U;
     const bool strip = (registers_[0x34 / 4] & 4U) != 0;
     const u32 capacity = strip ? 16384U << (registers_[0x34 / 4] & 3U) : raw_bytes;
-    // Prediction-buffer tiling and P/B reconstruction remain unimplemented.
-    // The still-picture formatter below consumes the reconstructed planes.
     if (auto* raw = bus_.SdramPointer(Physical(raw_address), std::min(raw_bytes, capacity)))
-        std::fill_n(raw, std::min(raw_bytes, capacity), u8{128});
+        std::copy_n(decoded.data(), std::min(raw_bytes, capacity), raw);
     else
         return false;
+    // Portfolio alternates reference buffers for I/P output, displaying the
+    // previous reference while decoding the next; B pictures format the strip.
+    const u32 input = registers_[0x3c / 4] & 0x01fff000U;
+    if (input != 0 && input != raw_address) {
+        const auto* source = bus_.SdramPointer(Physical(input), raw_bytes);
+        if (!source)
+            return false;
+        decoded.assign(source, source + raw_bytes);
+    }
     const u32 crop = registers_[0x40 / 4];
     const u32 x0 = ((crop >> 24U) & 127U) * 16U, y0 = ((crop >> 16U) & 127U) * 16U;
     const u32 x1 = std::min(width, (((crop >> 8U) & 127U) + 1U) * 16U);
@@ -191,16 +197,13 @@ bool MpegUnit::OutputPicture() {
     for (u32 y = 0; y < y1 - y0; ++y)
         for (u32 x = 0; x < x1 - x0; ++x) {
             auto* p = output + y * stride + x * bytes;
-            int luma = 128, cb = 128, cr = 128;
-            if (intra) {
-                const u32 sx = x + x0, sy = y + y0;
-                luma = decoded[sy * width + sx];
-                const u32 chroma = (sy / 2U) * (width / 2U) + sx / 2U;
-                cb = decoded[width * height + chroma];
-                cr = decoded[width * height * 5U / 4U + chroma];
-            }
+            const u32 sx = x + x0, sy = y + y0;
+            const u32 chroma = (sy / 2U) * (width / 2U) + sx / 2U;
+            const int luma = decoded[sy * width + sx];
+            const int cb = decoded[width * height + chroma];
+            const int cr = decoded[width * height * 5U / 4U + chroma];
             int red = luma, green = cb, blue = cr;
-            if (rgb && intra) {
+            if (rgb) {
                 // ITU-R BT.601 studio-range YCbCr to full-range RGB.
                 const int yscale = 298 * (luma - 16);
                 red = (yscale + 409 * (cr - 128) + 128) >> 8;

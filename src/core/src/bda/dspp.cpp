@@ -289,7 +289,12 @@ void Dspp::WriteData(u32 address, u16 value) {
         const auto index = (address - 0x300U) / 8U; auto& ch = channels_[index];
         switch (address & 7U) {
         case 2:
-            frequency_ = value; phase_ += frequency_; oscillator_count_ = (phase_ >> 15U) & 3U; phase_ &= 0x7fffU;
+            frequency_ = value; phase_ += frequency_;
+            // The hardware reports samples actually advanced, bounded by FIFO
+            // occupancy, rather than the requested advance when starved.
+            ServiceDma(index);
+            oscillator_count_ = std::min((phase_ >> 15U) & 3U, static_cast<u32>(ch.fifo.size()));
+            phase_ &= 0x7fffU;
             for (u32 i = 0; i < oscillator_count_; ++i) PopFifo(index);
             break;
         case 3: phase_ = value; break;

@@ -27,6 +27,8 @@ public:
     explicit Bridgit(AddressBus& bus);
 
     void MountDisc(std::shared_ptr<const DiscImage> disc) { disc_ = std::move(disc); }
+    // An export supplies /remote; an empty root exposes only the empty,
+    // read-only /host debugger namespace and never accesses host paths.
     void SetHostFsRoot(std::filesystem::path root);
     void QueueConsoleCommand(std::string command);
     void Reset(PhysAddr debugger_info_addr = 0x407FFF00U);

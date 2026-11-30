@@ -85,6 +85,42 @@ int main() {
     machine.QueueConsoleCommand("second");
     request(6, 0, 0, 0, 32);
     CHECK(bus.Read32(recv + 8) == 6);
+    // With no exported directory the advertised debugger service has an empty
+    // read-only host volume. It is not the remote boot volume sought by DIPIR.
+    machine.SetHostFsRoot({});
+    request(2, 0, 0, 0, 32);
+    CHECK(bus.Read8(send) == 0 && bus.Read8(recv) == 1);
+    CHECK(bus.Read32(recv + 4) == 0 && bus.Read32(recv + 8) == 5);
+    CHECK(std::string(reinterpret_cast<const char*>(bus.SdramPointer(data, 5))) == "host");
+    const auto empty_root = bus.Read32(recv + 12);
+    CHECK(empty_root != 0 && bus.Read32(recv + 28) == 0x12345678);
+    request(2, 11, empty_root, 0, 68);
+    CHECK(bus.Read32(recv + 4) == 0 && bus.Read32(data + 48) == 0x2b);
+    request(2, 12, empty_root, 0, 104);
+    CHECK(bus.Read32(recv + 4) == 0);
+    CHECK(std::string(reinterpret_cast<const char*>(bus.SdramPointer(data + 44, 5))) == "host");
+    request(2, 1, empty_root, 0, 0, "System.m2");
+    CHECK(bus.Read32(recv + 4) != 0); // never expose a process-relative host path
+    request(2, 1, empty_root, 0, 0, "../../");
+    CHECK(bus.Read32(recv + 4) != 0);
+    request(2, 10, empty_root, 0, 0);
+    CHECK((bus.Read32(recv + 4) & 255U) == 12);
+    request(2, 7, empty_root, 1, 80);
+    CHECK(bus.Read32(recv + 4) != 0 && bus.Read32(recv + 8) == 0);
+    // Preserve packet identity and do not overwrite an unread receive packet.
+    bus.Write8(send, 1); bus.Write8(send + 1, 2); bus.Write8(send + 2, 7);
+    bus.Write32(send + 28, 0x87654321);
+    machine.DebugBridge().Write32(0x34, 0x00818000);
+    machine.DebugBridge().AdvanceCycles(4096);
+    CHECK(bus.Read8(send) == 1 && bus.Read32(recv + 28) == 0x12345678);
+    bus.Write8(recv, 0);
+    machine.DebugBridge().AdvanceCycles(64);
+    CHECK(bus.Read8(send) == 0 && bus.Read32(recv + 28) == 0x87654321);
+    CHECK(bus.Read32(recv + 4) != 0 && bus.Read32(recv + 8) == 0);
+    request(2, 16, empty_root, 0, 0);
+    CHECK(bus.Read32(recv + 4) == 0);
+    request(2, 0, 0, 1, 32); // end of DIPIR's volume enumeration
+    CHECK(bus.Read32(recv + 4) != 0);
     machine.Reset();
     request(2, 7, root, 1, 80);
     CHECK(bus.Read32(recv + 4) != 0);

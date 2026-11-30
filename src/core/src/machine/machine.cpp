@@ -45,11 +45,28 @@ Machine::Machine(const MachineConfig& config)
     Reset();
 }
 
+PhysAddr Machine::DebuggerInfoAddress() const {
+    // SDK dbinfo images describe a fixed debugger page selected by the ROM
+    // build. Installing an 8 MiB flash-ROM image on a 16 MiB machine must not
+    // relocate its info block away from the mailboxes named by that image.
+    if (dbinfo_bytes_.size() >= 0x20U && ReadBe32(dbinfo_bytes_.data()) == 0xe36ca3c8U &&
+        ReadBe32(dbinfo_bytes_.data() + 4) == 3U) {
+        const u32 in = ReadBe32(dbinfo_bytes_.data() + 0x10U);
+        const u32 out = ReadBe32(dbinfo_bytes_.data() + 0x18U);
+        if ((in & 255U) == 0xc0U && out == in + 0x20U) {
+            const u32 base = in & ~255U;
+            if (bus_.SdramPointer(base, dbinfo_bytes_.size()))
+                return base;
+        }
+    }
+    return mem::kSdramBase + spec_.sdram_bytes - 0x100U;
+}
+
 void Machine::WriteDebugInfoToSdram() {
     if (dbinfo_bytes_.empty()) {
         return;
     }
-    const PhysAddr dbg_addr = mem::kSdramBase + spec_.sdram_bytes - 0x100U;
+    const PhysAddr dbg_addr = DebuggerInfoAddress();
     if (u8* dst = bus_.SdramPointer(dbg_addr, dbinfo_bytes_.size())) {
         std::memcpy(dst, dbinfo_bytes_.data(), dbinfo_bytes_.size());
     }
@@ -60,7 +77,7 @@ void Machine::Reset() {
     pending_hard_reset_ = false;
 
     const bool pal = (spec_.video_standard == VideoStandard::Pal);
-    const PhysAddr dbg_addr = mem::kSdramBase + spec_.sdram_bytes - 0x100U;
+    const PhysAddr dbg_addr = DebuggerInfoAddress();
 
     scheduler_.Reset();
     bda_.Reset(spec_.sdram_bytes, pal);
@@ -96,6 +113,7 @@ void Machine::LoadBootRom(std::span<const u8> rom_bytes) {
 
 void Machine::LoadDebugInfo(std::span<const u8> dbinfo_bytes) {
     dbinfo_bytes_.assign(dbinfo_bytes.begin(), dbinfo_bytes.end());
+    bridgit_.Reset(DebuggerInfoAddress());
     WriteDebugInfoToSdram();
 }
 

@@ -19,11 +19,11 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Title | Profile | Status | Notes |
 | --- | --- | --- | --- |
-| Portfolio OS SDK Debug Flash Boot ROM (`ROM.m2.flash.debug`) | `ConsumerFZ35S` / `DevKit16MB` | `Boots` | Completes POST and DIPIR, boots to splash |
+| Portfolio OS SDK Debug Flash Boot ROM (`ROM.m2.flash.debug`) | `ConsumerFZ35S` / `DevKit16MB` | `Boots` | |
 | Panasonic FZ-35S Boot ROM | `ConsumerFZ35S` / `KioskM2X` | `Nothing` | |
 | Panasonic FZ-21S / FZ-21S1 Boot ROM | `KioskM2X` | `Nothing` | |
 | Konami M2 Boot ROMs (`BOOTROM.8Q`) | `KonamiArcade` | `Nothing` | Per-game 16 Mbit MaskROMs |
-| Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | Mounts `/rom`, `/CD-ROM`, `/CD-ROM_1`, `/remote`; runs shell commands and SDK binaries |
+| Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | |
 | Portfolio OS (other v2.7 / v3.0 / v3.1 builds) — Kernel & Shell | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
 | Portfolio OS — Storage Manager (`storagemgr`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
 | Portfolio OS — Eject Disk (`EjectDisk`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
@@ -51,8 +51,8 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Title | Build / Notes | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
-| IMSA presents World Championship Racing | Prototype (`v2.21`) | `ConsumerFZ35S` | `In-Game` | Menus, showroom, and 3D racing run; requires `--remote`; later allocation failure |
-| shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` | `In-Game` | Gameplay and PCM audio; requires `--remote` |
+| IMSA presents World Championship Racing | Prototype (`v2.21`) | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | Requires 16 MiB SDRAM for multiprocessor racing |
+| shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` | `In-Game` | |
 | Ironblood | Prototype / SDK Mercury build (`IB` / `IB_JOHN`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
 | M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `ConsumerFZ35S` | `Nothing` | |
 
@@ -145,8 +145,8 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
-| `mpeg/photo` | Still MPEG image decode | `In-Game` | Decodes I-picture |
-| `mpeg/playfast` | Full-motion MPEG video decode | `Boots` | No P/B-frame decode |
+| `mpeg/photo` | Still MPEG image decode | `Playable` | |
+| `mpeg/playfast` | Full-motion MPEG video decode | `Playable` | |
 | `streaming/DataPlayer` | Generic DataStream playback | `Nothing` | |
 | `streaming/EZFlixPlayer` | EZFlix video stream playback | `Nothing` | |
 | `streaming/PlaySA` | Streaming audio playback | `Nothing` | |
