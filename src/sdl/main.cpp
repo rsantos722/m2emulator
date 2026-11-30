@@ -1,0 +1,438 @@
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "m2/common/log.h"
+#include "m2/machine/machine.h"
+#include "m2/media/boot_rom.h"
+#include "m2/media/disc_image.h"
+
+namespace {
+
+void PrintUsage() {
+    std::cout
+        << "m2emu " << M2EMU_VERSION << " (SDL3 live window 3DO M2/M2X emulator)\n"
+        << "Usage: m2emu [options]\n"
+        << "  --profile <consumer|devkit|konami|kiosk>  Hardware profile (default: consumer)\n"
+        << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
+        << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
+        << "  --disc <path>                             Optional ISO-2048 disc image\n"
+        << "  --remote <dir>                            Optional read-only /remote host directory\n"
+        << "  --cmd <line>                              Queue a Portfolio shell command (repeatable)\n"
+        << "  --diag-port                               Simulate diagnostic serial terminal attached\n"
+        << "  --scale <N>                               Initial window scale factor (default: 1)\n"
+        << "  --fullscreen                              Start in fullscreen mode\n"
+        << "  --uncapped                                Disable 60/50 Hz frame pacing\n"
+        << "  --max-frames <N>                          Exit automatically after N frames (0 = run forever)\n"
+        << "  --version                                 Print version and exit\n"
+        << "  --help                                    Show this help\n"
+        << "\nHotkeys:\n"
+        << "  Esc        Quit           P          Pause / Resume\n"
+        << "  F2         Step 1 frame   Tab        Toggle uncapped speed\n"
+        << "  F5         Hard reset     F6         Soft reset\n"
+        << "  F11        Fullscreen     F12        Save PPM screenshot\n";
+}
+
+bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {
+    if (text == "consumer" || text == "fz35s") {
+        out = m2::HardwareProfile::ConsumerFZ35S;
+        return true;
+    }
+    if (text == "devkit") {
+        out = m2::HardwareProfile::DevKit16MB;
+        return true;
+    }
+    if (text == "konami" || text == "arcade") {
+        out = m2::HardwareProfile::KonamiArcade;
+        return true;
+    }
+    if (text == "kiosk" || text == "m2x") {
+        out = m2::HardwareProfile::KioskM2X;
+        return true;
+    }
+    return false;
+}
+
+bool LoadSmallFile(const std::filesystem::path& path, std::vector<m2::u8>& out) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) {
+        return false;
+    }
+    const std::streamoff size = file.tellg();
+    if (size <= 0 || size > 4096) {
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(size));
+    file.seekg(0, std::ios::beg);
+    return static_cast<bool>(file.read(reinterpret_cast<char*>(out.data()), size));
+}
+
+bool SaveFramebufferPpm(const m2::FramebufferView& fb, const std::filesystem::path& path) {
+    if (fb.rgba8888 == nullptr || fb.width == 0 || fb.height == 0) {
+        return false;
+    }
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        return false;
+    }
+    out << "P6\n" << fb.width << " " << fb.height << "\n255\n";
+    const std::size_t count = static_cast<std::size_t>(fb.width) * fb.height;
+    std::vector<char> rgb(count * 3U);
+    for (std::size_t i = 0; i < count; ++i) {
+        const m2::u32 argb = fb.rgba8888[i];
+        rgb[i * 3U + 0U] = static_cast<char>((argb >> 16U) & 0xFFU);
+        rgb[i * 3U + 1U] = static_cast<char>((argb >> 8U) & 0xFFU);
+        rgb[i * 3U + 2U] = static_cast<char>(argb & 0xFFU);
+    }
+    out.write(rgb.data(), static_cast<std::streamsize>(rgb.size()));
+    return static_cast<bool>(out);
+}
+
+std::string FormatTitle(std::string_view profile_name, double fps, m2::u64 frames, bool paused,
+                        bool uncapped) {
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "m2emu %s — %.*s | %.1f fps | frame %llu%s%s",
+                  M2EMU_VERSION, static_cast<int>(profile_name.size()), profile_name.data(), fps,
+                  static_cast<unsigned long long>(frames), paused ? " [PAUSED]" : "",
+                  uncapped ? " [UNCAPPED]" : "");
+    return std::string(buf);
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+    m2::MachineConfig config{};
+    std::filesystem::path rom_path;
+    std::filesystem::path dbinfo_path;
+    std::filesystem::path disc_path;
+    std::filesystem::path remote_path;
+    std::vector<std::string> commands;
+    bool diag_port = false;
+    bool start_fullscreen = false;
+    bool uncapped = false;
+    int initial_scale = 1;
+    m2::u64 max_frames = 0;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--help" || arg == "-h") {
+            PrintUsage();
+            return EXIT_SUCCESS;
+        }
+        if (arg == "--version") {
+            std::cout << "m2emu " << M2EMU_VERSION << "\n";
+            return EXIT_SUCCESS;
+        }
+        if (arg == "--profile" && (i + 1) < argc) {
+            if (!ParseProfile(argv[++i], config.profile)) {
+                std::cerr << "Unknown profile: " << argv[i] << "\n";
+                return EXIT_FAILURE;
+            }
+            continue;
+        }
+        if (arg == "--rom" && (i + 1) < argc) {
+            rom_path = argv[++i];
+            continue;
+        }
+        if (arg == "--dbinfo" && (i + 1) < argc) {
+            dbinfo_path = argv[++i];
+            continue;
+        }
+        if (arg == "--disc" && (i + 1) < argc) {
+            disc_path = argv[++i];
+            continue;
+        }
+        if (arg == "--remote" && (i + 1) < argc) {
+            remote_path = argv[++i];
+            continue;
+        }
+        if (arg == "--cmd" && (i + 1) < argc) {
+            commands.emplace_back(argv[++i]);
+            continue;
+        }
+        if (arg == "--scale" && (i + 1) < argc) {
+            initial_scale = std::clamp(std::atoi(argv[++i]), 1, 4);
+            continue;
+        }
+        if (arg == "--diag-port") {
+            diag_port = true;
+            continue;
+        }
+        if (arg == "--fullscreen") {
+            start_fullscreen = true;
+            continue;
+        }
+        if (arg == "--uncapped") {
+            uncapped = true;
+            continue;
+        }
+        if (arg == "--max-frames" && (i + 1) < argc) {
+            max_frames = static_cast<m2::u64>(std::strtoull(argv[++i], nullptr, 10));
+            continue;
+        }
+        std::cerr << "Unrecognized argument: " << arg << "\n";
+        PrintUsage();
+        return EXIT_FAILURE;
+    }
+
+    m2::Machine machine(config);
+    machine.SetConsoleCallback([](std::string_view text) {
+        for (char c : text) {
+            std::cout.put(c == '\r' ? '\n' : c);
+        }
+        std::cout.flush();
+    });
+    if (diag_port) {
+        machine.SystemCde().SetDiagPortConnected(true);
+    }
+
+    if (!rom_path.empty()) {
+        const auto rom = m2::LoadBootRomFile(rom_path);
+        if (!rom.ok) {
+            std::cerr << rom.error << "\n";
+            return EXIT_FAILURE;
+        }
+        machine.LoadBootRom(rom.bytes);
+    }
+
+    if (!dbinfo_path.empty()) {
+        std::vector<m2::u8> dbinfo;
+        if (!LoadSmallFile(dbinfo_path, dbinfo)) {
+            std::cerr << "Failed to load dbinfo file: " << dbinfo_path.string() << "\n";
+            return EXIT_FAILURE;
+        }
+        machine.LoadDebugInfo(dbinfo);
+    }
+
+    if (!disc_path.empty()) {
+        auto disc = std::make_shared<m2::DiscImage>();
+        std::string disc_err;
+        if (!disc->Load(disc_path, disc_err)) {
+            std::cerr << disc_err << "\n";
+            return EXIT_FAILURE;
+        }
+        machine.MountDisc(std::move(disc));
+    }
+
+    if (!remote_path.empty()) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(remote_path, ec)) {
+            std::cerr << "Invalid remote directory: " << remote_path << "\n";
+            return EXIT_FAILURE;
+        }
+        machine.SetHostFsRoot(remote_path);
+    }
+    for (const auto& cmd : commands) {
+        machine.QueueConsoleCommand(cmd);
+    }
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+        std::cerr << "SDL_Init failed: " << SDL_GetError() << "\n";
+        return EXIT_FAILURE;
+    }
+
+    const auto initial_fb = machine.CurrentFramebuffer();
+    m2::u32 tex_w = initial_fb.width > 0 ? initial_fb.width : m2::Vdu::kDefaultWidth;
+    m2::u32 tex_h = initial_fb.height > 0 ? initial_fb.height : m2::Vdu::kDefaultHeight;
+
+    const std::string initial_title =
+        FormatTitle(machine.ProfileSpec().name, 0.0, 0, false, uncapped);
+    SDL_WindowFlags win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (start_fullscreen) {
+        win_flags |= SDL_WINDOW_FULLSCREEN;
+    }
+
+    SDL_Window* window = SDL_CreateWindow(initial_title.c_str(),
+                                          static_cast<int>(tex_w) * initial_scale,
+                                          static_cast<int>(tex_h) * initial_scale, win_flags);
+    if (!window) {
+        std::cerr << "SDL_CreateWindow failed: " << SDL_GetError() << "\n";
+        SDL_Quit();
+        return EXIT_FAILURE;
+    }
+
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, nullptr);
+    if (!renderer) {
+        std::cerr << "SDL_CreateRenderer failed: " << SDL_GetError() << "\n";
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return EXIT_FAILURE;
+    }
+    SDL_SetRenderVSync(renderer, uncapped ? 0 : 1);
+    SDL_SetRenderLogicalPresentation(renderer, static_cast<int>(tex_w), static_cast<int>(tex_h),
+                                     SDL_LOGICAL_PRESENTATION_LETTERBOX);
+
+    auto create_texture = [&](m2::u32 w, m2::u32 h) -> SDL_Texture* {
+        SDL_Texture* t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_STREAMING, static_cast<int>(w),
+                                           static_cast<int>(h));
+        if (t) {
+            SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+        }
+        return t;
+    };
+
+    SDL_Texture* framebuffer_tex = create_texture(tex_w, tex_h);
+    if (!framebuffer_tex) {
+        std::cerr << "SDL_CreateTexture failed: " << SDL_GetError() << "\n";
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return EXIT_FAILURE;
+    }
+
+    // 44.1 kHz stereo S16 audio stream matching Bulldog DSPP rate.
+    SDL_AudioSpec audio_spec{};
+    audio_spec.format = SDL_AUDIO_S16;
+    audio_spec.channels = 2;
+    audio_spec.freq = static_cast<int>(m2::Dspp::kSampleRateHz);
+    SDL_AudioStream* audio_stream =
+        SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &audio_spec, nullptr, nullptr);
+    if (audio_stream) {
+        SDL_ResumeAudioStreamDevice(audio_stream);
+    }
+
+    const m2::u32 target_fps =
+        (machine.ProfileSpec().video_standard == m2::VideoStandard::Pal) ? 50U : 60U;
+    const m2::u64 target_frame_ns = 1000000000ULL / target_fps;
+    const std::size_t samples_per_frame = (m2::Dspp::kSampleRateHz / target_fps) * 2U;
+    std::vector<m2::i16> audio_buffer(samples_per_frame, 0);
+    const int max_queued_audio_bytes =
+        static_cast<int>(samples_per_frame * sizeof(m2::i16) * 4U);
+
+    bool running = true;
+    bool paused = false;
+    bool fullscreen = start_fullscreen;
+    m2::u64 title_last_ns = SDL_GetTicksNS();
+    m2::u64 title_frames = 0;
+    double measured_fps = 0.0;
+
+    while (running) {
+        const m2::u64 frame_start_ns = SDL_GetTicksNS();
+        bool step_one = false;
+
+        SDL_Event event{};
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT) {
+                running = false;
+            } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                const SDL_Keycode key = event.key.key;
+                const bool alt = (event.key.mod & SDL_KMOD_ALT) != 0;
+                if (key == SDLK_ESCAPE) {
+                    running = false;
+                } else if (key == SDLK_P) {
+                    paused = !paused;
+                    SDL_SetWindowTitle(window,
+                                       FormatTitle(machine.ProfileSpec().name, measured_fps,
+                                                   machine.FrameCount(), paused, uncapped)
+                                           .c_str());
+                } else if (key == SDLK_F2 && paused) {
+                    step_one = true;
+                } else if (key == SDLK_F5) {
+                    machine.Reset();
+                    for (const auto& cmd : commands) {
+                        machine.QueueConsoleCommand(cmd);
+                    }
+                } else if (key == SDLK_F6) {
+                    machine.SoftReset();
+                } else if (key == SDLK_TAB) {
+                    uncapped = !uncapped;
+                    SDL_SetRenderVSync(renderer, uncapped ? 0 : 1);
+                    SDL_SetWindowTitle(window,
+                                       FormatTitle(machine.ProfileSpec().name, measured_fps,
+                                                   machine.FrameCount(), paused, uncapped)
+                                           .c_str());
+                } else if (key == SDLK_F11 || (alt && key == SDLK_RETURN)) {
+                    fullscreen = !fullscreen;
+                    SDL_SetWindowFullscreen(window, fullscreen);
+                } else if (key == SDLK_F12) {
+                    const std::string shot =
+                        "m2_frame_" + std::to_string(machine.FrameCount()) + ".ppm";
+                    if (SaveFramebufferPpm(machine.CurrentFramebuffer(), shot)) {
+                        std::cout << "\n[m2emu] Saved screenshot: " << shot << "\n";
+                    }
+                }
+            }
+        }
+
+        if (!paused || step_one) {
+            machine.RunFrame();
+            ++title_frames;
+
+            if (audio_stream &&
+                SDL_GetAudioStreamQueued(audio_stream) < max_queued_audio_bytes) {
+                machine.Bulldog().AudioDsp().RenderStereoFrames(audio_buffer);
+                SDL_PutAudioStreamData(audio_stream, audio_buffer.data(),
+                                       static_cast<int>(audio_buffer.size() * sizeof(m2::i16)));
+            }
+        }
+
+        const auto fb = machine.CurrentFramebuffer();
+        if (fb.rgba8888 != nullptr && fb.width > 0 && fb.height > 0) {
+            if (fb.width != tex_w || fb.height != tex_h) {
+                SDL_DestroyTexture(framebuffer_tex);
+                tex_w = fb.width;
+                tex_h = fb.height;
+                framebuffer_tex = create_texture(tex_w, tex_h);
+                if (!framebuffer_tex) {
+                    std::cerr << "SDL_CreateTexture resize failed: " << SDL_GetError() << "\n";
+                    break;
+                }
+                SDL_SetRenderLogicalPresentation(renderer, static_cast<int>(tex_w),
+                                                 static_cast<int>(tex_h),
+                                                 SDL_LOGICAL_PRESENTATION_LETTERBOX);
+            }
+            SDL_UpdateTexture(framebuffer_tex, nullptr, fb.rgba8888,
+                              static_cast<int>(fb.width * sizeof(m2::u32)));
+        }
+
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        SDL_RenderTexture(renderer, framebuffer_tex, nullptr, nullptr);
+        SDL_RenderPresent(renderer);
+
+        const m2::u64 now_ns = SDL_GetTicksNS();
+        if (now_ns - title_last_ns >= 500000000ULL) {
+            measured_fps =
+                static_cast<double>(title_frames) * 1e9 / static_cast<double>(now_ns - title_last_ns);
+            title_frames = 0;
+            title_last_ns = now_ns;
+            SDL_SetWindowTitle(window, FormatTitle(machine.ProfileSpec().name, measured_fps,
+                                                   machine.FrameCount(), paused, uncapped)
+                                           .c_str());
+        }
+
+        if (!uncapped || paused) {
+            const m2::u64 elapsed_ns = SDL_GetTicksNS() - frame_start_ns;
+            if (elapsed_ns < target_frame_ns) {
+                SDL_DelayNS(target_frame_ns - elapsed_ns);
+            }
+        }
+
+        if (max_frames > 0 && machine.FrameCount() >= max_frames) {
+            running = false;
+        }
+    }
+
+    if (audio_stream) {
+        SDL_DestroyAudioStream(audio_stream);
+    }
+    if (framebuffer_tex) {
+        SDL_DestroyTexture(framebuffer_tex);
+    }
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return EXIT_SUCCESS;
+}

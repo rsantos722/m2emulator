@@ -22,6 +22,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Debug, Release, RelWithDebInfo)" FORCE)
 endif()
 
+if(APPLE AND NOT IOS)
+  list(PREPEND CMAKE_PREFIX_PATH "/opt/homebrew" "/usr/local")
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
 
@@ -32,12 +36,28 @@ target_compile_definitions(m2_project_options INTERFACE
 )
 
 option(M2_BUILD_CLI "Build the headless CLI runner" ON)
+option(M2_BUILD_SDL "Build the SDL3 live window frontend when SDL3 is available" ON)
+option(M2_REQUIRE_SDL "Fail configure if M2_BUILD_SDL=ON and SDL3 cannot be found" OFF)
 option(M2_BUILD_TESTS "Build the unit tests" ON)
 
 add_subdirectory(src/core)
 
 if(M2_BUILD_CLI)
   add_subdirectory(src/cli)
+endif()
+
+if(M2_BUILD_SDL)
+  find_package(SDL3 3.2.0 CONFIG QUIET)
+  if(TARGET SDL3::SDL3)
+    message(STATUS "SDL3 found (${SDL3_VERSION}): building m2emu SDL3 frontend")
+    add_subdirectory(src/sdl)
+  elseif(M2_REQUIRE_SDL)
+    message(FATAL_ERROR
+      "SDL3 (>= 3.2.0) was requested (M2_REQUIRE_SDL=ON) but not found. "
+      "Install SDL3 or configure with -DM2_BUILD_SDL=OFF.")
+  else()
+    message(STATUS "SDL3 not found: skipping m2emu SDL3 frontend")
+  endif()
 endif()
 
 if(M2_BUILD_TESTS)

@@ -9,6 +9,7 @@ Experimental cross-platform emulator for 3DO M2 / M2X software (consumer/prototy
 - **Layout**:
   - `src/core/` (`m2core`): Platform-agnostic emulator core (dual PPC602, memory bus, Bulldog ASIC, CDE, board expansions, scheduler). 
   - `src/cli/` (`m2emu-cli`): Minimal headless runner for boot bring-up and debugging.
+  - `src/sdl/` (`m2emu`): Optional SDL3 live window frontend (built automatically when SDL3 >= 3.2 is found).
   - `tests/`: CTest unit tests.
 
 ## Compatibility
