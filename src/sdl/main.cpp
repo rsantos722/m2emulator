@@ -31,6 +31,7 @@ void PrintUsage() {
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
         << "  --disc <path>                             Optional ISO-2048 disc image\n"
         << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
+        << "  --mouse                                   Connect a Control Port mouse\n"
         << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"
         << "  --storage-card <path>                     Persistent 128 KiB flash card image\n"
         << "  --nvram <path>                            Persistent 15-byte BattMem image\n"
@@ -117,6 +118,7 @@ int main(int argc, char* argv[]) {
     m2::frontend::PersistentMemory persistent_memory;
     std::vector<std::string> commands;
     bool diag_port = false;
+    bool mouse_connected = false;
     bool start_fullscreen = false;
     bool uncapped = false;
     int initial_scale = 1;
@@ -162,6 +164,7 @@ int main(int argc, char* argv[]) {
             hard_disk_path = argv[++i];
             continue;
         }
+        if (arg == "--mouse") { mouse_connected = true; continue; }
         if (arg == "--storage-card-rom" && (i + 1) < argc) {
             persistent_memory.storage_rom_path = argv[++i];
             continue;
@@ -349,6 +352,10 @@ int main(int argc, char* argv[]) {
     auto* gamepad_ids = SDL_GetGamepads(&gamepad_count);
     for (int i = 0; i < gamepad_count; ++i) add_gamepad(gamepad_ids[i]);
     SDL_free(gamepad_ids);
+    auto& control_port = machine.Bulldog().ControllerPort();
+    control_port.SetMouseConnected(mouse_connected);
+    if (mouse_connected && !SDL_SetWindowRelativeMouseMode(window, true))
+        std::cerr << "Could not capture relative mouse movement: " << SDL_GetError() << '\n';
     bool running = true;
     bool clean_exit = true;
     bool paused = false;
@@ -444,6 +451,15 @@ int main(int argc, char* argv[]) {
             machine.SetControlPadState(port, buttons);
         }
         if (!paused || step_one) {
+            if (mouse_connected) {
+                float dx = 0, dy = 0;
+                const auto held = SDL_GetRelativeMouseState(&dx, &dy);
+                m2::u8 buttons = 0;
+                if (held & SDL_BUTTON_LMASK) buttons |= 8U;
+                if (held & SDL_BUTTON_MMASK) buttons |= 4U;
+                if (held & SDL_BUTTON_RMASK) buttons |= 2U;
+                control_port.UpdateMouse(static_cast<m2::i32>(dx), static_cast<m2::i32>(dy), buttons);
+            }
             machine.RunFrame();
             ++title_frames;
 

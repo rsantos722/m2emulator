@@ -71,8 +71,8 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | vizHouse | 1 disc | `KioskM2X` | `Nothing` | Japanese 3D architectural / floor-plan app |
 | General Motors — Cadillac | `v1.0`, `v2003.5` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | General Motors — Chevrolet Truck | `v2.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
-| General Motors — GMC | `v1.0`, `v2003.5` (Discs 1 & 2) | `ConsumerFZ35S` | `Boots` | Requires an IDE hard disk |
-| General Motors — Pontiac | `v2002.12` (Discs 1 & 2) | `ConsumerFZ35S` | `Boots` | Requires an IDE hard disk |
+| General Motors — GMC | `v1.0`, `v2003.5` (Discs 1 & 2) | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM and an IDE hard disk |
+| General Motors — Pontiac | `v2002.12` (Discs 1 & 2) | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM and an IDE hard disk |
 | General Motors — OnStar | `v1.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | General Motors — Service Tips | `v1.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | IBC Reformatting Disk | Utility disc | `KioskM2X` | `Nothing` | Kiosk formatting utility |

@@ -7,6 +7,7 @@ void ControlPort::Reset(bool pal) {
     line_cycles_ = pal ? 4260U : 4237U;
     normal_divider_ = pal ? 88U : 74U;
     regs_.fill(0); output_.fill(0); remaining_ = 0; waiting_ = false;
+    mouse_motion_ = {};
     UpdateInterrupt();
 }
 void ControlPort::SetControlPadState(u32 port, ControlPadButtons buttons) {
@@ -14,6 +15,19 @@ void ControlPort::SetControlPadState(u32 port, ControlPadButtons buttons) {
 }
 void ControlPort::SetControlPadConnected(u32 port, bool connected) {
     if (port < connected_.size()) connected_[port] = connected;
+}
+void ControlPort::SetMouseConnected(bool connected) noexcept {
+    mouse_connected_ = connected;
+    if (!connected) {
+        mouse_motion_ = {};
+        mouse_buttons_ = 0;
+    }
+}
+void ControlPort::UpdateMouse(i32 dx, i32 dy, u8 buttons) noexcept {
+    if (!mouse_connected_) return;
+    mouse_motion_[0] += dx;
+    mouse_motion_[1] += dy;
+    mouse_buttons_ = buttons & 15U;
 }
 void ControlPort::UpdateInterrupt() {
     if (interrupt_) interrupt_((regs_[0] & regs_[1] & 7U) != 0);
@@ -70,6 +84,20 @@ void ControlPort::Transfer() {
             // of the last big-endian word, then works backwards through DMA.
             const u32 ordinal = index / 8U;
             output_[port] = ordinal <= count ? out[count - ordinal] : 0;
+        }
+        if (mouse_connected_ && index < count) {
+            // MouseDriver.c decodes the pod as four button bits and signed
+            // 10-bit Y and X increments. Retain motion for the next full poll.
+            const auto x = std::clamp<i64>(mouse_motion_[0], -512, 511);
+            const auto y = std::clamp<i64>(mouse_motion_[1], -512, 511);
+            const u32 wire = 0x49000000U | (u32{mouse_buttons_} << 20U) |
+                             ((static_cast<u32>(y) & 1023U) << 10U) | (static_cast<u32>(x) & 1023U);
+            for (u32 byte = 0; byte < 4 && index + byte < count; ++byte)
+                in[index + byte] = static_cast<u8>(wire >> (24U - byte * 8U));
+            if (count - index >= 4) {
+                mouse_motion_[0] -= x;
+                mouse_motion_[1] -= y;
+            }
         }
         regs_[0] |= 1U;
     }

@@ -40,6 +40,20 @@ int main() {
     machine.SetControlPadConnected(0, false); start(32); finish();
     CHECK(bus.Read32(input) == 0xa0030000); CHECK(bus.Read8(input + 8) == 0xff);
     machine.SetControlPadConnected(1, false); start(32); finish(); CHECK(bus.Read32(input) == 0xffffffffU);
+    cp.SetMouseConnected(true);
+    machine.SetControlPadConnected(0, true);
+    cp.UpdateMouse(600, -600, 8);
+    start(10); finish(); // a truncated poll does not consume motion
+    CHECK(bus.Read8(input + 8) == 0x49);
+    start(32); finish();
+    CHECK(bus.Read32(input + 8) == 0x498801ff);
+    start(32); finish();
+    CHECK(bus.Read32(input + 8) == (0x49800000U | (936U << 10U) | 89U));
+    cp.UpdateMouse(0, 0, 0);
+    start(32); finish();
+    CHECK(bus.Read32(input + 8) == 0x49000000U && bus.Read8(input + 12) == 0xff);
+    cp.SetMouseConnected(false);
+    start(32); finish(); CHECK(bus.Read8(input + 8) == 0xff);
     cp.Write32(0, 0); CHECK(cp.Read32(0) == 0);
     cp.Write32(4, 1); machine.Bulldog().Write32(0x10040, 0x200);
     start(32); finish(); CHECK(machine.Bulldog().HasPendingInterrupt());

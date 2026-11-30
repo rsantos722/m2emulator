@@ -180,7 +180,7 @@ int main() {
 
     {
         std::ofstream file(disk_path, std::ios::binary | std::ios::trunc);
-        CHECK(file.write(reinterpret_cast<const char*>(bytes.data()), 1024));
+        CHECK(file.write(reinterpret_cast<const char*>(bytes.data()), 2048));
     }
     {
         Machine kiosk_disk;
@@ -191,8 +191,11 @@ int main() {
         disk_bus.Write8(ide + 12, 0xf0);
         disk_bus.Write8(ide + 14, 0xec);
         CHECK(disk_bus.Read8(ide + 14) == 0x58 && disk_bus.Read16(ide) == 0x4000);
-        for (unsigned i = 1; i < 60; ++i) disk_bus.Read16(ide);
-        CHECK(disk_bus.Read16(ide) == 0x0200);
+        for (unsigned i = 1; i < 47; ++i) disk_bus.Read16(ide);
+        CHECK(disk_bus.Read16(ide) == 0x1080); // maximum multiple block size
+        for (unsigned i = 48; i < 59; ++i) disk_bus.Read16(ide);
+        CHECK(disk_bus.Read16(ide) == 0x0001); // current multiple setting is valid and disabled
+        CHECK(disk_bus.Read16(ide) == 0x0400);
         for (unsigned i = 61; i < 256; ++i) disk_bus.Read16(ide);
         CHECK(disk_bus.Read8(ide + 14) == 0x50);
         disk_bus.Write8(ide + 4, 1);
@@ -207,6 +210,45 @@ int main() {
         disk_bus.Write8(ide + 14, 0x20);
         for (unsigned i = 0; i < 256; ++i) CHECK(disk_bus.Read16(fifo) == 0x4812);
         CHECK(disk_bus.Read8(ide + 14) == 0x50);
+        disk_bus.Write8(ide + 14, 0xc4);
+        CHECK(disk_bus.Read8(ide + 14) == 0x51 && disk_bus.Read8(ide + 2) == 4);
+        disk_bus.Write8(ide + 4, 3);
+        disk_bus.Write8(ide + 14, 0xc6);
+        CHECK(disk_bus.Read8(ide + 14) == 0x51);
+        disk_bus.Write8(ide + 4, 2);
+        disk_bus.Write8(ide + 14, 0xc6);
+        CHECK(disk_bus.Read8(ide + 14) == 0x50);
+        disk_bus.Write8(ide + 14, 0xec);
+        CHECK(disk_bus.Read8(ide + 14) == 0x58);
+        for (unsigned i = 0; i < 59; ++i) disk_bus.Read16(ide);
+        CHECK(disk_bus.Read16(ide) == 0x0201);
+        for (unsigned i = 60; i < 256; ++i) disk_bus.Read16(ide);
+        const auto multiple = [&](u8 command) {
+            disk_bus.Write8(ide + 4, 3);
+            disk_bus.Write8(ide + 6, 0);
+            disk_bus.Write8(ide + 14, command);
+        };
+        multiple(0xc5); // three sectors in blocks of two and one
+        CHECK(disk_bus.Read8(ide + 28) == 0x58 && disk_bus.Read8(board) == 0);
+        for (unsigned sector = 0; sector < 3; ++sector) {
+            for (unsigned word = 0; word < 256; ++word)
+                disk_bus.Write16(fifo, static_cast<u16>(0x5210U + sector));
+            CHECK(disk_bus.Read8(board) == (sector == 0 ? 0 : 0x40));
+            CHECK(disk_bus.Read8(ide + 14) == (sector == 2 ? 0x50 : 0x58));
+        }
+        multiple(0xc4);
+        CHECK(disk_bus.Read8(board) == 0x40 && disk_bus.Read8(ide + 14) == 0x58);
+        for (unsigned sector = 0; sector < 3; ++sector) {
+            for (unsigned word = 0; word < 256; ++word)
+                CHECK(disk_bus.Read16(fifo) == 0x5210U + sector);
+            CHECK(disk_bus.Read8(board) == (sector == 1 ? 0x40 : 0));
+            CHECK(disk_bus.Read8(ide + 14) == (sector == 2 ? 0x50 : 0x58));
+        }
+        disk_bus.Write8(ide + 4, 0);
+        disk_bus.Write8(ide + 14, 0xc6);
+        CHECK(disk_bus.Read8(ide + 14) == 0x50);
+        multiple(0xc5);
+        CHECK(disk_bus.Read8(ide + 14) == 0x51 && disk_bus.Read8(ide + 2) == 4);
         disk_bus.Write8(ide + 12, 0xa0);
         CHECK(disk_bus.Read8(ide + 8) == 0x14 && disk_bus.Read8(ide + 10) == 0xeb);
     }

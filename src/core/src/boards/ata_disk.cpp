@@ -37,6 +37,8 @@ void AtaDisk::Reset() {
     error_ = count_ = sector_ = 1;
     features_ = cylinder_low_ = cylinder_high_ = device_ = control_ = 0;
     data_position_ = lba_ = remaining_ = 0;
+    multiple_sectors_ = 0;
+    block_remaining_ = 0;
     interrupt_ = writing_ = false;
 }
 
@@ -86,22 +88,35 @@ void AtaDisk::Execute(u8 command) {
     writing_ = false;
     switch (command) {
         case 0xec: Identify(); break;
-        case 0x20: case 0x21: case 0x30: case 0x31: case 0x40: case 0x41: {
+        case 0x20: case 0x21: case 0x30: case 0x31: case 0x40: case 0x41:
+        case 0xc4: case 0xc5: {
+            const bool multiple = command == 0xc4 || command == 0xc5;
+            if (multiple && multiple_sectors_ == 0) { Finish(kAbort); break; }
             lba_ = LogicalSector();
             const u32 count = count_ ? count_ : 256U;
             if (lba_ >= sectors_ || count > sectors_ - lba_) { Finish(kIdNotFound); break; }
             if ((command & 0xf0U) == 0x40U) { Finish(); break; } // READ VERIFY
             error_ = 0;
             remaining_ = count;
-            writing_ = (command & 0xf0U) == 0x30U;
+            block_sectors_ = multiple ? multiple_sectors_ : 1U;
+            block_remaining_ = std::min(block_sectors_, remaining_);
+            writing_ = (command & 0xf0U) == 0x30U || command == 0xc5;
             if (writing_) {
                 data_position_ = 0;
                 status_ = kReady | kSeekComplete | kDataRequest;
             } else {
-                TransmitSector();
+                TransmitSector(true);
             }
             break;
         }
+        case 0xc6: // SET MULTIPLE MODE
+            if (count_ > kMaxMultiple || (count_ & (count_ - 1U)) != 0) {
+                Finish(kAbort);
+            } else {
+                multiple_sectors_ = count_;
+                Finish();
+            }
+            break;
         case 0x90: // EXECUTE DEVICE DIAGNOSTIC
             Reset();
             error_ = 1;
@@ -141,6 +156,7 @@ void AtaDisk::Identify() {
     set_word(1, cylinders_);
     set_word(3, kHeads);
     set_word(6, kTrackSectors);
+    set_word(47, 0x8000U | kMaxMultiple);
     for (std::size_t i = 0; i < 40; i += 2) {
         const auto hi = static_cast<u8>(i < model.size() ? model[i] : ' ');
         const auto lo = static_cast<u8>(i + 1U < model.size() ? model[i + 1U] : ' ');
@@ -154,6 +170,7 @@ void AtaDisk::Identify() {
     const u32 chs_sectors = u32{cylinders_} * kHeads * kTrackSectors;
     set_word(57, static_cast<u16>(chs_sectors));
     set_word(58, static_cast<u16>(chs_sectors >> 16U));
+    set_word(59, static_cast<u16>(0x0100U | multiple_sectors_));
     set_word(60, static_cast<u16>(sectors_));
     set_word(61, static_cast<u16>(sectors_ >> 16U));
     data_position_ = 0;
@@ -162,7 +179,7 @@ void AtaDisk::Identify() {
     interrupt_ = true;
 }
 
-void AtaDisk::TransmitSector() {
+void AtaDisk::TransmitSector(bool interrupt) {
     image_.clear();
     image_.seekg(static_cast<std::streamoff>(lba_) * kSectorSize);
     if (!image_.read(reinterpret_cast<char*>(data_.data()), kSectorSize)) {
@@ -171,12 +188,13 @@ void AtaDisk::TransmitSector() {
     }
     data_position_ = 0;
     status_ = kReady | kSeekComplete | kDataRequest;
-    interrupt_ = true;
+    if (interrupt) interrupt_ = true;
 }
 
 void AtaDisk::CompleteSector() {
     ++lba_;
     --remaining_;
+    --block_remaining_;
     --count_;
     if (device_ & 0x40U) {
         sector_ = static_cast<u8>(lba_);
@@ -192,13 +210,19 @@ void AtaDisk::CompleteSector() {
     }
 }
 
+bool AtaDisk::StartNextBlock() noexcept {
+    if (block_remaining_ != 0) return false;
+    block_remaining_ = std::min(block_sectors_, remaining_);
+    return true;
+}
+
 u16 AtaDisk::ReadData() {
     if (!(status_ & kDataRequest) || writing_) return 0;
     const u16 data = ReadBe16(data_.data() + data_position_);
     data_position_ += 2;
     if (data_position_ == data_.size()) {
         if (remaining_ != 0) CompleteSector();
-        if (remaining_ != 0) TransmitSector();
+        if (remaining_ != 0) TransmitSector(StartNextBlock());
         else status_ = kReady | kSeekComplete;
     }
     return data;
@@ -217,7 +241,10 @@ void AtaDisk::WriteData(u16 value) {
     }
     CompleteSector();
     if (remaining_ == 0) Finish();
-    else { data_position_ = 0; interrupt_ = true; }
+    else {
+        data_position_ = 0;
+        if (StartNextBlock()) interrupt_ = true;
+    }
 }
 
 }  // namespace m2

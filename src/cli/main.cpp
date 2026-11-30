@@ -34,6 +34,8 @@ void PrintUsage() {
         << "  --cmd <line>                              Queue shell command (repeatable)\n"
         << "  --input <frame>:<buttons>[:<duration>]      Pad 0 pulse (repeatable, default 1 frame)\n"
         << "     Buttons: UP+DOWN+LEFT+RIGHT+A+B+C+L+R+START/PLAY+STOP/X\n"
+        << "  --mouse                                   Connect a Control Port mouse\n"
+        << "  --mouse-input <frame>:<dx>:<dy>:<buttons>  Move and set buttons (8 left, 4 middle, 2 right, 0 released)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
         << "  --dump-audio <path.wav>                    Write 44.1 kHz stereo PCM audio\n"
         << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
@@ -65,6 +67,22 @@ bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {
 }
 
 struct InputPulse { m2::u64 start{}, duration{1}; m2::ControlPadButtons buttons{}; };
+struct MouseInput { m2::u64 frame{}; m2::i32 dx{}, dy{}; unsigned buttons{}; };
+
+bool ParseMouseInput(std::string_view text, MouseInput& input) {
+    const auto read = [&](auto& value, bool last = false) {
+        const auto end = text.find(':');
+        if (last != (end == text.npos)) return false;
+        const auto field = text.substr(0, end);
+        const auto result = std::from_chars(field.data(), field.data() + field.size(), value);
+        if (result.ec != std::errc{} || result.ptr != field.data() + field.size()) return false;
+        if (!last) text.remove_prefix(end + 1);
+        return true;
+    };
+    return read(input.frame) && read(input.dx) && read(input.dy) && read(input.buttons, true) &&
+           input.buttons <= 15U;
+}
+
 bool ParseInput(std::string_view text, InputPulse& out) {
     const auto colon = text.find(':');
     if (colon == text.npos) return false;
@@ -110,6 +128,8 @@ int main(int argc, char** argv) {
     m2::frontend::PersistentMemory persistent_memory;
     std::vector<std::string> commands;
     std::vector<InputPulse> inputs;
+    std::vector<MouseInput> mouse_inputs;
+    bool mouse_connected = false;
     m2::u64 frames_to_run = 1;
     m2::u64 steps_to_run = 0;
     bool use_steps = false;
@@ -162,6 +182,14 @@ int main(int argc, char** argv) {
             if (!ParseInput(argv[++i], pulse)) { std::cerr << "Invalid --input: " << argv[i] << "\n"; return EXIT_FAILURE; }
             inputs.push_back(pulse); continue;
         }
+        if (arg == "--mouse") { mouse_connected = true; continue; }
+        if (arg == "--mouse-input" && (i + 1) < argc) {
+            MouseInput input;
+            if (!ParseMouseInput(argv[++i], input)) { std::cerr << "Invalid --mouse-input: " << argv[i] << "\n"; return EXIT_FAILURE; }
+            mouse_inputs.push_back(input);
+            mouse_connected = true;
+            continue;
+        }
         if (arg == "--frames" && (i + 1) < argc) {
             frames_to_run = static_cast<m2::u64>(std::strtoull(argv[++i], nullptr, 10));
             continue;
@@ -184,7 +212,10 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    if (use_steps && !inputs.empty()) { std::cerr << "--input requires frame execution\n"; return EXIT_FAILURE; }
+    if (use_steps && (!inputs.empty() || !mouse_inputs.empty())) {
+        std::cerr << "--input and --mouse-input require frame execution\n";
+        return EXIT_FAILURE;
+    }
     m2::Machine machine(config);
     if (!hard_disk_path.empty()) {
         std::string error;
@@ -264,6 +295,8 @@ int main(int argc, char** argv) {
         auto samples = machine.Bulldog().AudioDsp().DrainStereoSamples();
         if (audio.is_open()) for (auto sample : samples) { little(static_cast<m2::u16>(sample), 2); audio_bytes += 2; }
     };
+    auto& control_port = machine.Bulldog().ControllerPort();
+    control_port.SetMouseConnected(mouse_connected);
     if (use_steps) {
         while (steps_to_run != 0) {
             const auto chunk = std::min<m2::u64>(steps_to_run, 1000000U);
@@ -274,6 +307,8 @@ int main(int argc, char** argv) {
             auto buttons = m2::ControlPadButtons::None;
             for (const auto& pulse : inputs) if (f >= pulse.start && f - pulse.start < pulse.duration) buttons = buttons | pulse.buttons;
             machine.SetControlPadState(0, buttons);
+            for (const auto& input : mouse_inputs)
+                if (f == input.frame) control_port.UpdateMouse(input.dx, input.dy, static_cast<m2::u8>(input.buttons));
             machine.RunFrame();
             drain_audio();
         }

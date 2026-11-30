@@ -23,6 +23,9 @@ public:
     void SetInterruptCallback(std::function<void(bool)> cb) { interrupt_ = std::move(cb); }
     void SetControlPadState(u32 port, ControlPadButtons buttons);
     void SetControlPadConnected(u32 port, bool connected);
+    void SetMouseConnected(bool connected) noexcept;
+    // Buttons use the low nibble in left, middle, right, shift order (MSB first).
+    void UpdateMouse(i32 dx, i32 dy, u8 buttons) noexcept;
     // Last eight output bits shifted into each M2 pod (audio configuration).
     [[nodiscard]] u8 PadOutput(u32 port) const { return port < 2 ? output_[port] : 0; }
     void AdvanceCycles(CycleCount cycles, u32 scanline);
@@ -38,6 +41,9 @@ private:
     std::array<bool, 2> connected_{true, false};
     std::array<ControlPadButtons, 2> buttons_{};
     std::array<u8, 2> output_{};
+    std::array<i64, 2> mouse_motion_{};
+    u8 mouse_buttons_ = 0;
+    bool mouse_connected_ = false;
     CycleCount line_cycles_ = 4237;
     u32 normal_divider_ = 74;
     CycleCount remaining_ = 0;
