@@ -9,11 +9,13 @@
 
 namespace m2 {
 Ppc602::Ppc602(CpuId id, AddressBus &bus) : id_(id), bus_(bus) { Reset(); }
-void Ppc602::Reset() {
+void Ppc602::Reset(bool preserve_instruction_cache) {
     state_ = {};
     temporary_gpr_ = {};
     itlb_ = {};
     dtlb_ = {};
+    if (!preserve_instruction_cache)
+        instruction_cache_ = {};
     reservation_valid_ = false;
     tb_cycle_accum_ = 0;
     fault_ = false;
@@ -68,8 +70,10 @@ void Ppc602::SetCrField(unsigned field, u32 value) {
 void Ppc602::Record(u32 value) {
     SetCrField(0, (value == 0 ? 2U : (value & 0x80000000U) != 0 ? 8U : 4U) | (state_.xer >> 31U));
 }
-bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa) {
+bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa, bool *cache_inhibited) {
     pa = ea;
+    if (cache_inhibited)
+        *cache_inhibited = (state_.hid0 & 4U) != 0;
     if ((state_.msr & (instruction ? 0x20U : 0x10U)) == 0)
         return true;
     const auto &bat = instruction ? state_.ibat : state_.dbat;
@@ -82,6 +86,8 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa) {
         const u32 pp = lower & 3U;
         if (pp != 0 && (!store || pp == 2)) {
             pa = (lower & 0xFFFE0000U & ~mask) | (ea & mask);
+            if (cache_inhibited)
+                *cache_inhibited = (lower & 0x20U) != 0;
             return true;
         }
         if (!instruction) {
@@ -123,6 +129,8 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa) {
             const bool write_ok = key ? pp == 2 : pp != 3;
             if (read_ok && (!store || write_ok) && (!instruction || (segment & 0x10000000U) == 0)) {
                 pa = (entry.permissions & 0xFFFFF000U) | (ea & 0xFFFU);
+                if (cache_inhibited)
+                    *cache_inhibited = (entry.permissions & 0x20U) != 0;
                 return true;
             }
             if (!instruction) {
@@ -197,6 +205,35 @@ void Ppc602::Store(u32 ea, u64 value, unsigned width) {
         break;
     }
 }
+u32 Ppc602::FetchInstruction(u32 pa, bool cache_inhibited) {
+    if (cache_inhibited || (state_.hid0 & kInstructionCacheEnable) == 0)
+        return bus_.Read32(pa, id_);
+
+    const u32 base = pa & ~31U;
+    const unsigned word = (pa >> 2U) & 7U;
+    auto &set = instruction_cache_[InstructionSetIndex(pa)];
+    for (unsigned way = 0; way < set.ways.size(); ++way) {
+        const auto &block = set.ways[way];
+        if (block.valid && block.base == base) {
+            set.least_recently_used = way ^ 1U;
+            return block.words[word];
+        }
+    }
+    if ((state_.hid0 & kInstructionCacheLock) != 0)
+        return bus_.Read32(pa, id_);
+
+    // The 602's instruction cache is independent of data stores. Code changes
+    // are visible here only after invalidation, eviction, or an uncached fetch.
+    const unsigned way = set.least_recently_used;
+    auto &block = set.ways[way];
+    block.base = base;
+    block.valid = true;
+    for (unsigned i = 0; i < block.words.size(); ++i)
+        block.words[i] = bus_.Read32(base + i * 4U, id_);
+    set.least_recently_used = way ^ 1U;
+    return block.words[word];
+}
+
 CycleCount Ppc602::Step() {
     if (state_.halted)
         return 1;
@@ -220,11 +257,12 @@ CycleCount Ppc602::Step() {
         return 1;
     }
     u32 pa = 0;
-    if (!Translate(state_.pc, true, false, pa)) {
+    bool cache_inhibited = false;
+    if (!Translate(state_.pc, true, false, pa, &cache_inhibited)) {
         AdvanceTimersForStep();
         return 1;
     }
-    const u32 op = bus_.Read32(pa, id_);
+    const u32 op = FetchInstruction(pa, cache_inhibited);
     const u32 pc = state_.pc;
     if (!ExecuteInteger(op) && !ExecuteMemory(op) && !ExecuteFloat(op) && !ExecuteSystem(op)) {
         std::ostringstream message;

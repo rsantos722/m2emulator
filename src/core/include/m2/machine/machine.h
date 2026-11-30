@@ -35,6 +35,7 @@ public:
     void Reset();
     void SoftReset();
     void MountDisc(std::shared_ptr<const DiscImage> disc);
+    bool LoadHardDisk(const std::filesystem::path& path, std::string& error);
     void LoadBootRom(std::span<const u8> rom_bytes);
 
     /// Load a debug-ROM `DebuggerInfo` block (e.g. `dbinfo.flash`) at top of SDRAM.

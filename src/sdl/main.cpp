@@ -17,6 +17,7 @@
 #include "m2/machine/machine.h"
 #include "m2/media/boot_rom.h"
 #include "m2/media/disc_image.h"
+#include "../frontend/persistent_memory.h"
 
 namespace {
 
@@ -25,9 +26,14 @@ void PrintUsage() {
         << "m2emu " << M2EMU_VERSION << " (SDL3 live window 3DO M2/M2X emulator)\n"
         << "Usage: m2emu [options]\n"
         << "  --profile <consumer|devkit|konami|kiosk>  Hardware profile (default: consumer)\n"
+        << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
         << "  --disc <path>                             Optional ISO-2048 disc image\n"
+        << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
+        << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"
+        << "  --storage-card <path>                     Persistent 128 KiB flash card image\n"
+        << "  --nvram <path>                            Persistent 15-byte BattMem image\n"
         << "  --remote <dir>                            Optional read-only /remote host directory\n"
         << "  --cmd <line>                              Queue a Portfolio shell command (repeatable)\n"
         << "  --diag-port                               Simulate diagnostic serial terminal attached\n"
@@ -68,20 +74,6 @@ bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {
     return false;
 }
 
-bool LoadSmallFile(const std::filesystem::path& path, std::vector<m2::u8>& out) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) {
-        return false;
-    }
-    const std::streamoff size = file.tellg();
-    if (size <= 0 || size > 4096) {
-        return false;
-    }
-    out.resize(static_cast<std::size_t>(size));
-    file.seekg(0, std::ios::beg);
-    return static_cast<bool>(file.read(reinterpret_cast<char*>(out.data()), size));
-}
-
 bool SaveFramebufferPpm(const m2::FramebufferView& fb, const std::filesystem::path& path) {
     if (fb.rgba8888 == nullptr || fb.width == 0 || fb.height == 0) {
         return false;
@@ -120,7 +112,9 @@ int main(int argc, char* argv[]) {
     std::filesystem::path rom_path;
     std::filesystem::path dbinfo_path;
     std::filesystem::path disc_path;
+    std::filesystem::path hard_disk_path;
     std::filesystem::path remote_path;
+    m2::frontend::PersistentMemory persistent_memory;
     std::vector<std::string> commands;
     bool diag_port = false;
     bool start_fullscreen = false;
@@ -149,12 +143,35 @@ int main(int argc, char* argv[]) {
             rom_path = argv[++i];
             continue;
         }
+        if (arg == "--ram" && (i + 1) < argc) {
+            const std::string_view value(argv[++i]);
+            if (value == "8") config.override_ram_bytes = m2::mem::kSdram8MiB;
+            else if (value == "16") config.override_ram_bytes = m2::mem::kSdram16MiB;
+            else { std::cerr << "Expected 8 or 16 MiB for --ram\n"; return EXIT_FAILURE; }
+            continue;
+        }
         if (arg == "--dbinfo" && (i + 1) < argc) {
             dbinfo_path = argv[++i];
             continue;
         }
         if (arg == "--disc" && (i + 1) < argc) {
             disc_path = argv[++i];
+            continue;
+        }
+        if (arg == "--hard-disk" && (i + 1) < argc) {
+            hard_disk_path = argv[++i];
+            continue;
+        }
+        if (arg == "--storage-card-rom" && (i + 1) < argc) {
+            persistent_memory.storage_rom_path = argv[++i];
+            continue;
+        }
+        if (arg == "--storage-card" && (i + 1) < argc) {
+            persistent_memory.storage_path = argv[++i];
+            continue;
+        }
+        if (arg == "--nvram" && (i + 1) < argc) {
+            persistent_memory.nvram_path = argv[++i];
             continue;
         }
         if (arg == "--remote" && (i + 1) < argc) {
@@ -191,6 +208,13 @@ int main(int argc, char* argv[]) {
     }
 
     m2::Machine machine(config);
+    if (!hard_disk_path.empty()) {
+        std::string error;
+        if (!machine.LoadHardDisk(hard_disk_path, error)) {
+            std::cerr << error << '\n';
+            return EXIT_FAILURE;
+        }
+    }
     machine.SetConsoleCallback([](std::string_view text) {
         for (char c : text) {
             std::cout.put(c == '\r' ? '\n' : c);
@@ -212,7 +236,7 @@ int main(int argc, char* argv[]) {
 
     if (!dbinfo_path.empty()) {
         std::vector<m2::u8> dbinfo;
-        if (!LoadSmallFile(dbinfo_path, dbinfo)) {
+        if (!m2::frontend::LoadSmallFile(dbinfo_path, dbinfo)) {
             std::cerr << "Failed to load dbinfo file: " << dbinfo_path.string() << "\n";
             return EXIT_FAILURE;
         }
@@ -237,6 +261,7 @@ int main(int argc, char* argv[]) {
         }
         machine.SetHostFsRoot(remote_path);
     }
+    if (!persistent_memory.Load(machine)) return EXIT_FAILURE;
     for (const auto& cmd : commands) {
         machine.QueueConsoleCommand(cmd);
     }
@@ -325,6 +350,7 @@ int main(int argc, char* argv[]) {
     for (int i = 0; i < gamepad_count; ++i) add_gamepad(gamepad_ids[i]);
     SDL_free(gamepad_ids);
     bool running = true;
+    bool clean_exit = true;
     bool paused = false;
     bool fullscreen = start_fullscreen;
     m2::u64 title_last_ns = SDL_GetTicksNS();
@@ -438,6 +464,7 @@ int main(int argc, char* argv[]) {
                 framebuffer_tex = create_texture(tex_w, tex_h);
                 if (!framebuffer_tex) {
                     std::cerr << "SDL_CreateTexture resize failed: " << SDL_GetError() << "\n";
+                    clean_exit = false;
                     break;
                 }
                 SDL_SetRenderLogicalPresentation(renderer, static_cast<int>(tex_w),
@@ -486,5 +513,5 @@ int main(int argc, char* argv[]) {
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
-    return EXIT_SUCCESS;
+    return clean_exit && persistent_memory.Save(machine) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

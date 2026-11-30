@@ -56,7 +56,7 @@ class Ppc602 {
   public:
     explicit Ppc602(CpuId id, AddressBus &bus);
 
-    void Reset();
+    void Reset(bool preserve_instruction_cache = false);
     void SetExecutionMode(CpuExecutionMode mode) noexcept { mode_ = mode; }
     [[nodiscard]] CpuExecutionMode ExecutionMode() const noexcept { return mode_; }
 
@@ -78,6 +78,22 @@ class Ppc602 {
     [[nodiscard]] Ppc602State &MutableState() noexcept { return state_; }
 
   private:
+    struct InstructionBlock {
+        std::array<u32, 8> words{};
+        u32 base = 0;
+        bool valid = false;
+    };
+    struct InstructionSet {
+        std::array<InstructionBlock, 2> ways{};
+        unsigned least_recently_used = 0;
+    };
+    static constexpr u32 kInstructionCacheEnable = 0x8000U;
+    static constexpr u32 kInstructionCacheLock = 0x2000U;
+    static constexpr u32 kInstructionCacheFlashInvalidate = 0x0800U;
+    static constexpr unsigned InstructionSetIndex(u32 address) { return (address >> 5U) & 63U; }
+    std::array<InstructionSet, 64> instruction_cache_{};
+    u32 FetchInstruction(u32 pa, bool cache_inhibited);
+
     struct TlbEntry {
         u32 address = 0, vsid = 0, permissions = 0;
         bool valid = false;
@@ -93,7 +109,7 @@ class Ppc602 {
     u32 tb_cycle_accum_ = 0;
     bool fault_ = false;
     void AdvanceTimersForStep() noexcept;
-    bool Translate(u32 ea, bool instruction, bool store, u32 &pa);
+    bool Translate(u32 ea, bool instruction, bool store, u32 &pa, bool *cache_inhibited = nullptr);
     u64 Load(u32 ea, unsigned width);
     void Store(u32 ea, u64 value, unsigned width);
     void SetCrField(unsigned field, u32 value);

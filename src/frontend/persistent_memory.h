@@ -1,0 +1,119 @@
+#pragma once
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "m2/machine/machine.h"
+
+namespace m2::frontend {
+
+inline bool LoadSmallFile(const std::filesystem::path& path, std::vector<m2::u8>& out) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) {
+        return false;
+    }
+    const std::streamoff size = file.tellg();
+    if (size <= 0 || size > 4096) {
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(size));
+    file.seekg(0, std::ios::beg);
+    return static_cast<bool>(file.read(reinterpret_cast<char*>(out.data()), size));
+}
+
+inline bool LoadBacking(const std::filesystem::path& path, std::span<m2::u8> bytes, bool& exists) {
+    std::error_code error;
+    exists = std::filesystem::exists(path, error);
+    if (error || !exists) return !error;
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() != static_cast<std::streamoff>(bytes.size())) return false;
+    file.seekg(0);
+    return static_cast<bool>(file.read(reinterpret_cast<char*>(bytes.data()),
+                                       static_cast<std::streamsize>(bytes.size())));
+}
+
+inline bool SaveBacking(const std::filesystem::path& path, std::span<const m2::u8> bytes) {
+    auto staging = path;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    staging += ".m2emu-save-" + std::to_string(stamp);
+    std::error_code error;
+    if (!std::filesystem::create_directory(staging, error)) return false;
+    const auto temp = staging / "image";
+    std::ofstream file(temp, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+    file.close();
+    if (file) std::filesystem::rename(temp, path, error);
+    const bool saved = file && !error;
+    std::filesystem::remove(temp, error);
+    std::filesystem::remove(staging, error);
+    return saved;
+}
+
+class PersistentMemory {
+public:
+    std::filesystem::path storage_rom_path;
+    std::filesystem::path storage_path;
+    std::filesystem::path nvram_path;
+
+    bool Load(Machine& machine) {
+        auto& storage = machine.SystemCde().Microslot();
+        auto& clock = machine.SystemCde().BatteryClock();
+        if (!storage_path.empty() && storage_rom_path.empty()) {
+            std::cerr << "--storage-card requires --storage-card-rom\n";
+            return false;
+        }
+        if (!storage_rom_path.empty()) {
+            std::vector<m2::u8> rom;
+            constexpr std::size_t min_tiny_volume_size = 16U + 64U; // header plus signature field
+            if (!LoadSmallFile(storage_rom_path, rom) || rom.size() < min_tiny_volume_size ||
+                rom.size() > m2::StorageCard::kConfigRomSize || rom[0] != 0xc2 || rom[1] != 0xa5 ||
+                m2::ReadBe16(rom.data() + 2) < min_tiny_volume_size ||
+                m2::ReadBe16(rom.data() + 2) > rom.size() || m2::ReadBe16(rom.data() + 4) != 8U) {
+                std::cerr << "Invalid Microslot configuration ROM: " << storage_rom_path << "\n";
+                return false;
+            }
+            storage.Insert(rom);
+            if (!storage_path.empty() && !LoadBacking(storage_path, storage.Media(), storage_exists)) {
+                std::cerr << "Invalid 128 KiB storage card image: " << storage_path << "\n";
+                return false;
+            }
+        }
+        if (!nvram_path.empty()) {
+            if (!LoadBacking(nvram_path, initial_nvram, nvram_exists)) {
+                std::cerr << "Invalid 15-byte BattMem image: " << nvram_path << "\n";
+                return false;
+            }
+            clock.SetBatteryRam(initial_nvram);
+        }
+        return true;
+    }
+
+    bool Save(Machine& machine) const {
+        auto& storage = machine.SystemCde().Microslot();
+        auto& clock = machine.SystemCde().BatteryClock();
+        if (!storage_path.empty() && (!storage_exists || storage.Dirty()) &&
+            !SaveBacking(storage_path, storage.Media())) {
+            std::cerr << "Failed to save storage card image: " << storage_path << "\n";
+            return false;
+        }
+        if (!nvram_path.empty() && (!nvram_exists || clock.BatteryRam() != initial_nvram) &&
+            !SaveBacking(nvram_path, clock.BatteryRam())) {
+            std::cerr << "Failed to save BattMem image: " << nvram_path << "\n";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    bool storage_exists = false;
+    bool nvram_exists = false;
+    BattClock::Ram initial_nvram{};
+};
+
+} // namespace m2::frontend

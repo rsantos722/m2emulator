@@ -29,7 +29,10 @@ public:
     void AdvanceCycles(CycleCount cycles);
 
     void Reset(HardwareProfile profile = HardwareProfile::ConsumerFZ35S,
-               VideoStandard video_standard = VideoStandard::Ntsc);
+               VideoStandard video_standard = VideoStandard::Ntsc,
+               u32 board_straps = 0, u32 device_detect = 0, u32 media_block = 0);
+    void SetMediaBlock(u32 bits) noexcept { bblock_ |= bits; }
+    void SetGpio1Input(bool high) noexcept;
     void ClearBlockEnableForSoftReset() noexcept { bblock_en_ &= ~1U; }
 
     void SetConsoleCallback(ConsoleCallback cb) { on_console_ = std::move(cb); }
@@ -88,11 +91,12 @@ private:
     u32 dev_detect_ = 0;
     u32 bblock_ = 0;
     u32 bblock_en_ = 1U;  // CDE_BLOCK_CLEAR = 1 on hard reset, 0 on soft reset
-    u32 dev0_setup_ = 0x0800U;  // 16-bit boot ROM default width
-    u32 dev0_cycle_time_ = 0;
+    std::array<u32, 12> bio_registers_{};  // DEV5_CONF through DEV7_VISA_CONF
+    std::array<u32, 16> bio_timing_{};    // DEV0_SETUP through DEV7_CYCLE_TIME
     u32 system_conf_ = 0;  // Stored as raw register value (active-low / inverted)
     u32 visa_dis_ = 0;
     bool diag_port_connected_ = false;
+    bool gpio1_input_ = false;
 
     ConsoleCallback on_console_;
     ResetCallback on_soft_reset_;

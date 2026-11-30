@@ -137,6 +137,8 @@ bool Ppc602::WriteSpr(unsigned spr, u32 v) {
         state_.ser = v;
         break;
     case 1008:
+        if ((state_.hid0 & ~v & kInstructionCacheFlashInvalidate) != 0)
+            instruction_cache_ = {};
         state_.hid0 = v;
         break;
     case 1010:
@@ -359,6 +361,13 @@ bool Ppc602::ExecuteSystem(u32 op) {
         itlb_ = {};
         dtlb_ = {};
         return true;
+    case 982: {
+        // On the 602 icbi invalidates both ways by effective index, without
+        // an address translation or an invalidate on the other processor.
+        const u32 address = (a == 0 ? 0U : state_.gpr[a]) + state_.gpr[b];
+        instruction_cache_[InstructionSetIndex(address)] = {};
+        return true;
+    }
     case 54:
     case 86:
     case 246:
@@ -367,7 +376,6 @@ bool Ppc602::ExecuteSystem(u32 op) {
     case 566:
     case 598:
     case 854:
-    case 982:
         return true;
     default:
         return false;

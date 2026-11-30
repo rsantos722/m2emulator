@@ -529,5 +529,84 @@ int main() {
         reload.Exec(X(146, 5, 0, 0));
         for (unsigned i = 0; i < 4; ++i) CHECK(regs.gpr[i] == 0xabc00000U + i);
     }
+
+    // A kernel can relocate an instruction in the very loop that executes it.
+    // The original opcode remains in the instruction cache until invalidation.
+    Fixture cached;
+    auto& regs = cached.cpu.MutableState();
+    constexpr u32 control = code + 0x100U;
+    constexpr u32 same_set = code + 0x800U;
+    const auto step_at = [&](u32 address) {
+        regs.pc = address;
+        cached.cpu.Step();
+    };
+    cached.bus.Write32(control, SPR(467, 5, 1008)); // mtspr HID0,r5
+    cached.bus.Write32(control + 4, SPR(467, 6, 1008));
+    cached.bus.Write32(control + 8, X(982, 0, 0, 4)); // icbi 0,r4
+    cached.bus.Write32(control + 12, D(44, 7, 4, 2)); // sth r7,2(r4)
+    cached.bus.Write32(code, D(14, 3, 0, 1));
+    cached.bus.Write32(same_set, D(14, 3, 0, 2));
+    regs.gpr[5] = 0x8000;
+    step_at(control);
+    step_at(code);
+    CHECK(regs.gpr[3] == 1);
+    step_at(same_set);
+    CHECK(regs.gpr[3] == 2);
+    regs.gpr[4] = code;
+    regs.gpr[7] = 3;
+    step_at(control + 12);
+    CHECK(cached.bus.Read32(code) == D(14, 3, 0, 3));
+    cached.bus.Write32(same_set, D(14, 3, 0, 4));
+    step_at(code);
+    CHECK(regs.gpr[3] == 1);
+    step_at(same_set);
+    CHECK(regs.gpr[3] == 2);
+    // User-mode icbi uses only address bits 21–26, even with no mapping for
+    // its operand. Both ways are invalidated on this CPU.
+    regs.msr = 0x4000;
+    regs.gpr[4] = 0x90000000U | (code & 0x7ffU);
+    step_at(control + 8);
+    CHECK(regs.pc == control + 12);
+    step_at(code);
+    CHECK(regs.gpr[3] == 3);
+    step_at(same_set);
+    CHECK(regs.gpr[3] == 4);
+    regs.msr = 0;
+    cached.bus.Write32(code, D(14, 3, 0, 5));
+    regs.gpr[5] = 0x8800;
+    regs.gpr[6] = 0x8000;
+    step_at(control);
+    step_at(code);
+    CHECK(regs.gpr[3] == 3);
+    step_at(control + 4);
+    step_at(code);
+    CHECK(regs.gpr[3] == 5);
+
+    cached.cpu.Reset(true);
+    regs.gpr[5] = 0xa000; // Lock preserves hits and bypasses on misses.
+    step_at(control);
+    cached.bus.Write32(code, D(14, 3, 0, 6));
+    step_at(code);
+    CHECK(regs.gpr[3] == 5);
+    cached.bus.Write32(data, D(14, 3, 0, 7));
+    step_at(data);
+    CHECK(regs.gpr[3] == 7);
+    cached.bus.Write32(data, D(14, 3, 0, 8));
+    step_at(data);
+    CHECK(regs.gpr[3] == 8);
+    cached.cpu.Reset();
+    regs.gpr[5] = 0x8000;
+    step_at(control);
+    step_at(code);
+    CHECK(regs.gpr[3] == 6);
+
+    // A cache-inhibited BAT mapping bypasses even a resident physical line.
+    constexpr u32 effective = 0x90000000;
+    regs.ibat[0] = effective | 2U;
+    regs.ibat[1] = mem::kSdramBase | 0x22U;
+    regs.msr = 0x20;
+    cached.bus.Write32(code, D(14, 3, 0, 9));
+    step_at(effective + 0x1000);
+    CHECK(regs.gpr[3] == 9);
     return EXIT_SUCCESS;
 }

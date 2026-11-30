@@ -9,10 +9,10 @@ namespace m2 {
 
 /// Supported 3DO M2 / M2X hardware platform variants.
 enum class HardwareProfile : u8 {
-    ConsumerFZ35S = 0,  // Panasonic FZ-35S consumer / prototype (8 MiB, dual PPC602 @ 66.67 MHz)
+    ConsumerFZ35S = 0,  // Panasonic FZ-35S interactive player (ATAPI, 8 MiB default)
     DevKit16MB,         // M2 Developer Kit / Accelerator (16 MiB SDRAM, debug serial)
     KonamiArcade,       // Konami M2 Arcade (FZ-20B1AK + PWB403045B: JAMMA, 93C46, CR-583 ATAPI)
-    KioskM2X,           // Panasonic M2/M2X Kiosk (FZ-21S / FZ-55: 16 MiB, MPEG card, serial/touch)
+    KioskM2X,           // Panasonic FZ-21S profile (LCCD, 16 MiB default)
 };
 
 enum class VideoStandard : u8 {

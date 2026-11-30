@@ -20,8 +20,8 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Title | Profile | Status | Notes |
 | --- | --- | --- | --- |
 | Portfolio OS SDK Debug Flash Boot ROM (`ROM.m2.flash.debug`) | `ConsumerFZ35S` / `DevKit16MB` | `Boots` | |
-| Panasonic FZ-35S Boot ROM | `ConsumerFZ35S` / `KioskM2X` | `Nothing` | |
-| Panasonic FZ-21S / FZ-21S1 Boot ROM | `KioskM2X` | `Nothing` | |
+| Panasonic FZ-35S Boot ROM | `ConsumerFZ35S` | `Boots` | |
+| Panasonic FZ-21S / FZ-21S1 Boot ROM | `KioskM2X` | `Boots` | |
 | Konami M2 Boot ROMs (`BOOTROM.8Q`) | `KonamiArcade` | `Nothing` | Per-game 16 Mbit MaskROMs |
 | Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | |
 | Portfolio OS (other v2.7 / v3.0 / v3.1 builds) — Kernel & Shell | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
@@ -54,6 +54,9 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Title | Build / Notes | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
 | IMSA presents World Championship Racing | Prototype (`v2.21`) | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | Requires 16 MiB SDRAM for multiprocessor racing |
+| Tobe! Polystars | `poly-wip4` | `DevKit16MB` | `Boots` | SDK flash ROM loader ABI mismatch with OS 32.3 |
+| Tobe! Polystars | `poly-wip4` | `ConsumerFZ35S` | `In-Game` | Silent audio |
+| Battle Tryst (FZ-35S) | `btltryst_fz35_01` | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM |
 | shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | |
 | Ironblood | Prototype / SDK Mercury build (`IB` / `IB_JOHN`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
 | M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `ConsumerFZ35S` | `Nothing` | |
@@ -64,12 +67,12 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Title | Version / Discs | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
-| Pon Pon Land M2 Vol. 1 | 1 disc | `KioskM2X` | `Nothing` | Japanese memory/mini-game kiosk |
+| Pon Pon Land M2 Vol. 1 | 1 disc | `ConsumerFZ35S` / `KioskM2X` | `Boots` | Stalls at “Now Loading” |
 | vizHouse | 1 disc | `KioskM2X` | `Nothing` | Japanese 3D architectural / floor-plan app |
 | General Motors — Cadillac | `v1.0`, `v2003.5` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | General Motors — Chevrolet Truck | `v2.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
-| General Motors — GMC | `v1.0`, `v2003.5` (Discs 1 & 2) | `KioskM2X` | `Nothing` | Dealership kiosk |
-| General Motors — Pontiac | `v2002.12` (Discs 1 & 2) | `KioskM2X` | `Nothing` | Dealership kiosk |
+| General Motors — GMC | `v1.0`, `v2003.5` (Discs 1 & 2) | `ConsumerFZ35S` | `Boots` | Requires an IDE hard disk |
+| General Motors — Pontiac | `v2002.12` (Discs 1 & 2) | `ConsumerFZ35S` | `Boots` | Requires an IDE hard disk |
 | General Motors — OnStar | `v1.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | General Motors — Service Tips | `v1.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | IBC Reformatting Disk | Utility disc | `KioskM2X` | `Nothing` | Kiosk formatting utility |

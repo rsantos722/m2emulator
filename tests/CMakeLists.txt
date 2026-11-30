@@ -26,6 +26,7 @@ m2_add_unit_test(test_dspp test_dspp.cpp)
 m2_add_unit_test(test_control_port test_control_port.cpp)
 
 m2_add_unit_test(test_disc_streaming test_disc_streaming.cpp)
+m2_add_unit_test(test_panasonic_optical test_panasonic_optical.cpp)
 
 m2_add_unit_test(test_mpeg test_mpeg.cpp)
 
@@ -36,3 +37,16 @@ m2_add_unit_test(test_mpeg_intra test_mpeg_intra.cpp)
 m2_add_unit_test(test_mpeg_prediction test_mpeg_prediction.cpp)
 
 m2_add_unit_test(test_batt_storage test_batt_storage.cpp)
+m2_add_unit_test(test_persistent_memory test_persistent_memory.cpp)
+
+if(TARGET m2emu AND NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME test_sdl_persistence
+    COMMAND ${CMAKE_COMMAND}
+      -DEMU=$<TARGET_FILE:m2emu>
+      -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/sdl-persistence
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/test_sdl_persistence.cmake
+  )
+  set_tests_properties(test_sdl_persistence PROPERTIES
+    ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
+  )
+endif()

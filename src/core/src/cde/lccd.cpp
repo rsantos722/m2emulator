@@ -8,7 +8,8 @@ u32 Msf(u32 sector) { return (static_cast<u32>(Bcd(sector / 4500U)) << 16U) | (s
 }
 void Cde::MountDisc(std::shared_ptr<const DiscImage> disc) {
     disc_ = std::move(disc); cd_state_ = disc_ ? 2U : 0U;
-    bblock_ |= 0x88U;
+    if (disc_) bblock_ |= 0x88U;
+    else bblock_ &= ~0x88U;
 }
 void Cde::CdPacket(std::vector<u8> packet) {
     const bool empty = cd_packets_.empty();

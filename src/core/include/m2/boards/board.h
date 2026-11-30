@@ -1,12 +1,16 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "m2/bus/mmio_device.h"
 #include "m2/machine/machine_profile.h"
 
 namespace m2 {
+
+class DiscImage;
 
 /// Board-specific hardware expansion attached to BioBus (0x30000000..0x3FFFFFFF)
 /// and platform I/O hooks. Isolates Konami M2 arcade hardware (JAMMA, 93C46 EEPROM,
@@ -16,6 +20,15 @@ class BoardExpansion : public MmioDevice {
 public:
     virtual void Reset() = 0;
     [[nodiscard]] virtual HardwareProfile Profile() const noexcept = 0;
+    virtual bool MountDisc(const std::shared_ptr<const DiscImage>&) { return false; }
+    virtual bool LoadHardDisk(const std::filesystem::path&, std::string& error) {
+        error = "IDE hard disks require the Panasonic FZ-35S board";
+        return false;
+    }
+    [[nodiscard]] virtual u32 SystemConfigStraps() const noexcept { return 0; }
+    [[nodiscard]] virtual u32 BioBusDeviceDetect() const noexcept { return 0; }
+    [[nodiscard]] virtual u32 BioBusMediaBlock() const noexcept { return 0; }
+    [[nodiscard]] virtual bool CdeGpio1Input() const noexcept { return false; }
 };
 
 std::unique_ptr<BoardExpansion> CreateBoardExpansion(HardwareProfile profile);

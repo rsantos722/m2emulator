@@ -83,10 +83,10 @@ void Machine::Reset() {
     scheduler_.Reset();
     bda_.Reset(spec_.sdram_bytes, pal);
     bridgit_.Reset(dbg_addr);
-    cde_.Reset(spec_.profile, spec_.video_standard);
-    if (board_) {
-        board_->Reset();
-    }
+    board_->Reset();
+    cde_.Reset(spec_.profile, spec_.video_standard, board_->SystemConfigStraps(),
+               board_->BioBusDeviceDetect(), board_->BioBusMediaBlock());
+    cde_.SetGpio1Input(board_->CdeGpio1Input());
     master_cpu_.Reset();
     slave_cpu_.Reset();
     if (spec_.dual_cpu) slave_cpu_.MutableState().halted = false;
@@ -99,13 +99,27 @@ void Machine::Reset() {
 void Machine::SoftReset() {
     pending_soft_reset_ = false;
     cde_.ClearBlockEnableForSoftReset();
-    master_cpu_.Reset();
-    slave_cpu_.Reset();
+    master_cpu_.Reset(true);
+    slave_cpu_.Reset(true);
     if (spec_.dual_cpu) slave_cpu_.MutableState().halted = false;
     LogMessage(LogLevel::Info, "Machine", "Soft reset complete");
 }
 
-void Machine::MountDisc(std::shared_ptr<const DiscImage> disc) { bridgit_.MountDisc(disc); cde_.MountDisc(std::move(disc)); }
+void Machine::MountDisc(std::shared_ptr<const DiscImage> disc) {
+    bridgit_.MountDisc(disc);
+    if (board_->MountDisc(disc)) {
+        cde_.SetMediaBlock(board_->BioBusMediaBlock());
+    }
+    // The FZ-21S profile has a CD-only LCCD drive.
+    if (disc && disc->IsDvd() && spec_.profile == HardwareProfile::KioskM2X) cde_.MountDisc(nullptr);
+    else cde_.MountDisc(std::move(disc));
+}
+
+bool Machine::LoadHardDisk(const std::filesystem::path& path, std::string& error) {
+    if (!board_->LoadHardDisk(path, error)) return false;
+    Reset();
+    return true;
+}
 
 void Machine::LoadBootRom(std::span<const u8> rom_bytes) {
     bus_.SetBootRom(rom_bytes);
@@ -141,6 +155,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
     while (remaining > 0) {
         const CycleCount slice = (remaining < kSliceCycles) ? remaining : kSliceCycles;
         for (CycleCount i = 0; i < slice; ++i) {
+            cde_.SetGpio1Input(board_->CdeGpio1Input());
             if (cde_.HasPendingInterrupt()) bda_.RaiseInterrupt(8U);
             else bda_.ClearInterrupt(8U);
             master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
