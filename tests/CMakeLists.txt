@@ -24,3 +24,11 @@ m2_add_unit_test(test_triangle_engine test_triangle_engine.cpp)
 m2_add_unit_test(test_dspp test_dspp.cpp)
 
 m2_add_unit_test(test_control_port test_control_port.cpp)
+
+m2_add_unit_test(test_disc_streaming test_disc_streaming.cpp)
+
+m2_add_unit_test(test_mpeg test_mpeg.cpp)
+
+m2_add_unit_test(test_triangle_pixels test_triangle_pixels.cpp)
+
+m2_add_unit_test(test_mpeg_intra test_mpeg_intra.cpp)

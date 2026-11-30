@@ -12,9 +12,9 @@ int main() {
         bus.Write32(address, dma); bus.Write32(address + 4, lower);
         bus.Write32(address + 8, upper); bus.Write32(address + 12, next);
     };
-    // Sixteen blank porch lines, then a two-line RGB555 region, then blank
+    // Fifteen blank porch lines, then a two-line RGB555 region, then blank
     // through field end. FV0 supplies odd output lines; FV1 supplies even.
-    header(list, (4U << 9U) | 16U, 0, 0, list + 16);
+    header(list, (4U << 9U) | 15U, 0, 0, list + 16);
     header(list + 16, 0x01218002U | (8U << 9U), pixels, pixels, list + 48);
     bus.Write32(list + 32, 0x80000000); bus.Write32(list + 36, 0x90000000);
     bus.Write32(list + 40, 0xA0000000U | (112U << 18U) | (2U << 6U) | 0x20026U);
@@ -34,7 +34,7 @@ int main() {
     bus.Write32(list + 80, 0x80000000); bus.Write32(list + 84, 0x90000000);
     bus.Write32(list + 88, 0xA0000000U | (113U << 18U) | (1U << 6U) | 0x20036U);
     bus.Write32(list + 92, 0xC0801000); bus.Write32(pixels + 64, 0x00123456);
-    header(list + 112, (4U << 9U) | 16U, 0, 0, list + 64);
+    header(list + 112, (4U << 9U) | 15U, 0, 0, list + 64);
     vdu.Write32(0x14, list + 112); vdu.RenderFrame(); fb = vdu.Framebuffer();
     CHECK(fb.rgba8888[0] == 0xff000000 && fb.rgba8888[1] == 0xff123456 && fb.rgba8888[2] == 0xff123456);
     CHECK(fb.rgba8888[640] == 0xffff0000);
@@ -47,6 +47,30 @@ int main() {
     bus.Write32(list + 88, 0xA0000000U | (112U << 18U) | (1U << 6U) | 0x2002eU);
     vdu.RenderFrame(); fb = vdu.Framebuffer();
     CHECK(fb.rgba8888[0] == 0xff7f007f && fb.rgba8888[1280] == 0xff007f7f);
+    // Portfolio's projector uses 15 blank lines in NTSC and PAL. A 576x216
+    // bitmap doubled across fields at (32,24) must occupy exactly 576x432.
+    constexpr u32 centered = 0x40010000;
+    for (u32 i = 0; i < 576U * 216U; ++i) bus.Write16(centered + i * 2U, 0x7c00);
+    header(list, (4U << 9U) | 27U, 0, 0, list + 16);
+    header(list + 16, (36U << 24U) | 0x218000U | (8U << 9U) | 216U,
+           centered, centered, list + 48);
+    bus.Write32(list + 32, 0x80000000); bus.Write32(list + 36, 0x90000000);
+    bus.Write32(list + 40, 0xa0000000U | (144U << 18U) | (576U << 6U) | 0x20026U);
+    bus.Write32(list + 44, 0xc0001000U);
+    vdu.Write32(0x10, list); vdu.Write32(0x14, list); vdu.RenderFrame(); fb = vdu.Framebuffer();
+    for (u32 y = 0; y < 480U; ++y)
+        for (u32 x = 0; x < 640U; ++x)
+            CHECK(fb.rgba8888[y * 640U + x] ==
+                  (x >= 32U && x < 608U && y >= 24U && y < 456U ? 0xffff0000U : 0xff000000U));
+    vdu.Reset(true);
+    vdu.Write32(0x10, list); vdu.Write32(0x14, list); vdu.Write32(0x34, 0);
+    vdu.RenderFrame(); fb = vdu.Framebuffer();
+    CHECK(fb.height == 576);
+    CHECK(fb.rgba8888[23U * 640U + 32U] == 0xff000000U);
+    CHECK(fb.rgba8888[24U * 640U + 32U] == 0xffff0000U);
+    CHECK(fb.rgba8888[455U * 640U + 607U] == 0xffff0000U);
+    CHECK(fb.rgba8888[456U * 640U + 607U] == 0xff000000U);
+    vdu.Reset(false); vdu.Write32(0x34, 0);
     // Null and malformed lists must blank and terminate without host reads.
     vdu.Write32(0x10, list + 48); vdu.Write32(0x14, 0xffffffff); vdu.RenderFrame(); fb = vdu.Framebuffer();
     for (u32 i = 0; i < 640U * 480U; ++i) CHECK(fb.rgba8888[i] == 0xff000000);

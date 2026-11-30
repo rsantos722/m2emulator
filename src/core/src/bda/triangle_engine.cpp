@@ -19,6 +19,8 @@ TriangleEngine::TriangleEngine(AddressBus& bus) : bus_(bus) {
 void TriangleEngine::Reset() {
     irp_ = iwp_ = packet_ = resume_ = retained_count_ = 0;
     running_ = executing_ = paused_ = false;
+    active_header_ = remaining_ = register_offset_ = vertex_words_ = buffered_words_ = 0;
+    vertex_buffer_.fill(0);
     registers_.fill(0);
     tram_.fill(0);
     retained_.fill(Vertex{});
@@ -64,6 +66,13 @@ void TriangleEngine::Write32(PhysAddr offset, u32 value, CpuId) {
         Reg(0) = value;
         return;
     }
+    if (offset == 0x1c) {
+        // SetTEReadPointer writes the live instruction pointer directly. A
+        // paused list must resume from the replacement rather than its old tail.
+        irp_ = Physical(reg);
+        resume_ = irp_;
+        remaining_ = buffered_words_ = 0;
+    }
     if (offset == 0x18) {
         iwp_ = Physical(value);
         if (running_ && !executing_)
@@ -73,6 +82,7 @@ void TriangleEngine::Write32(PhysAddr offset, u32 value, CpuId) {
         if ((value & 0x20U) != 0) {
             irp_ = Physical(Reg(8));
             retained_count_ = 0;
+            remaining_ = buffered_words_ = 0;
             paused_ = false;
         }
         if ((value & 0x10U) != 0 && paused_) {
@@ -117,94 +127,102 @@ void TriangleEngine::AdvanceCycles(CycleCount cycles) {
 }
 void TriangleEngine::Execute() {
     executing_ = true;
-    // Yield looping lists so the CPU can patch Mercury low-latency jump slots.
+    // Fetch words only as far as IWP. A low-latency producer may stop inside
+    // a vertex or register packet, so retain parser state across DMA stalls.
     u32 budget = 4096;
-    while (running_ && irp_ != iwp_ && budget != 0) {
-        --budget;
-        packet_ = irp_;
+    while (running_ && irp_ != iwp_ && budget-- != 0) {
         if ((irp_ & 3U) != 0 || !bus_.SdramPointer(irp_, 4)) {
-            Reg(0x24) |= 0x2000;
+            Reg(0x24) |= 0x2000U;
             running_ = false;
             break;
         }
-        const u32 header = bus_.Read32(irp_);
+        const u32 word = bus_.Read32(irp_);
         irp_ += 4;
-        if ((header >> 28U) == 1) {
-            const u32 count = ((header >> 16U) & 255U) + 1U;
-            if (!bus_.SdramPointer(irp_, count * 4U)) {
-                Reg(0x24) |= 0x2000;
-                running_ = false;
-                break;
-            }
-            const u32 data = irp_;
-            irp_ += count * 4U;
-            for (u32 i = 0; i < count; ++i)
-                Write32((header & 0xffffU) + i * 4U, bus_.Read32(data + i * 4U));
-        } else if ((header >> 28U) == 2) {
-            const bool shade = (header & 0x10000U) != 0, texture = (header & 0x20000U) != 0;
-            const bool perspective = (header & 0x40000U) != 0, fan = (header & 0x100000U) != 0;
-            if ((header & 0x80000U) != 0)
-                retained_count_ = 0;
-            const u32 count = (header & 65535U) + 1U;
-            const u32 words =
-                2U + (shade ? 4U : 0U) + (perspective ? 1U : 0U) + (texture ? 2U : 0U);
-            if (!bus_.SdramPointer(irp_, count * words * 4U)) {
+        if (remaining_ == 0) {
+            packet_ = irp_ - 4U;
+            active_header_ = word;
+            const u32 kind = word >> 28U;
+            if (kind == 1U) {
+                remaining_ = ((word >> 16U) & 255U) + 1U;
+                register_offset_ = word & 65535U;
+            } else if (kind == 2U) {
+                if ((word & 0x80000U) != 0)
+                    retained_count_ = 0;
+                remaining_ = (word & 65535U) + 1U;
+                vertex_words_ = 2U + ((word & 0x10000U) != 0 ? 4U : 0U) +
+                                ((word & 0x40000U) != 0 ? 1U : 0U) +
+                                ((word & 0x20000U) != 0 ? 2U : 0U);
+                buffered_words_ = 0;
+            } else {
                 LogMessage(LogLevel::Warn, "TE",
-                           "Vertex packet outside RAM: header " + std::to_string(header) +
-                               " pointer " + std::to_string(irp_));
-                Reg(0x24) |= 0x2000;
+                           "Invalid command " + std::to_string(word) + " at " +
+                               std::to_string(packet_));
+                Reg(0x24) |= 0x2000U;
                 running_ = false;
-                break;
             }
-            auto next = [&]() {
-                float f = std::bit_cast<float>(bus_.Read32(irp_));
-                irp_ += 4;
-                return f;
-            };
-            for (u32 i = 0; i < count; ++i) {
-                Vertex v;
-                v.x = next();
-                v.y = next();
-                if (shade) {
-                    v.r = next();
-                    v.g = next();
-                    v.b = next();
-                    v.a = next();
-                }
-                if (perspective)
-                    v.w = next();
-                if (texture) {
-                    v.u = next();
-                    v.v = next();
-                }
-                if (retained_count_ < 2)
-                    retained_[retained_count_++] = v;
-                else {
-                    DrawTriangle(retained_[0], retained_[1], v, texture, perspective);
-                    if (!fan)
-                        retained_[0] = retained_[1];
-                    retained_[1] = v;
-                }
-            }
-        } else {
-            LogMessage(LogLevel::Warn, "TE",
-                       "Invalid command " + std::to_string(header) + " at " +
-                           std::to_string(packet_));
-            Reg(0x24) |= 0x2000;
-            running_ = false;
+            continue;
         }
-        if (running_ && irp_ == packet_)
+        if ((active_header_ >> 28U) == 1U) {
+            const u32 offset = register_offset_;
+            register_offset_ += 4U;
+            --remaining_;
+            Write32(offset, word);
+        } else {
+            vertex_buffer_[buffered_words_++] = word;
+            if (buffered_words_ < vertex_words_)
+                continue;
+            u32 index = 0;
+            auto next = [&]() { return std::bit_cast<float>(vertex_buffer_[index++]); };
+            Vertex v;
+            v.x = next();
+            v.y = next();
+            if ((active_header_ & 0x10000U) != 0) {
+                v.r = next();
+                v.g = next();
+                v.b = next();
+                v.a = next();
+            }
+            if ((active_header_ & 0x40000U) != 0)
+                v.w = next();
+            if ((active_header_ & 0x20000U) != 0) {
+                v.u = next();
+                v.v = next();
+            }
+            // Retain the complete old/middle/new triangle. A continuation
+            // packet may change replacement mode without NEW: strip replaces
+            // the oldest slot, fan replaces the middle slot. Keeping only the
+            // previous edge loses the required vertex at either mode switch.
+            if (retained_count_ < 3U) {
+                retained_[retained_count_++] = v;
+            } else {
+                if ((active_header_ & 0x100000U) == 0)
+                    retained_[0] = retained_[1];
+                retained_[1] = retained_[2];
+                retained_[2] = v;
+            }
+            if (retained_count_ == 3U)
+                DrawTriangle(retained_[0], retained_[1], retained_[2],
+                             (active_header_ & 0x20000U) != 0, (active_header_ & 0x40000U) != 0);
+            buffered_words_ = 0;
+            --remaining_;
+        }
+        if (running_ && remaining_ == 0 && irp_ == packet_)
             break;
-        if ((Reg(0xc) & 2U) != 0) {
+        if (remaining_ == 0 && (Reg(0xc) & 2U) != 0) {
             running_ = false;
             if ((Reg(0xc) & 1U) != 0)
-                Reg(0x24) |= 0x200;
+                Reg(0x24) |= 0x200U;
         }
     }
     if (running_ && irp_ == iwp_) {
-        Reg(0x24) |= 0x400;
-        if ((Reg(0xc) & 1U) != 0)
-            Reg(0x24) |= 0x200;
+        Reg(0x24) |= 0x400U;
+        // IWP backpressure alone must not complete the outstanding IOReq.
+        // Only an explicit stop-at-list-end immediate command requests that.
+        if ((Reg(0xc) & 4U) != 0) {
+            running_ = false;
+            if ((Reg(0xc) & 1U) != 0)
+                Reg(0x24) |= 0x200U;
+        }
     }
     executing_ = false;
     UpdateInterrupts();
@@ -260,7 +278,19 @@ void TriangleEngine::LoadTexture() {
             }
         };
         auto convert = [](u32 value, u32 from, u32 to) {
-            return from == 0 || to == 0 ? 0U : (value * ((1U << to) - 1U)) / ((1U << from) - 1U);
+            if (from == 0 || to == 0)
+                return 0U;
+            if (to <= from)
+                return value >> (from - to);
+            // Channel widening replicates the most significant source bits;
+            // narrowing takes the high bits (CLT toolkit, Texel Expansion).
+            u32 result = value;
+            for (u32 filled = from; filled < to;) {
+                const u32 take = std::min(from, to - filled);
+                result = (result << take) | (value >> (from - take));
+                filled += take;
+            }
+            return result;
         };
         while (emitted < pixels) {
             const u32 control = read(8), type = control >> 6U;
@@ -289,7 +319,8 @@ void TriangleEngine::LoadTexture() {
                                       255U;
                         sample[ch] = (target & 0x1000U) != 0
                                          ? convert(value, has_color ? cd : 8U, target & 15U)
-                                         : value;
+                                         : (value + (has_color ? constant & 255U : 0U)) &
+                                               ((1U << (target & 15U)) - 1U);
                     }
                 }
                 if ((target & 0x200U) != 0)

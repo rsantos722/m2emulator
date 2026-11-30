@@ -4,7 +4,8 @@
 
 namespace m2 {
 
-Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus), control_port_(bus) {
+Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus), control_port_(bus), mpeg_(bus) {
+    mpeg_.SetInterruptCallback([this](u32 set, u32 clear) { ClearInterrupt(clear); RaiseInterrupt(set); });
     control_port_.SetInterruptCallback([this](bool pending) {
         if (pending) RaiseInterrupt(0x200U); else ClearInterrupt(0x200U);
     });
@@ -36,6 +37,7 @@ void Bda::Reset(u32 ram_size_bytes, bool pal) {
     te_.Reset();
     dspp_.Reset();
     control_port_.Reset(pal);
+    mpeg_.Reset();
 }
 
 void Bda::RaiseInterrupt(u32 mask) noexcept {
@@ -56,7 +58,7 @@ u32 Bda::Read32(PhysAddr offset, CpuId requester) {
                 case 0x0000U: return pb_device_id_;
                 case 0x0010U: return pb_control_;
                 case 0x0040U: return pb_int_en_;
-                case 0x0050U: return pb_int_stat_;
+                case 0x0050U: return pb_int_stat_ | pb_err_stat_;
                 case 0x0060U: return pb_err_stat_;
                 case 0x0070U: return pb_err_addr_;
                 default:      return 0;
@@ -75,6 +77,7 @@ u32 Bda::Read32(PhysAddr offset, CpuId requester) {
         case mem::kBdaDsppBase:
             return dspp_.Read32(local, requester);
         case 0x00070000U: return control_port_.Read32(local, requester);
+        case mem::kBdaMpegBase: return mpeg_.Read32(local, requester);
         case 0x000c0000U: return te_.ReadTram(local);
         default:
             return 0;
@@ -93,7 +96,14 @@ void Bda::Write32(PhysAddr offset, u32 value, CpuId requester) {
                 case 0x0440U: pb_int_en_ &= ~value; break;   // PBINTENCLR (+0x400)
                 case 0x0050U: pb_int_stat_ |= value; break;
                 case 0x0450U: pb_int_stat_ &= ~value; break;
-                case 0x0060U: pb_err_stat_ &= ~value; break;  // ERRSTAT write-1-to-clear
+                // The slave's doorbell is a write of 1 (mp_slave.c), whereas
+                // bootvectors.s acknowledges errors with an all-ones write.
+                // Only the observed doorbell command injects a software source.
+                case 0x0060U:
+                    if (value == 1U) pb_err_stat_ |= 1U;
+                    else pb_err_stat_ &= ~value;
+                    break;
+                case 0x0460U: pb_err_stat_ &= ~value; break;
                 case 0x0070U: pb_err_addr_ = value; break;
                 default:      break;
             }
@@ -116,6 +126,7 @@ void Bda::Write32(PhysAddr offset, u32 value, CpuId requester) {
             dspp_.Write32(local, value, requester);
             break;
         case 0x00070000U: control_port_.Write32(local, value, requester); break;
+        case mem::kBdaMpegBase: mpeg_.Write32(local, value, requester); break;
         case 0x000c0000U: te_.WriteTram(local, value); break;
         default:
             break;

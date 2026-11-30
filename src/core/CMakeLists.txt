@@ -8,6 +8,8 @@ add_library(m2core STATIC
   src/cpu/ppc602_system.cpp
   src/cpu/ppc602_float.cpp
   src/bda/control_port.cpp
+  src/bda/mpeg.cpp
+  src/bda/mpeg_video.cpp
   src/bda/bda.cpp
   src/bda/triangle_engine.cpp
   src/bda/triangle_rasterizer.cpp

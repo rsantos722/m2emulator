@@ -36,14 +36,17 @@ class TriangleEngine final : public MmioDevice {
     void Control(u32 value);
     void LoadTexture();
     void DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, bool perspective);
-    Color Texture(float u, float v) const;
+    Color Texture(float u, float v, float footprint) const;
     AddressBus& bus_;
     std::function<void(u32, u32)> interrupt_;
     u32 irp_ = 0, iwp_ = 0, packet_ = 0, resume_ = 0;
     bool running_ = false, executing_ = false, paused_ = false;
     std::array<u32, 16384> registers_{};
     std::array<u8, kTramSizeBytes> tram_{};
-    std::array<Vertex, 2> retained_{};
+    std::array<Vertex, 3> retained_{};
     u32 retained_count_ = 0;
+    u32 active_header_ = 0, remaining_ = 0, register_offset_ = 0;
+    u32 vertex_words_ = 0, buffered_words_ = 0;
+    std::array<u32, 9> vertex_buffer_{};
 };
 } // namespace m2

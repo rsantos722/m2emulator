@@ -45,6 +45,44 @@ int main() {
     CHECK(te.InstructionReadPointer() == ptr - 8);
     te.Write32(0x1824, 0xffffffff);
     CHECK(!bda.HasPendingInterrupt());
+    // Kernel SetTEReadPointer replaces the next command, including while paused.
+    ptr = list + 128;
+    reg(0x6440, 0xabcdef);
+    reg(0x14, 16);
+    te.Write32(0x1c, list + 128);
+    CHECK(te.Read32(0x1c) == 0x1080);
+    te.Write32(0x18, ptr);
+    te.Write32(0xc, 0x11);
+    CHECK(te.Read32(0x6440) == 0xabcdef);
+    CHECK((te.Read32(0x24) & 0x2000U) == 0);
+    // Low-latency producers may publish a prefix of a multiword packet.
+    te.Reset();
+    bus.Write32(list, 0x10010010U); // DCNTLDATA and DCNTL in one packet
+    bus.Write32(list + 4, 0x5a);
+    bus.Write32(list + 8, 8); // interrupt command, not yet published
+    te.Write32(8, list);
+    te.Write32(0x18, list + 8);
+    te.Write32(0xc, 0x21);
+    CHECK(te.Read32(0x1c) == 0x1008 && (te.Read32(0x24) & 0x300U) == 0);
+    te.AdvanceCycles(64);
+    CHECK(te.Read32(0x1c) == 0x1008);
+    te.Write32(0x18, list + 12);
+    CHECK(te.Read32(0x1c) == 0x100c && (te.Read32(0x24) & 0x1ffU) == 0x15a);
+    // Explicit stop-at-list-end completes its immediate command and waits for
+    // a continue, unlike ordinary producer backpressure.
+    te.Reset();
+    ptr = list;
+    reg(0x6440, 0x11);
+    reg(0x6440, 0x22);
+    te.Write32(8, list);
+    te.Write32(0x18, list + 8);
+    te.Write32(0xc, 0x25);
+    CHECK(te.Read32(0x6440) == 0x11 && (te.Read32(0x24) & 0x200U) != 0);
+    te.Write32(0x18, ptr);
+    te.AdvanceCycles(64);
+    CHECK(te.Read32(0x6440) == 0x11);
+    te.Write32(0xc, 0x11);
+    CHECK(te.Read32(0x6440) == 0x22);
     // Absolute and relative jumps skip deliberately invalid opcodes.
     te.Reset();
     ptr = list;
@@ -93,6 +131,24 @@ int main() {
             }
         }
     };
+    // Publication inside a shaded vertex preserves its fetched words and does
+    // not draw or complete the IO until the remaining data and pause arrive.
+    te.Reset();
+    setup();
+    ptr = list;
+    triangle(false, 0.25F, 1, 0, 0);
+    reg(0x14, 16);
+    te.Write32(8, list);
+    te.Write32(0x18, list + 12);
+    te.Write32(0xc, 0x21);
+    CHECK(te.Read32(0x1c) == 0x100c && (te.Read32(0x24) & 0x200U) == 0);
+    CHECK(bus.Read32(fb + 36) == 0);
+    te.Write32(0x18, list + 72); // midway through the third vertex
+    CHECK(te.Read32(0x1c) == 0x1048 && (te.Read32(0x24) & 0x200U) == 0);
+    CHECK(bus.Read32(fb + 36) == 0);
+    te.Write32(0x18, ptr);
+    CHECK((bus.Read32(fb + 36) & 0xffffffU) == 0xff0000U);
+    CHECK((te.Read32(0x24) & 0x200U) != 0);
     te.Reset();
     setup();
     ptr = list;
@@ -123,7 +179,7 @@ int main() {
     reg(0x14, 16);
     run();
     CHECK((bus.Read32(fb + 36) & 0xffffffU) == 0xff);
-    CHECK(bus.Read16(zbuf + 18) == 49151);
+    CHECK(bus.Read16(zbuf + 18) == 12288);
     // Indexed 8-bit texture -> PIP -> TAB -> destination.
     te.Write32(0x8008, 15);
     te.Write32(0x6408, 0x2000);
@@ -209,6 +265,7 @@ int main() {
     CHECK(te.Read32(0x6440) == 0x9876);
     // DCI combines repeated samples, literal strings and transparent constant runs.
     te.Write32(0x643c, 0x404);
+    te.Write32(0x6440, 0);
     te.Write32(0x6434, 0x01000404);
     te.Write32(0x6444, 0);
     te.Write32(0x6404, 0x400);
@@ -220,6 +277,21 @@ int main() {
     bus.Write32(0x40008004, 0x42000000);
     te.Write32(0x14, 1);
     CHECK(te.ReadTram(0) == 0xaabcd000);
+    // Indexed DCI expansion adds the source type's constant before masking
+    // to the expanded index width; it does not scale the source index.
+    te.Write32(0x6434, 0x402);
+    te.Write32(0x6440, 8);
+    te.Write32(0x6428, 1);
+    bus.Write32(0x40008000, 0x00400000);
+    te.Write32(0x14, 1);
+    CHECK((te.ReadTram(0) >> 28U) == 9);
+    // Constant alpha narrowing takes the top four of the seven source bits.
+    te.Write32(0x643c, 0xe44);
+    te.Write32(0x6434, 0x100);
+    te.Write32(0x6440, 0x90000005);
+    bus.Write32(0x40008000, 0);
+    te.Write32(0x14, 1);
+    CHECK((te.ReadTram(0) >> 23U) == 0x125);
     // Invalid guest pointers produce a TE fault without accessing host memory.
     te.Write32(8, 0xffffffff);
     te.Write32(0xc, 0x21);

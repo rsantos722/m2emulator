@@ -18,8 +18,11 @@ int main() {
     { std::ofstream file(fixture, std::ios::binary); file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())); }
     DiscImage loaded; std::string error;
     const bool loaded_ok = loaded.Load(fixture, error);
-    std::filesystem::remove(fixture);
     CHECK(loaded_ok && error.empty() && loaded.SectorCount() == 2);
+    std::vector<u8> streamed(2048);
+    CHECK(loaded.ReadSector(1, streamed) && streamed[17] == 17);
+    CHECK(loaded.Assign(bytes)); // close the stream before deleting the fixture (Windows)
+    CHECK(std::filesystem::remove(fixture));
     CHECK(!loaded.Load(fixture, error) && !error.empty());
     std::vector<u8> sector(2048, 0);
     CHECK(disc->ReadSector(1, sector));
@@ -126,6 +129,24 @@ int main() {
     m.Bus().Write32(cpu.pc, (31U << 26U) | (3U << 21U) | (4U << 16U) | (983U << 1U));
     m.MasterCpu().Step();
     CHECK(m.Bus().Read32(0x40005000) == 0x12345678);
+    // Slave completion requests are injected through PB ERRSTAT, then cleared
+    // by the master's ServiceMasterExceptions through its +0x400 alias.
+    m.Bulldog().Write32(0x10060, 0xffffffffU);
+    CHECK((m.Bulldog().Read32(0x10050) & 1U) == 0);
+    m.Bulldog().Write32(0x10040, 1U);
+    m.Bulldog().Write32(0x10060, 1U, CpuId::Slave);
+    CHECK((m.Bulldog().Read32(0x10050) & 1U) != 0);
+    CHECK(m.Bulldog().Read32(0x10060) == 1U);
+    cpu.pc = 0x40000000; cpu.msr = 0x8000;
+    m.RunCycles(1); CHECK(cpu.external_irq_pending && cpu.pc == 0x500);
+    m.Bulldog().Write32(0x10460, 1U);
+    m.RunCycles(1); CHECK(!cpu.external_irq_pending);
+    CHECK((m.Bulldog().Read32(0x10050) & 1U) == 0);
+    // A software-source acknowledge does not dismiss a still-asserted device.
+    m.Bulldog().RaiseInterrupt(0x100U);
+    m.Bulldog().Write32(0x10460, 0x100U);
+    CHECK((m.Bulldog().Read32(0x10050) & 0x100U) != 0);
+    m.Bulldog().ClearInterrupt(0x100U);
     auto& slave = m.SlaveCpu().MutableState();
     slave.pc = 0x40005000; slave.msr = 0x8000;
     m.Bulldog().Write32(0x20004, 0x00c00000); // GPIO3 output low

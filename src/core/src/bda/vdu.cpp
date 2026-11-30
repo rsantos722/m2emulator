@@ -62,7 +62,7 @@ void Vdu::AdvanceCycles(CycleCount cpu_cycles) noexcept {
 
 void Vdu::RenderFrame() {
     // Present both interlaced fields from the current guest lists. Coordinates
-    // exclude the encoder's horizontal delay and the 16-line vertical porch.
+    // exclude the encoder's horizontal delay and the 15-line vertical porch.
     height_ = pal_ ? 576U : kDefaultHeight;
     framebuffer_.assign(static_cast<std::size_t>(width_) * height_, 0xFF000000U);
     if (vrst_ != 0) return;
@@ -128,8 +128,8 @@ void Vdu::RenderFrame() {
                        (expand((rgb >> 5U) & 31U) << 8U) | expand(rgb & 31U);
             };
             for (; line < end; ++line) {
-                if (line >= 16U && (line - 16U) * 2U < height_ && (dma & 0x200000U)) {
-                    const u32 y = (line - 16U) * 2U + (field ^ 1U);
+                if (line >= 15U && (line - 15U) * 2U < height_ && (dma & 0x200000U)) {
+                    const u32 y = (line - 15U) * 2U + (field ^ 1U);
                     for (u32 x = 0; x < pixels; ++x) {
                         u32 color = pixel(lower, x);
                         // Vertical interpolation mixes the current and bucket line.

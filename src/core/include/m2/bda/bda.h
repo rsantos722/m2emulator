@@ -1,6 +1,7 @@
 #pragma once
 
 #include "m2/bda/dspp.h"
+#include "m2/bda/mpeg.h"
 #include "m2/bda/control_port.h"
 #include "m2/bda/triangle_engine.h"
 #include "m2/bda/vdu.h"
@@ -30,7 +31,7 @@ public:
     void RaiseInterrupt(u32 mask) noexcept;
     void ClearInterrupt(u32 mask) noexcept;
     [[nodiscard]] bool HasPendingInterrupt() const noexcept {
-        return (pb_int_stat_ & pb_int_en_) != 0;
+        return ((pb_int_stat_ | pb_err_stat_) & pb_int_en_) != 0;
     }
 
     [[nodiscard]] bool SlaveInterruptAsserted() const noexcept {
@@ -42,6 +43,7 @@ public:
     [[nodiscard]] const Vdu& VideoUnit() const noexcept { return vdu_; }
     [[nodiscard]] TriangleEngine& GraphicsEngine() noexcept { return te_; }
     [[nodiscard]] ControlPort& ControllerPort() noexcept { return control_port_; }
+    [[nodiscard]] MpegUnit& Mpeg() noexcept { return mpeg_; }
     [[nodiscard]] Dspp& AudioDsp() noexcept { return dspp_; }
 
     [[nodiscard]] std::string_view Name() const noexcept override { return "BDA"; }
@@ -67,6 +69,7 @@ private:
     TriangleEngine te_;
     Dspp dspp_;
     ControlPort control_port_;
+    MpegUnit mpeg_;
 };
 
 }  // namespace m2
