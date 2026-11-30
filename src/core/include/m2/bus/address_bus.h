@@ -24,6 +24,7 @@ public:
     void AttachBda(MmioDevice* bda) noexcept { bda_ = bda; }
     void AttachBridgit(MmioDevice* bridgit) noexcept { bridgit_ = bridgit; }
     void AttachCde(MmioDevice* cde) noexcept { cde_ = cde; }
+    void AttachBattClock(MmioDevice* clock) noexcept { batt_clock_ = clock; }
     void AttachBoardExpansion(MmioDevice* board) noexcept { board_expansion_ = board; }
 
     u8 Read8(PhysAddr addr, CpuId requester = CpuId::Master);
@@ -56,6 +57,7 @@ private:
     MmioDevice* bda_ = nullptr;
     MmioDevice* bridgit_ = nullptr;
     MmioDevice* cde_ = nullptr;
+    MmioDevice* batt_clock_ = nullptr;
     MmioDevice* board_expansion_ = nullptr;
     MmioTraceCallback mmio_trace_;
 };

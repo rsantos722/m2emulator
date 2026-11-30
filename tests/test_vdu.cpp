@@ -47,6 +47,25 @@ int main() {
     bus.Write32(list + 88, 0xA0000000U | (112U << 18U) | (1U << 6U) | 0x2002eU);
     vdu.RenderFrame(); fb = vdu.Framebuffer();
     CHECK(fb.rgba8888[0] == 0xff7f007f && fb.rgba8888[1280] == 0xff007f7f);
+    // The two control words apply to DSB 0 and 1 within each field.
+    // Chain a new view with its own control words, pixel format and position.
+    bus.Write32(list + 64, 0x01238001U | (8U << 9U));
+    bus.Write32(list + 76, list + 144);
+    bus.Write32(list + 80, 0x80000000);
+    bus.Write32(list + 84, 0x90028000); // H and V average only for DSB=1
+    bus.Write32(list + 88, 0xa0000000U | (112U << 18U) | (2U << 6U) | 0x2003eU);
+    bus.Write32(pixels + 64, 0x80ff0000);
+    bus.Write32(pixels + 68, 0x0000ff00);
+    bus.Write32(pixels + 132, 0x00ffffff);
+    header(list + 144, 0x01218001U | (8U << 9U), pixels, pixels, list + 48);
+    bus.Write32(list + 160, 0x80000000);
+    bus.Write32(list + 164, 0x90000000);
+    bus.Write32(list + 168, 0xa0000000U | (115U << 18U) | (1U << 6U) | 0x20026U);
+    bus.Write32(list + 172, 0xc0001000);
+    vdu.RenderFrame(); fb = vdu.Framebuffer();
+    CHECK(fb.rgba8888[0] == 0xff7f007f && fb.rgba8888[1] == 0xff3f7f3f);
+    CHECK(fb.rgba8888[2] == 0xff00ff00 && fb.rgba8888[3] == 0xff00ff00);
+    CHECK(fb.rgba8888[1280] == 0xff000000 && fb.rgba8888[1283] == 0xffff0000);
     // Portfolio's projector uses 15 blank lines in NTSC and PAL. A 576x216
     // bitmap doubled across fields at (32,24) must occupy exactly 576x432.
     constexpr u32 centered = 0x40010000;

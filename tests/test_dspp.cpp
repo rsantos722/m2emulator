@@ -23,6 +23,15 @@ int main() {
     for (u32 i = 0; i < 9; ++i) dsp.Write32(i * 4U, arithmetic[i]);
     dsp.Write32(0x6070, 1); dsp.StepSampleFrame(l, r);
     CHECK(dsp.Read32(0x1040) == 0x579);
+    // Beep's envelope adds rate into phase using a packed R2/R1 operand.
+    // The high-slot bit writes phase back without overwriting the rate.
+    dsp.Reset();
+    constexpr u16 packed_regs[]{0x4627, 0xb481, 0x4627, 0xac82, 0x8380};
+    for (u32 i = 0; i < 5; ++i) dsp.Write32(i * 4U, packed_regs[i]);
+    data(4, 100); data(1, 10); data(2, 20);
+    dsp.Write32(0x6070, 1); dsp.StepSampleFrame(l, r);
+    CHECK(dsp.Read32(0x1010) == 110 && dsp.Read32(0x1004) == 10);
+    CHECK(dsp.Read32(0x1008) == 130);
     // Current descriptor + next promotion, PCM16 big-endian and completion.
     dsp.Reset(); bus.Write16(0x40001000, 0x1234); bus.Write16(0x40002000, 0xfedc);
     dsp.Write32(0x5000, 0x40001000); dsp.Write32(0x5004, 1); dsp.Write32(0x5200, 0x80000000);

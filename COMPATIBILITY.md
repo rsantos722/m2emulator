@@ -25,9 +25,11 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Konami M2 Boot ROMs (`BOOTROM.8Q`) | `KonamiArcade` | `Nothing` | Per-game 16 Mbit MaskROMs |
 | Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | |
 | Portfolio OS (other v2.7 / v3.0 / v3.1 builds) — Kernel & Shell | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
-| Portfolio OS — Storage Manager (`storagemgr`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
+| Portfolio OS — Storage Manager (`StorageManager`) | `ConsumerFZ35S` | `Playable` | |
 | Portfolio OS — Eject Disk (`EjectDisk`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
-| Portfolio OS — pForth (`pforth`) | `DevKit16MB` | `Nothing` | Built-in Forth interpreter |
+| Portfolio OS — pForth (`pforth`) | `ConsumerFZ35S` | `Playable` | |
+| Portfolio OS — BattClock (`clock`) | `ConsumerFZ35S` | `Playable` | |
+| Portfolio OS — Storage Card (`storagecard.driver`) | `ConsumerFZ35S` | `Playable` | |
 
 ---
 
@@ -52,7 +54,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Title | Build / Notes | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
 | IMSA presents World Championship Racing | Prototype (`v2.21`) | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | Requires 16 MiB SDRAM for multiprocessor racing |
-| shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` | `In-Game` | |
+| shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | |
 | Ironblood | Prototype / SDK Mercury build (`IB` / `IB_JOHN`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
 | M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `ConsumerFZ35S` | `Nothing` | |
 
@@ -81,12 +83,12 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
 | `mercury/helloworld` | Minimal Mercury 3D scene | `Playable` | |
-| `mercury/anim` | Skeletal / keyframe animation | `Nothing` | |
-| `mercury/bigcircle` | Large polygon batch stress test | `Nothing` | |
-| `mercury/bigcirclempm` | Dual-CPU (Master + Slave) Mercury batching | `Nothing` | |
-| `mercury/testbboard` | Billboard sprite / quad rendering | `Nothing` | |
-| `mercury/viewer` | 3D model viewer (single CPU) | `Nothing` | |
-| `mercury/viewer_mp` | 3D model viewer (dual CPU MP) | `Nothing` | |
+| `mercury/anim` | Skeletal / keyframe animation | `In-Game` | |
+| `mercury/bigcircle` | Large polygon batch stress test | `Playable` | |
+| `mercury/bigcirclempm` | Dual-CPU (Master + Slave) Mercury batching | `Playable` | |
+| `mercury/testbboard` | Billboard sprite / quad rendering | `Playable` | |
+| `mercury/viewer` | 3D model viewer (single CPU) | `Playable` | |
+| `mercury/viewer_mp` | 3D model viewer (dual CPU MP) | `Playable` | |
 | `mercury/MPEG` | Mercury 3D + MPEG texture / video playback | `Nothing` | |
 
 ### Triangle Engine (CLT) Samples
@@ -95,29 +97,29 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | --- | --- | --- | --- |
 | `graphics/clt/gsquare` | Minimal Gouraud-shaded quad | `Playable` | |
 | `graphics/clt/cltspinclip` | Rotating primitive + clip window | `Playable` | |
-| `graphics/clt/cltsurface` | Textured surface rendering | `In-Game` | Incomplete surface output |
+| `graphics/clt/cltsurface` | Textured surface rendering | `Playable` | |
 | `graphics/clt/height_field` | 3D height-field mesh | `Nothing` | |
-| `graphics/clt/scrolling` | Texture scrolling | `Nothing` | |
+| `graphics/clt/scrolling` | Texture scrolling | `Playable` | |
 
 ### 2D Graphics, Blitter, Graphics Folio & Font Samples
 
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
 | `graphics/graphicsfolio/basicview` | Minimal VDU / VDL view creation | `Playable` | |
-| `graphics/graphicsfolio/autosizeview` | Automatic view sizing | `Nothing` | |
-| `graphics/graphicsfolio/dbuf` | Double-buffered VBlank swapping | `Nothing` | |
-| `graphics/graphicsfolio/manyview` | Multiple stacked VDL views | `Nothing` | |
-| `graphics/blitter/testblit` | Basic blitter copy | `Nothing` | |
-| `graphics/blitter/blur` | Blitter blur filter | `Nothing` | |
-| `graphics/blitter/pan` | Blitter panning | `Nothing` | |
-| `graphics/blitter/scroll` | Blitter scrolling | `Nothing` | |
-| `graphics/frame2d/points` | 2D point plotting | `Nothing` | |
-| `graphics/frame2d/drawlines` | 2D line drawing | `Nothing` | |
+| `graphics/graphicsfolio/autosizeview` | Automatic view sizing | `Playable` | |
+| `graphics/graphicsfolio/dbuf` | Double-buffered VBlank swapping | `Playable` | |
+| `graphics/graphicsfolio/manyview` | Multiple stacked VDL views | `Playable` | |
+| `graphics/blitter/testblit` | Basic blitter copy | `Playable` | |
+| `graphics/blitter/blur` | Blitter blur filter | `Playable` | |
+| `graphics/blitter/pan` | Blitter panning | `Playable` | |
+| `graphics/blitter/scroll` | Blitter scrolling | `Playable` | |
+| `graphics/frame2d/points` | 2D point plotting | `Playable` | |
+| `graphics/frame2d/drawlines` | 2D line drawing | `Playable` | |
 | `graphics/frame2d/rectangles` | 2D rectangle drawing | `Playable` | |
 | `graphics/frame2d/simplesprite` | Single textured sprite | `Playable` | |
-| `graphics/frame2d/movesprite` | Animated / moving sprite | `Nothing` | |
-| `graphics/frame2d/automapper` | Sprite UV / corner mapping | `Nothing` | |
-| `graphics/frame2d/renderorder` | Draw order / layering | `Nothing` | |
+| `graphics/frame2d/movesprite` | Animated / moving sprite | `Playable` | |
+| `graphics/frame2d/automapper` | Sprite UV / corner mapping | `Playable` | |
+| `graphics/frame2d/renderorder` | Draw order / layering | `Playable` | |
 | `graphics/frame2d/spin3d2d` | Mixed 2D / 3D rendering | `Nothing` | |
 | `graphics/fonts/showfont` | Basic font rendering | `Nothing` | Also `bounce`, `colors`, `newfont`, `rotate`, `showmessage`, `transform` |
 
@@ -125,9 +127,9 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
-| `audio/Beep` | Minimal DSPP tone output | `Nothing` | |
+| `audio/Beep` | Minimal DSPP tone output | `Playable` | |
 | `audio/Misc/tone` | Triangle oscillator and audio cue | `Playable` | |
-| `audio/Misc/playsample` | FIFO DMA sample playback | `In-Game` | Plays `sinewave.aiff` |
+| `audio/Misc/playsample` | FIFO DMA sample playback | `Playable` | |
 | `audio/Misc/ta_timer` | Audio clock tests | `Playable` | |
 | `audio/EZSound` | Simple sample playback | `Nothing` | |
 | `audio/EZ3DSound` | Simple 3D spatial audio | `Nothing` | |
@@ -140,6 +142,8 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | `audio/Patches` | AudioPatch DSP graph composition | `Nothing` | |
 | `audio/Score` | MIDI / score playback | `Nothing` | |
 | `audio/Spooling` | Streaming audio spooler (DMA) | `Nothing` | |
+| `audio/Spooling/playsf` | Streaming audio spooler (DMA) | `Playable` | |
+| `audio/SoundEffects/windpatch` | DSP instrument patch synthesis | `Playable` | |
 
 ### MPEG & DataStream Video Samples
 
@@ -147,10 +151,10 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | --- | --- | --- | --- |
 | `mpeg/photo` | Still MPEG image decode | `Playable` | |
 | `mpeg/playfast` | Full-motion MPEG video decode | `Playable` | |
-| `streaming/DataPlayer` | Generic DataStream playback | `Nothing` | |
-| `streaming/EZFlixPlayer` | EZFlix video stream playback | `Nothing` | |
-| `streaming/PlaySA` | Streaming audio playback | `Nothing` | |
-| `streaming/VideoPlayer` | Full DataStream video + audio player | `Nothing` | |
+| `streaming/DataPlayer` | Generic DataStream playback | `Playable` | |
+| `streaming/EZFlixPlayer` | EZFlix video stream playback | `Playable` | |
+| `streaming/PlaySA` | Streaming audio playback | `Playable` | |
+| `streaming/VideoPlayer` | Full DataStream video + audio player | `Playable` | |
 
 ### Kernel, Assembly, Input & I/O Samples
 
@@ -158,13 +162,13 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | --- | --- | --- | --- |
 | `assembly/hello` | Minimal PPC602 assembly program | `Nothing` | |
 | `assembly/numbers` | PPC602 arithmetic / formatting | `Nothing` | |
-| `kernel` samples | `UserExceptions`, `msgpassing`, `signals`, `timerread`, `timersleep`, `fasttiming`, `metronome`, `memdebug` | `Nothing` | |
+| `kernel` samples | `UserExceptions`, `msgpassing`, `signals`, `timerread`, `timersleep`, `fasttiming`, `metronome`, `memdebug` | `Playable` | |
 | `kernel/argpassing` | Thread argument passing | `Playable` | |
 | `eventbroker/lookie` | Control Pad input events | `Playable` | |
-| `eventbroker/cpdump` | Control Port inventory | `Boots` | |
+| `eventbroker/cpdump` | Control Port inventory | `Playable` | |
 | `eventbroker/EventBrokerTests` | Control Port / gamepad input events | `Nothing` | |
 | `filesystem/ls` | Directory listing | `Playable` | |
-| `filesystem` samples | `type`, `walker` | `Nothing` | |
+| `filesystem` samples | `type`, `walker` | `Playable` | |
 | `misc/dbgconsole` | Debug serial console I/O | `Nothing` | |
 | `misc/compression` | Compression folio tests | `Playable` | |
 | `Tests/Kernel/setjmp` | Nonlocal jumps | `Playable` | |

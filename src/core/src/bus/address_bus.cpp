@@ -78,6 +78,9 @@ u8 AddressBus::Read8(PhysAddr addr, CpuId requester) {
     } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
                cde_ != nullptr) {
         val = cde_->Read8(addr - mem::kCdeBase, requester);
+    } else if (addr >= mem::kBattClockBase && addr < mem::kBattClockBase + mem::kBattClockSize &&
+               batt_clock_ != nullptr) {
+        val = batt_clock_->Read8(addr - mem::kBattClockBase, requester);
     } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
                board_expansion_ != nullptr) {
         val = board_expansion_->Read8(addr - mem::kBioBusExpansionBase, requester);
@@ -111,6 +114,9 @@ u16 AddressBus::Read16(PhysAddr addr, CpuId requester) {
     } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
                cde_ != nullptr) {
         val = cde_->Read16(addr - mem::kCdeBase, requester);
+    } else if (addr >= mem::kBattClockBase && addr < mem::kBattClockBase + mem::kBattClockSize &&
+               batt_clock_ != nullptr) {
+        val = batt_clock_->Read16(addr - mem::kBattClockBase, requester);
     } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
                board_expansion_ != nullptr) {
         val = board_expansion_->Read16(addr - mem::kBioBusExpansionBase, requester);
@@ -150,6 +156,9 @@ u32 AddressBus::Read32(PhysAddr addr, CpuId requester) {
     } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
                cde_ != nullptr) {
         val = cde_->Read32(addr - mem::kCdeBase, requester);
+    } else if (addr >= mem::kBattClockBase && addr < mem::kBattClockBase + mem::kBattClockSize &&
+               batt_clock_ != nullptr) {
+        val = batt_clock_->Read32(addr - mem::kBattClockBase, requester);
     } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
                board_expansion_ != nullptr) {
         val = board_expansion_->Read32(addr - mem::kBioBusExpansionBase, requester);
@@ -186,6 +195,9 @@ void AddressBus::Write8(PhysAddr addr, u8 value, CpuId requester) {
     } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
                cde_ != nullptr) {
         cde_->Write8(addr - mem::kCdeBase, value, requester);
+    } else if (addr >= mem::kBattClockBase && addr < mem::kBattClockBase + mem::kBattClockSize &&
+               batt_clock_ != nullptr) {
+        batt_clock_->Write8(addr - mem::kBattClockBase, value, requester);
     } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
                board_expansion_ != nullptr) {
         board_expansion_->Write8(addr - mem::kBioBusExpansionBase, value, requester);
@@ -209,6 +221,9 @@ void AddressBus::Write16(PhysAddr addr, u16 value, CpuId requester) {
     } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
                cde_ != nullptr) {
         cde_->Write16(addr - mem::kCdeBase, value, requester);
+    } else if (addr >= mem::kBattClockBase && addr < mem::kBattClockBase + mem::kBattClockSize &&
+               batt_clock_ != nullptr) {
+        batt_clock_->Write16(addr - mem::kBattClockBase, value, requester);
     } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
                board_expansion_ != nullptr) {
         board_expansion_->Write16(addr - mem::kBioBusExpansionBase, value, requester);
@@ -232,6 +247,9 @@ void AddressBus::Write32(PhysAddr addr, u32 value, CpuId requester) {
     } else if (addr >= mem::kCdeBase && addr < (mem::kCdeBase + mem::kCdeSize) &&
                cde_ != nullptr) {
         cde_->Write32(addr - mem::kCdeBase, value, requester);
+    } else if (addr >= mem::kBattClockBase && addr < mem::kBattClockBase + mem::kBattClockSize &&
+               batt_clock_ != nullptr) {
+        batt_clock_->Write32(addr - mem::kBattClockBase, value, requester);
     } else if (addr >= mem::kBioBusExpansionBase && addr <= mem::kBioBusExpansionEnd &&
                board_expansion_ != nullptr) {
         board_expansion_->Write32(addr - mem::kBioBusExpansionBase, value, requester);

@@ -49,13 +49,16 @@ int main() {
     CHECK(bus.Read32(recv + 4) != 0);
     request(2, 12, root, 0, 104);
     CHECK(bus.Read32(recv + 4) == 0 && bus.Read32(recv + 8) == 104);
-    CHECK(bus.Read32(data + 84) == 8192);
+    CHECK(bus.Read32(data + 84) == 2048);
     request(2, 6, root, 0, 80, "sample");
-    CHECK(bus.Read32(recv + 4) == 0 && bus.Read32(data + 12) == 8192);
+    CHECK(bus.Read32(recv + 4) == 0 && bus.Read32(data + 12) == 2048);
     request(2, 1, root, 0, 0, "sample");
     CHECK(bus.Read32(recv + 4) == 0);
     const auto file = bus.Read32(recv + 12);
-    request(2, 9, file, 1, 8192);
+    request(2, 11, file, 0, 68);
+    CHECK(bus.Read32(data + 8) == 2048 && bus.Read32(data + 12) == 5);
+    CHECK(0x11000U % bus.Read32(data + 8) == 0); // EZFlix mad.stream
+    request(2, 9, file, 4, 2048);
     CHECK(bus.Read32(recv + 4) == 0 && bus.Read32(recv + 8) == 4);
     CHECK(bus.Read8(data) == 't' && bus.Read8(data + 4) == 0);
     request(2, 10, file, 0, 0);

@@ -174,7 +174,9 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     };
     for (int y = y0; y < y1; ++y)
         for (int x = x0; x < x1; ++x) {
-            const float px = static_cast<float>(x) + 0.5F, py = static_cast<float>(y) + 0.5F;
+            // CLT coordinates put integer positions at sample centers.
+            // Frame2D emits a point as (x,y), (x+1,y), (x,y+1).
+            const float px = static_cast<float>(x), py = static_cast<float>(y);
             const float ea = edge(b, c, px, py), eb = edge(c, a, px, py), ec = edge(a, b, px, py);
             if (ea < 0 || eb < 0 || ec < 0 || (ea == 0 && !top(b, c)) || (eb == 0 && !top(c, a)) ||
                 (ec == 0 && !top(a, b)))
@@ -188,8 +190,12 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 Reg(0x24) |= 0x800;
                 continue;
             }
-            const float wa = ea / area, wb = eb / area, wc = ec / area;
-            auto interp = [&](float av, float bv, float cv) { return wa * av + wb * bv + wc * cv; };
+            const float wb = eb / area, wc = ec / area;
+            // Interpolate the differences from the first vertex. A flat
+            // attribute then has zero slope and remains exact across a span.
+            auto interp = [&](float av, float bv, float cv) {
+                return av + (wb * (bv - av) + wc * (cv - av));
+            };
             Color prim{interp(a.r, b.r, c.r), interp(a.g, b.g, c.g), interp(a.b, b.b, c.b),
                        interp(a.a, b.a, c.a)},
                 out = prim;
@@ -259,8 +265,8 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                         static_cast<u32>(std::min(Unit(w) * depth_scale, 16383.0F));
                     const u16 z = static_cast<u16>((depth_range << 14U) | significand);
                     const u32 incoming = depth_value(z), stored = depth_value(bus_.Read16(addr));
-                    // Compare represented values, not the unsigned packed cells:
-                    // the range bits have the opposite ordering to reciprocal W.
+                    // Compare represented reciprocal depths. A larger 1/W
+                    // is closer, so it uses the DBZCNTL "smaller Z" bits.
                     const u32 shift = incoming > stored ? 0U : incoming == stored ? 2U : 4U;
                     if ((user & 0x200U) != 0 && ((Reg(0x8040) >> (shift + 1U)) & 1U) != 0)
                         bus_.Write16(addr, z);

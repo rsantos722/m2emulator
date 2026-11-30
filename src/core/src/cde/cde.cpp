@@ -44,6 +44,8 @@ void Cde::Reset(HardwareProfile profile, VideoStandard video_standard) {
     gpio1_ = 0;
     gpio2_ = 0;
 
+    batt_clock_.ResetInterface();
+    storage_card_.ResetController();
     dev_detect_ = 0;
     bblock_ = 0;
     bblock_en_ = 1U;  // Guaranteed 1 after hard reset
@@ -100,7 +102,8 @@ u32 Cde::Read32(PhysAddr offset, CpuId) {
         case 0x0240U: return dev0_setup_;
         case 0x0244U: return dev0_cycle_time_;
         case 0x0280U: return system_conf_;
-        case 0x02A0U: return 0x00000008U; // Microcard CARDLESS (no card installed)
+        case 0x0290U: return storage_card_.ReadByte();
+        case 0x02A0U: return storage_card_.Status();
         case 0x0284U: return visa_dis_;
         default:      return 0;
     }
@@ -171,6 +174,10 @@ void Cde::Write32(PhysAddr offset, u32 value, CpuId) {
         case 0x0244U: dev0_cycle_time_ = value; break;
         case 0x0284U: visa_dis_ |= value; break;
         case 0x0684U: visa_dis_ &= ~value; break;
+        case 0x0290U: case 0x0294U: case 0x0298U: case 0x029cU:
+            storage_card_.Send(((offset - 0x0290U) << 6U) | (value & 0xffU));
+            break;
+        case 0x02a0U: storage_card_.WriteStatus(value); break;
         default:      break;
     }
 }

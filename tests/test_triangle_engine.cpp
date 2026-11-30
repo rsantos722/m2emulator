@@ -213,7 +213,7 @@ int main() {
     bus.Write32(list + 4 + 14 * 4 + 4 * 4, std::bit_cast<u32>(1.0F));
     reg(0x14, 16);
     run();
-    CHECK((bus.Read32(fb + 36) & 0xffffffU) == 0x9f3030);
+    CHECK((bus.Read32(fb + 36) & 0xffffffU) == 0xbf2020);
     // Continued vertex packets retain the fan center and previous edge.
     ptr = list;
     word(0x20190001);

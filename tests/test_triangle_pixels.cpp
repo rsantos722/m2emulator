@@ -30,7 +30,7 @@ int main() {
         }
     };
     auto draw = [&](bool textured, float w, float r, float g, float b, float a, float u = 0,
-                    float v = 0, float du = 0) {
+                    float v = 0, float du = 0, float extent = 8.0F) {
         u32 ptr = list;
         auto word = [&](u32 value) {
             bus.Write32(ptr, value);
@@ -38,7 +38,7 @@ int main() {
         };
         word(0x200d0002U | (textured ? 0x20000U : 0U));
         for (u32 i = 0; i < 3; ++i) {
-            for (float f : {i == 1 ? 8.0F : 0.0F, i == 2 ? 8.0F : 0.0F, r, g, b, a, w})
+            for (float f : {i == 1 ? extent : 0.0F, i == 2 ? extent : 0.0F, r, g, b, a, w})
                 word(std::bit_cast<u32>(f));
             if (textured) {
                 word(std::bit_cast<u32>((u + (i == 1 ? du * 8.0F : 0.0F)) * w));
@@ -51,6 +51,19 @@ int main() {
         te.Write32(0x18, ptr);
         te.Write32(0xc, 0x21);
     };
+    // The SDK's F2_Point packet covers exactly one integer sample.
+    reset();
+    draw(false, 0.999998F, 1, 0, 0, 1, 0, 0, 0, 1);
+    CHECK((bus.Read32(fb) & 0xffffffU) == 0xff0000U);
+    CHECK(bus.Read32(fb + 4) == 0 && bus.Read32(fb + 32) == 0);
+
+    // A flat 16-bit clear must stay on the same side of the quantization
+    // boundary across a span, even when the vertex weights are inexact.
+    reset();
+    te.Write32(0x8024, 0);
+    draw(false, 0, 0.5F, 0.5F, 0.5F, 1, 0, 0, 0, 12);
+    CHECK((bus.Read16(fb + 18) & 0x7fffU) == 0x4210U);
+
     auto mode_switch = [&](bool first_fan) {
         reset();
         u32 ptr = list;
@@ -131,7 +144,7 @@ int main() {
     te.Write32(0x6408, 0x2800);
     te.Write32(0x642c, 0x10000);
     te.WriteTram(0, 0x7c0003e0);
-    draw(true, 1, 1, 1, 1, 1, -2.75F, 0, 2);
+    draw(true, 1, 1, 1, 1, 1, -1.75F, 0, 2);
     CHECK((pixel() & 0xffffffU) == 0xbf4000U);
     reset();
     texture();

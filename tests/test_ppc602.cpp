@@ -449,6 +449,17 @@ int main() {
     f.Exec(F(18, 4, 1, 2, 0, true));
     CHECK(std::isinf(s.fpr[4]) && (s.fpscr & 0x84000000U) == 0x84000000U &&
           ((s.cr >> 24U) & 15U) == (s.fpscr >> 28U));
+    for (u32 fe : {0U, 0x100U, 0x800U, 0x900U}) {
+        s.msr = 0x2000U | fe;
+        s.fpscr = 0x10;
+        s.fpr[4] = 42;
+        f.Exec(F(18, 4, 1, 2));
+        CHECK(s.fpr[4] == 42 && (s.fpscr & 0xc4000010U) == 0xc4000010U);
+        if (fe != 0) {
+            CHECK(s.pc == 0x700 && (s.srr1 & 0x00110000U) == 0x00100000U);
+            CHECK(s.srr0 == code);
+        }
+    }
     s.msr = 0x4000;
     f.Exec(SPR(339, 3, 272));
     CHECK(s.pc == 0x700 && (s.srr1 & 0x40000U) != 0);

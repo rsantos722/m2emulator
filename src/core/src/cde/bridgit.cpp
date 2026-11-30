@@ -129,7 +129,9 @@ void Bridgit::ServiceConsole() {
 void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
     // Portfolio file-folio errors: MakeFErr(ER_SEVERE, ER_C_NSTND, code).
     constexpr u32 file_error = 0x80000000U | (42U << 25U) | ((42U * 64U + 55U) << 13U) | (2U << 11U) | 0x100U;
-    constexpr u32 block_size = 8192;
+    // Use CD-sized blocks so SDK assets with a 4 KiB-aligned stream block
+    // (such as mad.stream) also meet the guest DataStream alignment check.
+    constexpr u32 block_size = DiscImage::kSectorSize;
     u32 error = file_error | 1U; // FILE_ERR_NOFILE, including directory end
     u32 actual = 0;
     const u8 command = request[2];

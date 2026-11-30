@@ -10,6 +10,8 @@
 
 #include "m2/bus/mmio_device.h"
 #include "m2/common/types.h"
+#include "m2/cde/batt_clock.h"
+#include "m2/cde/storage_card.h"
 #include "m2/machine/machine_profile.h"
 
 namespace m2 {
@@ -35,6 +37,8 @@ public:
         on_soft_reset_ = std::move(on_soft_reset);
         on_hard_reset_ = std::move(on_hard_reset);
     }
+    [[nodiscard]] BattClock& BatteryClock() noexcept { return batt_clock_; }
+    [[nodiscard]] StorageCard& Microslot() noexcept { return storage_card_; }
     void SetDiagPortConnected(bool connected) noexcept;
 
     [[nodiscard]] std::string_view Name() const noexcept override { return "CDE"; }
@@ -49,6 +53,8 @@ private:
     struct CdDma { u32 control = 0, address = 0, count = 0, next_address = 0, next_count = 0; };
     std::array<std::array<u32, 8>, 2> general_dma_{};
     void AdvanceDma(CycleCount cycles);
+    BattClock batt_clock_;
+    StorageCard storage_card_;
     AddressBus* bus_ = nullptr;
     std::shared_ptr<const DiscImage> disc_;
     std::array<CdDma, 2> cd_dma_{};

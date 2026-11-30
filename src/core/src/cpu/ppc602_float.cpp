@@ -55,6 +55,7 @@ bool Ppc602::ExecuteFloat(u32 op) {
     };
     float result = 0;
     bool raw = false, classify = true, arithmetic = false;
+    bool zero_divide = false;
     if (p == 63) {
         switch (xo) {
         case 0:
@@ -180,8 +181,7 @@ bool Ppc602::ExecuteFloat(u32 op) {
         case 18:
             exact = static_cast<double>(av) / bv;
             result = av / bv;
-            if (bv == 0 && av != 0 && std::isfinite(av))
-                flag(0x04000000U);
+            zero_divide = bv == 0 && av != 0 && std::isfinite(av);
             if (av == 0 && bv == 0)
                 flag(0x00200000U);
             if (std::isinf(av) && std::isinf(bv))
@@ -206,8 +206,7 @@ bool Ppc602::ExecuteFloat(u32 op) {
         case 24:
             exact = 1.0 / static_cast<double>(bv);
             result = 1.0F / bv;
-            if (bv == 0)
-                flag(0x04000000U);
+            zero_divide = bv == 0;
             break;
         case 25:
             exact = static_cast<double>(av) * cv;
@@ -220,8 +219,7 @@ bool Ppc602::ExecuteFloat(u32 op) {
             result = 1.0F / std::sqrt(bv);
             if (bv < 0)
                 flag(0x200U);
-            if (bv == 0)
-                flag(0x04000000U);
+            zero_divide = bv == 0;
             break;
         case 28:
             exact = std::fma(static_cast<double>(av), static_cast<double>(cv),
@@ -275,6 +273,21 @@ bool Ppc602::ExecuteFloat(u32 op) {
             }
             if (std::abs(exact) > std::numeric_limits<float>::max())
                 flag(0x12000000U);
+        }
+    }
+    if (zero_divide) {
+        constexpr u32 kFpscrZeroDivideEnable = 0x10U;
+        constexpr u32 kMsrFpExceptionModes = 0x900U;
+        flag(0x04000000U);
+        if ((state_.fpscr & kFpscrZeroDivideEnable) != 0) {
+            // ZE suppresses the result. The 602 delivers a precise program
+            // exception with the address of the dividing instruction.
+            summary();
+            if ((state_.msr & kMsrFpExceptionModes) != 0)
+                RaiseException(0x700U, 0x00100000U);
+            else
+                record();
+            return true;
         }
     }
     state_.fpr[d] = result;

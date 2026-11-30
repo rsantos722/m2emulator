@@ -39,6 +39,9 @@ constexpr PhysAddr kPpcResetVector = 0xFFF00100U;
 constexpr PhysAddr kBioBusExpansionBase = 0x30000000U;
 constexpr PhysAddr kBioBusExpansionEnd = 0x3FFFFFFFU;
 
+constexpr PhysAddr kBattClockBase = 0x3d000000U;  // Splitter Jr., BioBus slot 7
+constexpr PhysAddr kBattClockSize = 4U;
+
 // Unified Main SDRAM (8 MiB on consumer/arcade, 16 MiB on devkits/kiosks)
 constexpr PhysAddr kSdramBase = 0x40000000U;
 constexpr u32 kSdram8MiB = 8U * 1024U * 1024U;

@@ -96,7 +96,10 @@ void Dspp::ParseOperands(u32 count) {
                 const u32 spec = (word >> ((regs - i - 1U) * 5U)) & 31U;
                 u32 addr = RegisterAddress(spec & 15U);
                 if ((spec & 16U) != 0) addr = ReadData(addr) & 1023U;
-                if (regs < 3 && (word & (0x800U << i)) != 0) writeback_ = static_cast<int>(addr);
+                // Packed operands are read R2 then R1, but the writeback
+                // bits are numbered by register slot (R1=bit 11, R2=bit 12).
+                if (regs < 3 && (word & (0x800U << (regs - i - 1U))) != 0)
+                    writeback_ = static_cast<int>(addr);
                 operands_[index++] = {static_cast<int>(addr), 0};
             }
         }

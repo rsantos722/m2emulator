@@ -34,3 +34,5 @@ m2_add_unit_test(test_triangle_pixels test_triangle_pixels.cpp)
 m2_add_unit_test(test_mpeg_intra test_mpeg_intra.cpp)
 
 m2_add_unit_test(test_mpeg_prediction test_mpeg_prediction.cpp)
+
+m2_add_unit_test(test_batt_storage test_batt_storage.cpp)

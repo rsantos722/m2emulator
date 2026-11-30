@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include <charconv>
+#include <chrono>
 #include <limits>
 #include <utility>
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <span>
 #include <string_view>
 #include <string>
 #include <vector>
@@ -24,6 +26,9 @@ void PrintUsage() {
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
         << "  --disc <path>                             ISO-2048 disc image\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
+        << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"
+        << "  --storage-card <path>                     Persistent 128 KiB flash card image\n"
+        << "  --nvram <path>                            Persistent 15-byte BattMem image\n"
         << "  --remote <dir>                            Read-only /remote host filesystem\n"
         << "  --cmd <line>                              Queue shell command (repeatable)\n"
         << "  --input <frame>:<buttons>[:<duration>]      Pad 0 pulse (repeatable, default 1 frame)\n"
@@ -72,6 +77,35 @@ bool LoadSmallFile(const std::filesystem::path& path, std::vector<m2::u8>& out) 
     return static_cast<bool>(file.read(reinterpret_cast<char*>(out.data()), size));
 }
 
+bool LoadBacking(const std::filesystem::path& path, std::span<m2::u8> bytes, bool& exists) {
+    std::error_code error;
+    exists = std::filesystem::exists(path, error);
+    if (error || !exists) return !error;
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() != static_cast<std::streamoff>(bytes.size())) return false;
+    file.seekg(0);
+    return static_cast<bool>(file.read(reinterpret_cast<char*>(bytes.data()),
+                                       static_cast<std::streamsize>(bytes.size())));
+}
+
+bool SaveBacking(const std::filesystem::path& path, std::span<const m2::u8> bytes) {
+    auto staging = path;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    staging += ".m2emu-save-" + std::to_string(stamp);
+    std::error_code error;
+    if (!std::filesystem::create_directory(staging, error)) return false;
+    const auto temp = staging / "image";
+    std::ofstream file(temp, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+    file.close();
+    if (file) std::filesystem::rename(temp, path, error);
+    const bool saved = file && !error;
+    std::filesystem::remove(temp, error);
+    std::filesystem::remove(staging, error);
+    return saved;
+}
+
 struct InputPulse { m2::u64 start{}, duration{1}; m2::ControlPadButtons buttons{}; };
 bool ParseInput(std::string_view text, InputPulse& out) {
     const auto colon = text.find(':');
@@ -114,6 +148,9 @@ int main(int argc, char** argv) {
     std::filesystem::path dump_path;
     std::filesystem::path audio_path;
     std::filesystem::path remote_path;
+    std::filesystem::path storage_rom_path;
+    std::filesystem::path storage_path;
+    std::filesystem::path nvram_path;
     std::vector<std::string> commands;
     std::vector<InputPulse> inputs;
     m2::u64 frames_to_run = 1;
@@ -147,6 +184,9 @@ int main(int argc, char** argv) {
         if (arg == "--cmd" && (i + 1) < argc) { commands.emplace_back(argv[++i]); continue; }
         if (arg == "--dump-audio" && (i + 1) < argc) { audio_path = argv[++i]; continue; }
         if (arg == "--dump-frame" && (i + 1) < argc) { dump_path = argv[++i]; continue; }
+        if (arg == "--storage-card-rom" && (i + 1) < argc) { storage_rom_path = argv[++i]; continue; }
+        if (arg == "--storage-card" && (i + 1) < argc) { storage_path = argv[++i]; continue; }
+        if (arg == "--nvram" && (i + 1) < argc) { nvram_path = argv[++i]; continue; }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--dbinfo" && (i + 1) < argc) {
             dbinfo_path = argv[++i];
@@ -223,6 +263,38 @@ int main(int argc, char** argv) {
         }
         machine.SetHostFsRoot(remote_path);
     }
+    auto& storage = machine.SystemCde().Microslot();
+    auto& clock = machine.SystemCde().BatteryClock();
+    bool storage_exists = false;
+    bool nvram_exists = false;
+    m2::BattClock::Ram initial_nvram{};
+    if (!storage_path.empty() && storage_rom_path.empty()) {
+        std::cerr << "--storage-card requires --storage-card-rom\n";
+        return EXIT_FAILURE;
+    }
+    if (!storage_rom_path.empty()) {
+        std::vector<m2::u8> rom;
+        constexpr std::size_t min_tiny_volume_size = 16U + 64U; // header plus signature field
+        if (!LoadSmallFile(storage_rom_path, rom) || rom.size() < min_tiny_volume_size ||
+            rom.size() > m2::StorageCard::kConfigRomSize || rom[0] != 0xc2 || rom[1] != 0xa5 ||
+            m2::ReadBe16(rom.data() + 2) < min_tiny_volume_size ||
+            m2::ReadBe16(rom.data() + 2) > rom.size() || m2::ReadBe16(rom.data() + 4) != 8U) {
+            std::cerr << "Invalid Microslot configuration ROM: " << storage_rom_path << "\n";
+            return EXIT_FAILURE;
+        }
+        storage.Insert(rom);
+        if (!storage_path.empty() && !LoadBacking(storage_path, storage.Media(), storage_exists)) {
+            std::cerr << "Invalid 128 KiB storage card image: " << storage_path << "\n";
+            return EXIT_FAILURE;
+        }
+    }
+    if (!nvram_path.empty()) {
+        if (!LoadBacking(nvram_path, initial_nvram, nvram_exists)) {
+            std::cerr << "Invalid 15-byte BattMem image: " << nvram_path << "\n";
+            return EXIT_FAILURE;
+        }
+        clock.SetBatteryRam(initial_nvram);
+    }
     for (auto& command : commands) machine.QueueConsoleCommand(std::move(command));
     if (trace_mmio) {
         machine.Bus().SetMmioTraceCallback(
@@ -266,6 +338,16 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (!storage_path.empty() && (!storage_exists || storage.Dirty()) &&
+        !SaveBacking(storage_path, storage.Media())) {
+        std::cerr << "Failed to save storage card image: " << storage_path << "\n";
+        return EXIT_FAILURE;
+    }
+    if (!nvram_path.empty() && (!nvram_exists || clock.BatteryRam() != initial_nvram) &&
+        !SaveBacking(nvram_path, clock.BatteryRam())) {
+        std::cerr << "Failed to save BattMem image: " << nvram_path << "\n";
+        return EXIT_FAILURE;
+    }
     if (audio.is_open()) {
         if (audio_bytes > 0xffffffffULL - 36U) { std::cerr << "WAV exceeds RIFF size limit\n"; return EXIT_FAILURE; }
         audio.seekp(4); little(static_cast<m2::u32>(audio_bytes + 36), 4);

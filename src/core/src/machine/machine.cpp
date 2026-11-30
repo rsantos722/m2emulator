@@ -25,6 +25,7 @@ Machine::Machine(const MachineConfig& config)
     bus_.AttachBda(&bda_);
     bus_.AttachBridgit(&bridgit_);
     bus_.AttachCde(&cde_);
+    bus_.AttachBattClock(&cde_.BatteryClock());
     cde_.AttachBus(&bus_);
     bus_.AttachBoardExpansion(board_.get());
 
@@ -154,6 +155,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
         }
         bridgit_.AdvanceCycles(slice);
         cde_.AdvanceCycles(slice);
+        cde_.BatteryClock().AdvanceCycles(slice, spec_.cpu_clock_hz);
         bda_.VideoUnit().AdvanceCycles(slice);
         bda_.ControllerPort().AdvanceCycles(slice, bda_.VideoUnit().CurrentLine());
         bda_.GraphicsEngine().AdvanceCycles(slice);

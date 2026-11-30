@@ -17,6 +17,8 @@ add_library(m2core STATIC
   src/bda/vdu.cpp
   src/cde/bridgit.cpp
   src/cde/cde.cpp
+  src/cde/batt_clock.cpp
+  src/cde/storage_card.cpp
   src/boards/board.cpp
   src/media/disc_image.cpp
   src/cde/lccd.cpp
