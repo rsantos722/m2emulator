@@ -132,11 +132,32 @@ int main() {
     subq();
     CHECK(subchannel[1] == 0x11 && subchannel[6] == 2 && subchannel[7] == 1 && subchannel[11] == 5);
     auto& dsp = machine.Bulldog().AudioDsp();
+    constexpr PhysAddr ymz = 0x3e800000;
+    const auto write_ymz = [&](u8 reg, u8 data) {
+        bus.Write32(ymz, (u32{reg} << 24U) | (u32{data} << 8U));
+    };
+    CHECK(machine.LoadYmzRom(std::array<u8, 2>{0x40, 0x80}));
+    bus.Write8(ymz + 8, 0xff);
+    bus.Write8(ymz + 10, 0x40);
+    CHECK(bus.Read32(ymz + 4) == 0xffffffff);
+    CHECK(bus.Read8(ymz + 8) == 0x40 && bus.Read8(ymz) == 0x80);
+    write_ymz(0xff, 0x80);
+    write_ymz(0x63, 2);
+    write_ymz(0x00, 0xff);
+    write_ymz(0x02, 0xff);
+    write_ymz(0x03, 0x01);
+    write_ymz(0x01, 0xc0);
+    // Prime the first voice sample and advance the CD by one frame.
+    machine.RunCycles(1512);
+    machine.DrainStereoSamples();
     dsp.Write32(0x1b80, 0x123); dsp.Write32(0x1b84, 0xfedd);
     dsp.Write32(0x1f5c, 1);
     machine.RunCycles(1512);
     auto samples = machine.DrainStereoSamples();
-    CHECK(samples.size() == 2 && samples[0] == 1291 && samples[1] == -2291);
+    CHECK(samples.size() == 2 && samples[0] == 1291 + 8160 && samples[1] == -2291);
+    CHECK(bus.Read8(ymz + 3) == 0xff); // Unwired lane must not acknowledge status.
+    CHECK(bus.Read16(ymz + 2) == 0x01ff && bus.Read8(ymz + 2) == 0);
+    write_ymz(0x01, 0x40);
     packet({0x4b}); // pause
     subq();
     CHECK(subchannel[1] == 0x12 && subchannel[11] == 5);

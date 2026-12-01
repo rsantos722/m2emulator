@@ -53,3 +53,4 @@ endif()
 
 m2_add_unit_test(test_bin_cue test_bin_cue.cpp)
 m2_add_unit_test(test_konami_arcade test_konami_arcade.cpp)
+m2_add_unit_test(test_ymz280b test_ymz280b.cpp)

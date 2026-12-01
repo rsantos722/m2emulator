@@ -2,6 +2,7 @@
 
 #include "atapi_drive.h"
 #include "konami_nvram.h"
+#include "ymz280b.h"
 #include "m2/boards/board.h"
 
 namespace m2 {
@@ -19,6 +20,8 @@ public:
     [[nodiscard]] std::span<const u8> ArcadeMemoryImage(ArcadeMemory type) const override;
     void SetArcadeInputs(ArcadeInputs inputs) override { inputs_ = inputs; }
     void SetArcadePlayer(u32 port, u8 buttons) override;
+    void SetArcadeGun(u32 port, ArcadeGun gun) override;
+    bool LoadYmzRom(std::span<const u8> bytes) override { return ymz_.LoadRom(bytes); }
     void SetArcadeDips(u8 switches, bool low_res) override { dips_ = switches; low_res_ = low_res; }
     void AdvanceCycles(CycleCount cycles, u32 clock_hz) override;
     void MixAudio(i16& left, i16& right) override;
@@ -32,11 +35,15 @@ public:
 
 private:
     void WriteMasked(PhysAddr offset, u16 value, u16 mask);
+    [[nodiscard]] u16 GunCoordinate(unsigned port, bool vertical) const;
+    [[nodiscard]] u16 GunSwitches() const;
 
     AtapiDrive drive_{true};
+    Ymz280b ymz_;
     Eeprom93C46 eeprom_;
     M48T58 timekeeper_;
     ArcadeInputs inputs_;
+    std::array<ArcadeGun, 2> guns_{};
     u16 players_ = 0, sio_ = 0, atapi_control_ = 0x8000;
     u8 dips_ = 0xff;
     bool low_res_ = true, timekeeper_installed_ = false;

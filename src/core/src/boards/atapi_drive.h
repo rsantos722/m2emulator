@@ -21,7 +21,7 @@ public:
     void WriteRegister(PhysAddr offset, u8 value);
     u16 ReadData();
     void WriteData(u16 value);
-    void MixAudio(i16& left, i16& right);
+    void MixAudio(i32& left, i32& right);
 
 private:
     void Finish(u8 sense = 0, u8 additional_sense = 0, u8 qualifier = 0);

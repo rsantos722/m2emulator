@@ -19,6 +19,12 @@ struct ArcadeInputs {
     bool coin1 = false, coin2 = false, service = false, test = false;
 };
 
+struct ArcadeGun {
+    // Beam coordinates in pixels. Negative coordinates are off screen.
+    i32 x = -1, y = -1;
+    bool trigger = false, reload = false;
+};
+
 /// Board-specific hardware expansion attached to BioBus (0x30000000..0x3FFFFFFF)
 /// and platform I/O hooks. Isolates Konami M2 arcade hardware (JAMMA, 93C46 EEPROM,
 /// ATAPI CR-583 CD-ROM, lightguns) and Panasonic M2/M2X kiosk hardware (touchscreen,
@@ -36,6 +42,8 @@ public:
     virtual void MixAudio(i16&, i16&) {}
     virtual void SetArcadeInputs(ArcadeInputs) {}
     virtual void SetArcadePlayer(u32, u8) {}
+    virtual void SetArcadeGun(u32, ArcadeGun) {}
+    virtual bool LoadYmzRom(std::span<const u8>) { return false; }
     virtual void SetArcadeDips(u8, bool) {}
     [[nodiscard]] virtual u32 CpuIdStraps() const noexcept { return 0; }
     virtual bool LoadArcadeMemory(ArcadeMemory, std::span<const u8>) { return false; }

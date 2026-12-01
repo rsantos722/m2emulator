@@ -3,6 +3,7 @@
 #include <limits>
 #include <utility>
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -13,6 +14,7 @@
 
 #include "m2/machine/machine.h"
 #include "m2/media/boot_rom.h"
+#include "../frontend/konami.h"
 #include "../frontend/persistent_memory.h"
 
 namespace {
@@ -33,12 +35,17 @@ void PrintUsage() {
         << "  --arcade-hires                            Use the Konami 512x384 video strap\n"
         << "  --eeprom <path>                           Konami 128-byte 93C46 image\n"
         << "  --timekeeper <path>                       Konami 8 KiB M48T58 image\n"
+        << "  --ymz-rom <path>                          Konami YMZ280B sample ROM\n"
         << "  --nvram <path>                            Persistent 15-byte BattMem image\n"
         << "  --remote <dir>                            Read-only /remote host filesystem\n"
         << "  --cmd <line>                              Queue shell command (repeatable)\n"
         << "  --input <frame>:<buttons>[:<duration>]      P1 pulse (repeatable, default 1 frame)\n"
         << "     Buttons: UP+DOWN+LEFT+RIGHT+A+B+C+L+R+START/PLAY+STOP/X\n"
-        << "      Konami also accepts COIN, COIN2, SERVICE and TEST.\n"
+        << "      Konami also accepts COIN, COIN2, START2, SERVICE and TEST.\n"
+        << "  --gun <frame>:<player>:<x>:<y>:<action>[:<duration>]\n"
+        << "      Konami gun pulse, player 1 or 2, action 0 (aim), 1 (shoot), or reload.\n"
+        << "      Zero-based frames, default duration 1. Use 640x240 or 512x384 beam pixels.\n"
+        << "      Negative coordinates aim off-screen, and the last active pulse wins.\n"
         << "  --mouse                                   Connect a Control Port mouse\n"
         << "  --mouse-input <frame>:<dx>:<dy>:<buttons>  Move and set buttons (8 left, 4 middle, 2 right, 0 released)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
@@ -75,8 +82,39 @@ struct InputPulse {
     m2::u64 start{}, duration{1};
     m2::ControlPadButtons buttons{};
     m2::ArcadeInputs arcade{};
+    bool start2 = false;
 };
 struct MouseInput { m2::u64 frame{}; m2::i32 dx{}, dy{}; unsigned buttons{}; };
+
+struct GunPulse {
+    m2::u64 start{}, duration{1};
+    m2::u32 player{};
+    m2::ArcadeGun gun;
+};
+
+bool ParseGun(std::string_view text, GunPulse& pulse) {
+    const auto number = [&](auto& value, bool last = false) {
+        const auto end = text.find(':');
+        if (last != (end == text.npos)) return false;
+        const auto field = text.substr(0, end);
+        const auto result = std::from_chars(field.data(), field.data() + field.size(), value);
+        if (result.ec != std::errc{} || result.ptr != field.data() + field.size()) return false;
+        if (!last) text.remove_prefix(end + 1);
+        return true;
+    };
+    if (!number(pulse.start) || !number(pulse.player) || pulse.player < 1 || pulse.player > 2 ||
+        !number(pulse.gun.x) || !number(pulse.gun.y)) return false;
+    const auto separator = text.find(':');
+    const auto action = text.substr(0, separator);
+    if (action != "0" && action != "1" && action != "reload") return false;
+    pulse.gun.trigger = action == "1";
+    pulse.gun.reload = action == "reload";
+    if (separator != text.npos) {
+        text.remove_prefix(separator + 1);
+        if (!number(pulse.duration, true) || pulse.duration == 0) return false;
+    }
+    return true;
+}
 
 bool ParseMouseInput(std::string_view text, MouseInput& input) {
     const auto read = [&](auto& value, bool last = false) {
@@ -119,6 +157,7 @@ bool ParseInput(std::string_view text, InputPulse& out) {
         for (auto [name, button] : names) if (token == name) { out.buttons = out.buttons | button; found = true; break; }
         if (token == "COIN" || token == "COIN1") { out.arcade.coin1 = true; found = true; }
         if (token == "COIN2") { out.arcade.coin2 = true; found = true; }
+        if (token == "START2") { out.start2 = true; found = true; }
         if (token == "SERVICE") { out.arcade.service = true; found = true; }
         if (token == "TEST") { out.arcade.test = true; found = true; }
         if (!found) return false;
@@ -138,12 +177,13 @@ int main(int argc, char** argv) {
     std::filesystem::path disc_path;
     std::filesystem::path hard_disk_path;
     std::filesystem::path dump_path;
-    std::filesystem::path audio_path;
+    std::filesystem::path audio_path, ymz_rom_path;
     std::filesystem::path remote_path;
     m2::frontend::PersistentMemory persistent_memory;
     std::vector<std::string> commands;
     std::vector<InputPulse> inputs;
     std::vector<MouseInput> mouse_inputs;
+    std::vector<GunPulse> gun_pulses;
     bool mouse_connected = false;
     m2::u64 frames_to_run = 1;
     m2::u64 steps_to_run = 0;
@@ -199,6 +239,7 @@ int main(int argc, char** argv) {
         if (arg == "--arcade-hires") { arcade_hires = true; continue; }
         if (arg == "--eeprom" && (i + 1) < argc) { persistent_memory.eeprom_path = argv[++i]; continue; }
         if (arg == "--timekeeper" && (i + 1) < argc) { persistent_memory.timekeeper_path = argv[++i]; continue; }
+        if (arg == "--ymz-rom" && (i + 1) < argc) { ymz_rom_path = argv[++i]; continue; }
         if (arg == "--nvram" && (i + 1) < argc) { persistent_memory.nvram_path = argv[++i]; continue; }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--hard-disk" && (i + 1) < argc) { hard_disk_path = argv[++i]; continue; }
@@ -210,6 +251,15 @@ int main(int argc, char** argv) {
             InputPulse pulse;
             if (!ParseInput(argv[++i], pulse)) { std::cerr << "Invalid --input: " << argv[i] << "\n"; return EXIT_FAILURE; }
             inputs.push_back(pulse); continue;
+        }
+        if (arg == "--gun" && (i + 1) < argc) {
+            GunPulse pulse;
+            if (!ParseGun(argv[++i], pulse)) {
+                std::cerr << "Invalid --gun: " << argv[i] << '\n';
+                return EXIT_FAILURE;
+            }
+            gun_pulses.push_back(pulse);
+            continue;
         }
         if (arg == "--mouse") { mouse_connected = true; continue; }
         if (arg == "--mouse-input" && (i + 1) < argc) {
@@ -241,15 +291,19 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    if (use_steps && (!inputs.empty() || !mouse_inputs.empty())) {
-        std::cerr << "--input and --mouse-input require frame execution\n";
+    if (use_steps && (!inputs.empty() || !mouse_inputs.empty() || !gun_pulses.empty())) {
+        std::cerr << "--input, --mouse-input and --gun require frame execution\n";
+        return EXIT_FAILURE;
+    }
+    if (!gun_pulses.empty() && config.profile != m2::HardwareProfile::KonamiArcade) {
+        std::cerr << "--gun requires --profile konami\n";
         return EXIT_FAILURE;
     }
     if (config.profile != m2::HardwareProfile::KonamiArcade &&
         std::any_of(inputs.begin(), inputs.end(), [](const auto& pulse) {
-            return pulse.arcade.coin1 || pulse.arcade.coin2 || pulse.arcade.service || pulse.arcade.test;
+            return pulse.arcade.coin1 || pulse.arcade.coin2 || pulse.arcade.service || pulse.arcade.test || pulse.start2;
         })) {
-        std::cerr << "Coin, service and test inputs require --profile konami\n";
+        std::cerr << "Coin, P2 start, service and test inputs require --profile konami\n";
         return EXIT_FAILURE;
     }
     if ((arcade_hires || arcade_dips_set) && config.profile != m2::HardwareProfile::KonamiArcade) {
@@ -309,6 +363,7 @@ int main(int argc, char** argv) {
         machine.SetHostFsRoot(remote_path);
     }
     if (!persistent_memory.Load(machine)) return EXIT_FAILURE;
+    if (!m2::frontend::LoadYmzRom(machine, ymz_rom_path)) return EXIT_FAILURE;
     for (auto& command : commands) machine.QueueConsoleCommand(std::move(command));
     if (trace_mmio) {
         machine.Bus().SetMmioTraceCallback(
@@ -347,6 +402,7 @@ int main(int argc, char** argv) {
     } else {
         for (m2::u64 f = 0; f < frames_to_run; ++f) {
             auto buttons = m2::ControlPadButtons::None;
+            bool start2 = false;
             m2::ArcadeInputs arcade;
             for (const auto& pulse : inputs) {
                 if (f < pulse.start || f - pulse.start >= pulse.duration) continue;
@@ -355,9 +411,19 @@ int main(int argc, char** argv) {
                 arcade.coin2 |= pulse.arcade.coin2;
                 arcade.service |= pulse.arcade.service;
                 arcade.test |= pulse.arcade.test;
+                start2 |= pulse.start2;
             }
             machine.SetArcadeInputs(arcade);
             machine.SetControlPadState(0, buttons);
+            if (config.profile == m2::HardwareProfile::KonamiArcade)
+                machine.SetControlPadState(1, start2 ? m2::ControlPadButtons::Start : m2::ControlPadButtons::None);
+            if (!gun_pulses.empty()) {
+                std::array<m2::ArcadeGun, 2> guns{};
+                for (const auto& pulse : gun_pulses)
+                    if (f >= pulse.start && f - pulse.start < pulse.duration)
+                        guns[pulse.player - 1] = pulse.gun;
+                for (m2::u32 port = 0; port < guns.size(); ++port) machine.SetArcadeGun(port, guns[port]);
+            }
             for (const auto& input : mouse_inputs)
                 if (f == input.frame) control_port.UpdateMouse(input.dx, input.dy, static_cast<m2::u8>(input.buttons));
             machine.RunFrame();

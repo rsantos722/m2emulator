@@ -39,10 +39,11 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | --- | --- | --- | --- | --- | --- |
 | Battle Tryst | `ver JAC` (`636JAC02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM |
 | Evil Night | `ver UBA` (`810UBA02`) | 1998 | `KonamiArcade` | `Nothing` | Lightgun |
-| Hell Night | `ver EAA` (`810EAA02`) | 1998 | `KonamiArcade` | `Nothing` | European version of *Evil Night* |
+| Hell Night | `ver EAA` (`810EAA02`) | 1998 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video, initialized EEPROM |
 | Heat of Eleven '98 | `ver EAA` (`703EAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, 512×384 arcade video |
 | Tobe! Polystars | `ver JAA` (`623JAA02`) | 1997 | `KonamiArcade` | `In-Game` | |
-| Total Vice | `ver EBA` / `EAD` (`639EAD01`) | 1997 | `KonamiArcade` | `Nothing` | Lightgun |
+| Total Vice | `ver EBA` (`639EBA01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun |
+| Total Vice | `ver EAD` (`639EAD01`) | 1997 | `KonamiArcade` | `Nothing` | Lightgun |
 | Total Vice | `ver JAD` (`639JAD01`) | 1997 | `KonamiArcade` | `Nothing` | Japan revision |
 | Total Vice | `ver AAB` (`639AAB01`) | 1997 | `KonamiArcade` | `Nothing` | Asia revision |
 | Total Vice | `ver UAC` (`639UAC01`) | 1997 | `KonamiArcade` | `Nothing` | US revision |

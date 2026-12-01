@@ -406,7 +406,7 @@ void AtapiDrive::StopAudio(AudioStatus status) {
     audio_cursor_ = 0;
 }
 
-void AtapiDrive::MixAudio(i16& left, i16& right) {
+void AtapiDrive::MixAudio(i32& left, i32& right) {
     if (audio_status_ != AudioStatus::Playing) return;
     if (audio_cursor_ == 0 && !disc_->ReadAudioSector(audio_lba_, audio_sector_)) {
         StopAudio(AudioStatus::Error);
@@ -414,13 +414,13 @@ void AtapiDrive::MixAudio(i16& left, i16& right) {
     }
     const i32 cd_left = audio_sector_[audio_cursor_++];
     const i32 cd_right = audio_sector_[audio_cursor_++];
-    const auto mix = [&](i16 sample, std::size_t port) {
+    const auto mix = [&](i32& sample, std::size_t port) {
         const auto select = audio_control_[port] & 3U;
         const i32 sum = ((select & 1U) ? cd_left : 0) + ((select & 2U) ? cd_right : 0);
-        return static_cast<i16>(std::clamp(sample + sum * audio_control_[port + 1] / 255, -32768, 32767));
+        sample += sum * audio_control_[port + 1] / 255;
     };
-    left = mix(left, 8);
-    right = mix(right, 10);
+    mix(left, 8);
+    mix(right, 10);
     if (audio_cursor_ == audio_sector_.size()) {
         audio_cursor_ = 0;
         if (++audio_lba_ == audio_end_) StopAudio(AudioStatus::Completed);

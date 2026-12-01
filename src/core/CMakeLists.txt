@@ -22,6 +22,7 @@ add_library(m2core STATIC
   src/boards/board.cpp
   src/boards/konami_arcade_board.cpp
   src/boards/konami_nvram.cpp
+  src/boards/ymz280b.cpp
   src/boards/atapi_drive.cpp
   src/boards/ata_disk.cpp
   src/media/disc_image.cpp

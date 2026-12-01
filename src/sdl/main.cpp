@@ -17,6 +17,7 @@
 #include "m2/common/log.h"
 #include "m2/machine/machine.h"
 #include "m2/media/boot_rom.h"
+#include "../frontend/konami.h"
 #include "m2/media/disc_image.h"
 #include "../frontend/persistent_memory.h"
 
@@ -39,7 +40,9 @@ void PrintUsage() {
         << "  --arcade-hires                            Use the Konami 512x384 video strap\n"
         << "  --eeprom <path>                           Konami 128-byte 93C46 image\n"
         << "  --timekeeper <path>                       Konami 8 KiB M48T58 image\n"
+        << "  --ymz-rom <path>                          Konami YMZ280B sample ROM\n"
         << "      Konami keys: 5/6 coin, 9 service, F3 test, P2 WASD/J/K/L/2.\n"
+        << "      Konami guns: mouse aim, left click shoot, right click reload. Hold Shift for P2.\n"
         << "  --nvram <path>                            Persistent 15-byte BattMem image\n"
         << "  --remote <dir>                            Optional read-only /remote host directory\n"
         << "  --cmd <line>                              Queue a Portfolio shell command (repeatable)\n"
@@ -117,6 +120,7 @@ std::string FormatTitle(std::string_view profile_name, double fps, m2::u64 frame
 int main(int argc, char* argv[]) {
     m2::MachineConfig config{};
     bool arcade_hires = false, arcade_dips_set = false;
+    std::filesystem::path ymz_rom_path;
     unsigned arcade_dips = 0xff;
     std::filesystem::path rom_path;
     std::filesystem::path dbinfo_path;
@@ -195,6 +199,7 @@ int main(int argc, char* argv[]) {
         if (arg == "--arcade-hires") { arcade_hires = true; continue; }
         if (arg == "--eeprom" && (i + 1) < argc) { persistent_memory.eeprom_path = argv[++i]; continue; }
         if (arg == "--timekeeper" && (i + 1) < argc) { persistent_memory.timekeeper_path = argv[++i]; continue; }
+        if (arg == "--ymz-rom" && (i + 1) < argc) { ymz_rom_path = argv[++i]; continue; }
         if (arg == "--nvram" && (i + 1) < argc) {
             persistent_memory.nvram_path = argv[++i];
             continue;
@@ -293,6 +298,7 @@ int main(int argc, char* argv[]) {
         machine.SetHostFsRoot(remote_path);
     }
     if (!persistent_memory.Load(machine)) return EXIT_FAILURE;
+    if (!m2::frontend::LoadYmzRom(machine, ymz_rom_path)) return EXIT_FAILURE;
     for (const auto& cmd : commands) {
         machine.QueueConsoleCommand(cmd);
     }
@@ -457,6 +463,21 @@ int main(int argc, char* argv[]) {
             if (gamepads[0]) arcade.coin1 |= SDL_GetGamepadButton(gamepads[0], SDL_GAMEPAD_BUTTON_BACK);
             if (gamepads[1]) arcade.coin2 |= SDL_GetGamepadButton(gamepads[1], SDL_GAMEPAD_BUTTON_BACK);
             machine.SetArcadeInputs(arcade);
+            m2::ArcadeGun gun;
+            if (SDL_GetMouseFocus() == window) {
+                float x = 0, y = 0;
+                const auto held = SDL_GetMouseState(&x, &y);
+                gun.trigger = (held & SDL_BUTTON_LMASK) != 0;
+                gun.reload = (held & SDL_BUTTON_RMASK) != 0;
+                if (SDL_RenderCoordinatesFromWindow(renderer, x, y, &x, &y) &&
+                    x >= 0 && y >= 0 && x < static_cast<float>(tex_w) && y < static_cast<float>(tex_h)) {
+                    gun.x = static_cast<m2::i32>(x * (arcade_hires ? 512.0f : 640.0f) / static_cast<float>(tex_w));
+                    gun.y = static_cast<m2::i32>(y * (arcade_hires ? 384.0f : 240.0f) / static_cast<float>(tex_h));
+                }
+            }
+            const bool player_two = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+            machine.SetArcadeGun(0, player_two ? m2::ArcadeGun{} : gun);
+            machine.SetArcadeGun(1, player_two ? gun : m2::ArcadeGun{});
         }
         for (m2::u32 port = 0; port < 2; ++port) {
             auto buttons = B::None;
