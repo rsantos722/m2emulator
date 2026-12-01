@@ -38,15 +38,21 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Title | Revision / Code | Year | Profile | Status | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Battle Tryst | `ver JAC` (`636JAC02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM |
+| Battle Tryst | `ver JAA` (`636JAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, JAA EEPROM and Timekeeper |
+| Battle Tryst | `ver AAA` (`636AAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, AAA EEPROM and Timekeeper |
 | Evil Night | `ver UBA` (`810UBA02`) | 1998 | `KonamiArcade` | `Nothing` | Lightgun |
+| Evil Night (Hell Night Conversion) | Modded | 1998 | `KonamiArcade` | `Intro / Menu` | Lightgun, low-resolution arcade video, space-padded UBA EEPROM and Timekeeper |
 | Hell Night | `ver EAA` (`810EAA02`) | 1998 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video, initialized EEPROM |
 | Heat of Eleven '98 | `ver EAA` (`703EAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, 512×384 arcade video |
+| World Soccer Championship | `ver JAA` (`703JAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, 512×384 arcade video, JAA EEPROM and Timekeeper |
 | Tobe! Polystars | `ver JAA` (`623JAA02`) | 1997 | `KonamiArcade` | `In-Game` | |
 | Total Vice | `ver EBA` (`639EBA01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun |
+| Total Vice | `ver EAC` (`639EAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, EAC EEPROM |
 | Total Vice | `ver EAD` (`639EAD01`) | 1997 | `KonamiArcade` | `Nothing` | Lightgun |
-| Total Vice | `ver JAD` (`639JAD01`) | 1997 | `KonamiArcade` | `Nothing` | Japan revision |
-| Total Vice | `ver AAB` (`639AAB01`) | 1997 | `KonamiArcade` | `Nothing` | Asia revision |
-| Total Vice | `ver UAC` (`639UAC01`) | 1997 | `KonamiArcade` | `Nothing` | US revision |
+| Total Vice | `ver JAD` (`639JAD01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video, JAD EEPROM |
+| Total Vice | `ver AAB` (`639AAB01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, AAB EEPROM |
+| Total Vice | `ver AAC` (`639AAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, AAB EEPROM |
+| Total Vice | `ver UAC` (`639UAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, UAC EEPROM |
 
 ---
 
@@ -59,7 +65,8 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Tobe! Polystars | `poly-wip4` | `ConsumerFZ35S` | `In-Game` | Silent audio (disc sound module has playback stubs) |
 | Battle Tryst (FZ-35S) | `btltryst_fz35_01` | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM |
 | shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | |
-| Ironblood | Prototype / SDK Mercury build (`IB` / `IB_JOHN`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
+| Ironblood | `IB_RUNTIME.ISO` | `ConsumerFZ35S` | `In-Game` | |
+| Ironblood | `IB_JOHN_RUNTIME2.ISO` | `ConsumerFZ35S` | `In-Game` | Arena geometry obscures the fighters |
 | M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `ConsumerFZ35S` | `Nothing` | |
 
 ---
@@ -93,7 +100,6 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | `mercury/testbboard` | Billboard sprite / quad rendering | `Playable` | |
 | `mercury/viewer` | 3D model viewer (single CPU) | `Playable` | |
 | `mercury/viewer_mp` | 3D model viewer (dual CPU MP) | `Playable` | |
-| `mercury/MPEG` | Mercury 3D + MPEG texture / video playback | `Nothing` | |
 
 ### Triangle Engine (CLT) Samples
 
@@ -102,7 +108,6 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | `graphics/clt/gsquare` | Minimal Gouraud-shaded quad | `Playable` | |
 | `graphics/clt/cltspinclip` | Rotating primitive + clip window | `Playable` | |
 | `graphics/clt/cltsurface` | Textured surface rendering | `Playable` | |
-| `graphics/clt/height_field` | 3D height-field mesh | `Nothing` | |
 | `graphics/clt/scrolling` | Texture scrolling | `Playable` | |
 
 ### 2D Graphics, Blitter, Graphics Folio & Font Samples
@@ -124,8 +129,13 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | `graphics/frame2d/movesprite` | Animated / moving sprite | `Playable` | |
 | `graphics/frame2d/automapper` | Sprite UV / corner mapping | `Playable` | |
 | `graphics/frame2d/renderorder` | Draw order / layering | `Playable` | |
-| `graphics/frame2d/spin3d2d` | Mixed 2D / 3D rendering | `Nothing` | |
-| `graphics/fonts/showfont` | Basic font rendering | `Nothing` | Also `bounce`, `colors`, `newfont`, `rotate`, `showmessage`, `transform` |
+| `graphics/fonts/showfont` | Basic font rendering | `Playable` | |
+| `graphics/fonts/bounce` | Animated text | `Playable` | |
+| `graphics/fonts/colors` | Foreground and background colors | `Playable` | |
+| `graphics/fonts/newfont` | Individual glyph rendering | `Playable` | |
+| `graphics/fonts/rotate` | Rotating text | `Playable` | |
+| `graphics/fonts/showmessage` | Command-line text rendering | `Playable` | |
+| `graphics/fonts/transform` | Interactive text transforms | `Playable` | |
 
 ### Audio (DSPP) Samples
 
@@ -135,17 +145,27 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | `audio/Misc/tone` | Triangle oscillator and audio cue | `Playable` | |
 | `audio/Misc/playsample` | FIFO DMA sample playback | `Playable` | |
 | `audio/Misc/ta_timer` | Audio clock tests | `Playable` | |
+| `audio/Misc/simple_envelope` | Envelope generation | `Playable` | |
+| `audio/Misc/ta_attach` | Sample attachments and signals | `Playable` | |
+| `audio/Misc/ta_customdelay` | Sample playback with custom delay | `Playable` | |
+| `audio/Misc/ta_envelope` | Envelope start and release | `Playable` | |
+| `audio/Misc/ta_pitchnotes` | Sample pitch control | `Playable` | |
+| `audio/Misc/ta_sweeps` | DSP knob updates | `Playable` | |
+| `audio/Misc/ta_tuning` | Custom musical tuning | `Playable` | |
 | `audio/EZSound` | Simple sample playback | `Nothing` | |
 | `audio/EZ3DSound` | Simple 3D spatial audio | `Nothing` | |
 | `audio/SoundEffects` | Multi-voice SFX mixing | `Nothing` | |
 | `audio/Sound3D` | Full 3D Doppler / spatializer patch | `Nothing` | |
 | `audio/DrumBox` | Interactive drum sequencer | `Nothing` | |
 | `audio/CoalRiver` | Music / synthesis demo | `Nothing` | |
-| `audio/Juggler` | Audio Juggler sequence playback | `Nothing` | |
+| `audio/Juggler/tj_simple` | Timed event sequence | `Playable` | |
+| `audio/Juggler/tj_multi` | Concurrent timed event sequences | `Playable` | |
+| `audio/Juggler/tj_canon` | Audio Juggler sequence playback | `Nothing` | |
 | `audio/MarkovMusic` | Procedural music synthesis | `Nothing` | |
 | `audio/Patches` | AudioPatch DSP graph composition | `Nothing` | |
 | `audio/Score` | MIDI / score playback | `Nothing` | |
-| `audio/Spooling` | Streaming audio spooler (DMA) | `Nothing` | |
+| `audio/Spooling/ta_spool` | DMA buffer chaining | `Playable` | |
+| `audio/Spooling/tsp_spoolsoundfile` | Threaded sound file playback | `Playable` | |
 | `audio/Spooling/playsf` | Streaming audio spooler (DMA) | `Playable` | |
 | `audio/SoundEffects/windpatch` | DSP instrument patch synthesis | `Playable` | |
 
@@ -160,20 +180,20 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | `streaming/PlaySA` | Streaming audio playback | `Playable` | |
 | `streaming/VideoPlayer` | Full DataStream video + audio player | `Playable` | |
 
-### Kernel, Assembly, Input & I/O Samples
+### Kernel, Input & I/O Samples
 
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
-| `assembly/hello` | Minimal PPC602 assembly program | `Nothing` | |
-| `assembly/numbers` | PPC602 arithmetic / formatting | `Nothing` | |
 | `kernel` samples | `UserExceptions`, `msgpassing`, `signals`, `timerread`, `timersleep`, `fasttiming`, `metronome`, `memdebug` | `Playable` | |
 | `kernel/argpassing` | Thread argument passing | `Playable` | |
 | `eventbroker/lookie` | Control Pad input events | `Playable` | |
 | `eventbroker/cpdump` | Control Port inventory | `Playable` | |
-| `eventbroker/EventBrokerTests` | Control Port / gamepad input events | `Nothing` | |
+| `Tests/EventBroker/focus` | Event Broker focus query | `Playable` | |
+| `Tests/EventBroker/luckie` | Control pad button events | `Playable` | |
+| `Tests/EventBroker/maus` | Mouse motion and button events | `Playable` | Requires a mouse |
 | `filesystem/ls` | Directory listing | `Playable` | |
 | `filesystem` samples | `type`, `walker` | `Playable` | |
-| `misc/dbgconsole` | Debug serial console I/O | `Nothing` | |
+| `misc/dbgconsole` | On-screen debug console | `Playable` | |
 | `misc/compression` | Compression folio tests | `Playable` | |
 | `Tests/Kernel/setjmp` | Nonlocal jumps | `Playable` | |
 | `Tests/Math/f16_muldiv` | Float and fixed-point arithmetic | `Playable` | |

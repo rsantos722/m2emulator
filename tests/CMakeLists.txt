@@ -54,3 +54,6 @@ endif()
 m2_add_unit_test(test_bin_cue test_bin_cue.cpp)
 m2_add_unit_test(test_konami_arcade test_konami_arcade.cpp)
 m2_add_unit_test(test_ymz280b test_ymz280b.cpp)
+
+m2_add_unit_test(test_chd test_chd.cpp)
+target_include_directories(test_chd SYSTEM PRIVATE "${libchdr_SOURCE_DIR}/deps/miniz-3.1.1")

@@ -1,6 +1,7 @@
 #include "m2/cde/cde.h"
 #include "m2/bus/address_bus.h"
 #include <algorithm>
+#include <cstring>
 namespace m2 {
 namespace {
 u8 Bcd(u32 n) { return static_cast<u8>(((n / 10U) << 4U) | (n % 10U)); }
@@ -18,12 +19,25 @@ void Cde::CdPacket(std::vector<u8> packet) {
 }
 void Cde::CdQReport() {
     std::vector<u8> q(11, 0); q[0] = 0x1c; q[1] = 0x41;
-    const std::array<u8, 4> points{0xa0, 0xa1, 0xa2, 1};
-    q[3] = points[cd_q_point_++ % 4U];
-    if (q[3] == 0xa0 || q[3] == 0xa1) q[8] = 1;
-    else {
-        const u32 msf = Msf(q[3] == 1 ? 150U : 150U + (disc_ ? disc_->SectorCount() : 0U));
-        q[8] = static_cast<u8>(msf >> 16U); q[9] = static_cast<u8>(msf >> 8U); q[10] = static_cast<u8>(msf);
+    const auto tracks = disc_ ? disc_->Tracks() : std::span<const DiscImage::Track>{};
+    const auto point = cd_q_point_++ % (3 + std::max<std::size_t>(tracks.size(), 1));
+    if (point < 2) {
+        q[3] = static_cast<u8>(0xa0 + point);
+        q[8] = tracks.empty() ? 1 : Bcd(point == 0 ? tracks.front().number : tracks.back().number);
+    } else {
+        u32 lba = disc_ ? disc_->SectorCount() : 0;
+        q[3] = 0xa2;
+        if (point >= 3) {
+            const DiscImage::Track track = tracks.empty() ? DiscImage::Track{1, false, 0, 0} :
+                tracks[point - 3];
+            q[1] = track.audio ? 0x01 : 0x41;
+            q[3] = Bcd(track.number);
+            lba = track.index_lba;
+        }
+        const u32 msf = Msf(150 + lba);
+        q[8] = static_cast<u8>(msf >> 16U);
+        q[9] = static_cast<u8>(msf >> 8U);
+        q[10] = static_cast<u8>(msf);
     }
     CdPacket(std::move(q));
 }
@@ -89,17 +103,35 @@ void Cde::CdCommand(u32 value) {
 }
 void Cde::CdTransfer() {
     if (!disc_ || !bus_ || cd_sector_ < 150U) return;
-    std::array<u8, 2344> sector{};
-    const u32 header = (Msf(cd_sector_) << 8U) | 1U;
-    WriteBe32(sector.data(), header); WriteBe32(sector.data() + 2340, header);
-    if (!disc_->ReadSector(cd_sector_ - 150U, std::span<u8>(sector).subspan(4, 2048))) return;
+    const u32 lba = cd_sector_ - 150U;
+    const auto* track = disc_->TrackAt(lba);
+    const bool audio = cd_format_ == 0 && track && track->audio;
+    std::array<u8, DiscImage::kRawSectorSize> sector{};
+    if (audio) {
+        std::array<i16, DiscImage::kAudioFramesPerSector * 2> samples{};
+        if (!disc_->ReadAudioSector(lba, samples)) return;
+        for (std::size_t i = 0; i < samples.size(); ++i)
+            WriteBe16(sector.data() + i * 2, static_cast<u16>(samples[i]));
+    } else {
+        const u32 header = (Msf(cd_sector_) << 8U) | 1U;
+        if (disc_->HasRawSectors()) {
+            if (!track || track->audio || !disc_->ReadRawSector(lba, sector)) return;
+            // Strip the 12 sync bytes. Bob appends a four-byte completion word.
+            std::memmove(sector.data(), sector.data() + 12, 2340);
+        } else {
+            WriteBe32(sector.data(), header);
+            if (!disc_->ReadSector(lba, std::span<u8>(sector).subspan(4, DiscImage::kSectorSize))) return;
+        }
+        WriteBe32(sector.data() + 2340, header);
+    }
+    const std::size_t start = audio || (cd_format_ & 0x10U) ? 0U : 4U;
+    const std::size_t available = audio ? sector.size() :
+        (cd_format_ & 8U) ? 2344U - start : DiscImage::kSectorSize;
     bool transferred = false;
     for (std::size_t i = 0; i < cd_dma_.size(); ++i) {
         auto& dma = cd_dma_[i];
         if ((dma.control & 0x80U) == 0) continue;
-        // ISO-2048 has no auxiliary/audio data for channel two.
-        const std::size_t start = (cd_format_ & 0x10U) ? 0U : 4U;
-        const std::size_t available = (cd_format_ & 8U) ? sector.size() - start : 2048U;
+        // The second DMA channel carries physical subcode timing.
         if (dma.count > available || i != 0) { int_status_ |= i == 0 ? 0x2000U : 0x4000U; continue; }
         if (u8* dst = bus_->SdramPointer(dma.address, dma.count)) {
             std::copy_n(sector.data() + start, dma.count, dst);

@@ -5,7 +5,7 @@ Experimental cross-platform emulator for 3DO M2 / M2X software (consumer/prototy
 ## Stack & Structure
 
 - **Language**: ISO C++20 (`CMAKE_CXX_EXTENSIONS OFF`) with deterministic floating-point flags (`-ffp-contract=off -fno-fast-math` / `/fp:precise /fp:contract-`) for PowerPC 602 and Triangle Engine accuracy.
-- **Build**: CMake (>= 3.24) + Ninja, with zero external dependencies required for the core, CLI, and tests.
+- **Build**: CMake (>= 3.24) + Ninja, with a pinned libchdr source download at configure time for static CHD decoding.
 - **Layout**:
   - `src/core/` (`m2core`): Platform-agnostic emulator core (dual PPC602, memory bus, Bulldog ASIC, CDE, board expansions, scheduler). 
   - `src/cli/` (`m2emu-cli`): Minimal headless runner for boot bring-up and debugging.

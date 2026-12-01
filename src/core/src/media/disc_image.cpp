@@ -113,9 +113,10 @@ bool DiscImage::LoadCue(const std::filesystem::path& path, std::string& error, M
                 return invalid();
             image.tracks_.push_back({track.number, track.audio, static_cast<u32>(lba),
                                      static_cast<u32>(lba + pregap + index - start)});
-            if (pregap) image.segments_.push_back({static_cast<u32>(lba), source, 0, true});
+            if (pregap) image.segments_.push_back({static_cast<u32>(lba), source, 0, SectorLayout::Blank});
             lba += pregap;
-            image.segments_.push_back({static_cast<u32>(lba), source, start, false});
+            image.segments_.push_back({static_cast<u32>(lba), source, start,
+                track.audio ? SectorLayout::Audio : SectorLayout::Mode1Raw});
             lba += end - start;
         }
     }
@@ -127,6 +128,7 @@ bool DiscImage::LoadCue(const std::filesystem::path& path, std::string& error, M
 }
 bool DiscImage::Assign(std::span<const u8> bytes, Medium medium) {
     if (bytes.empty() || bytes.size() % kSectorSize != 0 || bytes.size() / kSectorSize > std::numeric_limits<u32>::max()) return false;
+    chd_.reset();
     sources_.clear();
     segments_.clear();
     tracks_ = {{1, false, 0, 0}};
@@ -139,6 +141,7 @@ bool DiscImage::Assign(std::span<const u8> bytes, Medium medium) {
 bool DiscImage::Load(const std::filesystem::path& path, std::string& error, Medium medium) {
     auto extension = path.extension().string();
     for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (extension == ".chd") return LoadChd(path, error, medium);
     if (extension == ".cue") return LoadCue(path, error, medium);
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) { error = "Failed to open disc image: " + path.string(); return false; }
@@ -147,6 +150,7 @@ bool DiscImage::Load(const std::filesystem::path& path, std::string& error, Medi
         error = "Expected a nonempty ISO-2048 sector image: " + path.string(); return false;
     }
     // Retain the open stream: a mounted image uses constant memory regardless of size.
+    chd_.reset();
     sources_.clear();
     segments_.clear();
     tracks_ = {{1, false, 0, 0}};
@@ -160,8 +164,20 @@ bool DiscImage::Load(const std::filesystem::path& path, std::string& error, Medi
 bool DiscImage::ReadSector(u32 lba, std::span<u8> destination) const noexcept {
     if (lba >= SectorCount() || destination.size() != kSectorSize) return false;
     if (HasRawSectors()) {
-        const auto* track = TrackAt(lba);
-        if (!track || track->audio) return false;
+        const auto& segment = SegmentAt(lba);
+        if (segment.layout == SectorLayout::Audio) return false;
+        if (segment.layout == SectorLayout::Blank) {
+            if (TrackAt(lba)->audio) return false;
+            std::ranges::fill(destination, 0);
+            return true;
+        }
+        if (chd_) {
+            const auto frame = ChdFrame(segment.file_sector + (lba - segment.lba));
+            if (frame.empty()) return false;
+            const std::size_t offset = segment.layout == SectorLayout::Mode1 ? 0 : 16;
+            std::ranges::copy(frame.subspan(offset, kSectorSize), destination.begin());
+            return true;
+        }
         std::array<u8, kRawSectorSize> raw{};
         if (!ReadRawSector(lba, raw)) return false;
         std::copy_n(raw.begin() + 16, kSectorSize, destination.begin());
@@ -179,22 +195,44 @@ const DiscImage::Track* DiscImage::TrackAt(u32 lba) const noexcept {
     return it == tracks_.begin() ? nullptr : &*std::prev(it);
 }
 
-bool DiscImage::ReadRawSector(u32 lba, std::span<u8> destination) const noexcept {
-    if (!HasRawSectors() || lba >= sector_count_ || destination.size() != kRawSectorSize) return false;
+const DiscImage::Segment& DiscImage::SegmentAt(u32 lba) const noexcept {
     const auto it = std::upper_bound(segments_.begin(), segments_.end(), lba,
         [](u32 sector, const Segment& segment) { return sector < segment.lba; });
-    const auto& segment = *std::prev(it);
-    if (segment.blank) {
+    return *std::prev(it);
+}
+
+bool DiscImage::ReadRawSector(u32 lba, std::span<u8> destination) const noexcept {
+    if (!HasRawSectors() || lba >= sector_count_ || destination.size() != kRawSectorSize) return false;
+    const auto& segment = SegmentAt(lba);
+    if (segment.layout == SectorLayout::Blank) {
         std::fill(destination.begin(), destination.end(), 0);
         return true;
     }
     const u64 file_sector = u64{segment.file_sector} + lba - segment.lba;
-    return ReadAt(sources_[segment.source], file_sector * kRawSectorSize, destination);
+    if (!chd_) return ReadAt(sources_[segment.source], file_sector * kRawSectorSize, destination);
+    const auto frame = ChdFrame(static_cast<u32>(file_sector));
+    if (frame.empty()) return false;
+    if (segment.layout == SectorLayout::Mode1) {
+        std::ranges::fill(destination, 0);
+        std::ranges::copy(frame.first(kSectorSize), destination.begin() + 16);
+        EncodeMode1(lba, destination);
+    } else {
+        std::ranges::copy(frame.first(kRawSectorSize), destination.begin());
+        // Keep the same little-endian PCM byte order as BIN/CUE images.
+        if (segment.layout == SectorLayout::Audio) {
+            for (std::size_t i = 0; i < destination.size(); i += 2)
+                std::swap(destination[i], destination[i + 1]);
+        }
+    }
+    return true;
 }
 
 bool DiscImage::ReadAudioSector(u32 lba, std::span<i16> destination) const noexcept {
-    const auto* track = TrackAt(lba);
-    if (!track || !track->audio || destination.size() != kAudioFramesPerSector * 2) return false;
+    if (!HasRawSectors() || lba >= sector_count_ || destination.size() != kAudioFramesPerSector * 2)
+        return false;
+    const auto layout = SegmentAt(lba).layout;
+    if (layout != SectorLayout::Audio && !(layout == SectorLayout::Blank && TrackAt(lba)->audio))
+        return false;
     std::array<u8, kRawSectorSize> raw{};
     if (!ReadRawSector(lba, raw)) return false;
     for (std::size_t i = 0; i < destination.size(); ++i) {

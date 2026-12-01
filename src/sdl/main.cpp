@@ -31,7 +31,7 @@ void PrintUsage() {
         << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
-        << "  --disc <path>                             Optional ISO-2048 or BIN/CUE disc image\n"
+        << "  --disc <path>                             Optional ISO-2048, BIN/CUE, or CHD disc image\n"
         << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
         << "  --mouse                                   Connect a Control Port mouse\n"
         << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"

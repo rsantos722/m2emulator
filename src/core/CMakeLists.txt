@@ -26,6 +26,7 @@ add_library(m2core STATIC
   src/boards/atapi_drive.cpp
   src/boards/ata_disk.cpp
   src/media/disc_image.cpp
+  src/media/chd_disc.cpp
   src/cde/lccd.cpp
   src/media/boot_rom.cpp
   src/machine/machine.cpp
@@ -37,6 +38,8 @@ target_include_directories(m2core
 )
 
 target_link_libraries(m2core
+  PRIVATE
+    chdr-static
   PUBLIC
     m2_project_options
 )

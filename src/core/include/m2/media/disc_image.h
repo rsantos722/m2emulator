@@ -2,6 +2,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -33,17 +34,25 @@ public:
     [[nodiscard]] bool ReadSector(u32 lba, std::span<u8> destination) const noexcept;
     [[nodiscard]] std::span<const Track> Tracks() const noexcept { return tracks_; }
     [[nodiscard]] const Track* TrackAt(u32 lba) const noexcept;
-    [[nodiscard]] bool HasRawSectors() const noexcept { return !sources_.empty(); }
+    [[nodiscard]] bool HasRawSectors() const noexcept { return !segments_.empty(); }
     [[nodiscard]] bool ReadRawSector(u32 lba, std::span<u8> destination) const noexcept;
     [[nodiscard]] bool ReadAudioSector(u32 lba, std::span<i16> destination) const noexcept;
 private:
+    struct ChdState;
+    struct CloseChd { void operator()(ChdState* state) const noexcept; };
+    enum class SectorLayout : u8 { Blank, Mode1, Mode1Raw, Audio };
     struct Segment {
         u32 lba;
         std::size_t source;
         u32 file_sector;
-        bool blank;
+        SectorLayout layout;
     };
+    [[nodiscard]] const Segment& SegmentAt(u32 lba) const noexcept;
     bool LoadCue(const std::filesystem::path& path, std::string& error, Medium medium);
+    bool LoadChd(const std::filesystem::path& path, std::string& error, Medium medium);
+    [[nodiscard]] std::span<const u8> ChdFrame(u32 frame) const noexcept;
+    static void EncodeMode1(u32 lba, std::span<u8> raw) noexcept;
+    std::unique_ptr<ChdState, CloseChd> chd_;
     std::vector<u8> bytes_;
     mutable std::ifstream file_;
     mutable std::vector<std::ifstream> sources_;

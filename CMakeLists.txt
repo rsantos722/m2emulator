@@ -40,6 +40,7 @@ option(M2_BUILD_SDL "Build the SDL3 live window frontend when SDL3 is available"
 option(M2_REQUIRE_SDL "Fail configure if M2_BUILD_SDL=ON and SDL3 cannot be found" OFF)
 option(M2_BUILD_TESTS "Build the unit tests" ON)
 
+include(LibChdr)
 add_subdirectory(src/core)
 
 if(M2_BUILD_CLI)
