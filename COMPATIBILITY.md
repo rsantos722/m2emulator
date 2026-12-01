@@ -66,7 +66,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Battle Tryst (FZ-35S) | `btltryst_fz35_01` | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM |
 | shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | |
 | Ironblood | `IB_RUNTIME.ISO` | `ConsumerFZ35S` | `In-Game` | |
-| Ironblood | `IB_JOHN_RUNTIME2.ISO` | `ConsumerFZ35S` | `In-Game` | Arena geometry obscures the fighters |
+| Ironblood | `IB_JOHN_RUNTIME2.ISO` | `ConsumerFZ35S` | `In-Game` | |
 | M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `ConsumerFZ35S` | `Nothing` | |
 
 ---
