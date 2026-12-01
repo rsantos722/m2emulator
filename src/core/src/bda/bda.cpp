@@ -18,7 +18,7 @@ Bda::Bda(AddressBus& bus) : vdu_(bus), te_(bus), dspp_(bus), control_port_(bus),
     Reset(mem::kSdram8MiB, false);
 }
 
-void Bda::Reset(u32 ram_size_bytes, bool pal) {
+void Bda::Reset(u32 ram_size_bytes, bool pal, bool paired_ram) {
     pb_device_id_ = 0x00010000U;
     pb_control_ = 0;
     pb_int_en_ = 0;
@@ -28,8 +28,10 @@ void Bda::Reset(u32 ram_size_bytes, bool pal) {
 
     // Encode SS0 (bits 12..10) and SS1 (bits 15..13) using M2 SSTable {0,2,4,4,4,8,16,0}:
     //   8 MiB  => SS0=5 (8 MiB), SS1=0 (0 MiB) => 0x00001400
+    //   8 MiB arcade => SS0=2 (4 MiB), SS1=2 (4 MiB) => 0x00004800
     //   16 MiB => SS0=5 (8 MiB), SS1=5 (8 MiB) => 0x0000B400
-    mconfig_ = (ram_size_bytes >= mem::kSdram16MiB) ? 0x0000B400U : 0x00001400U;
+    mconfig_ = ram_size_bytes >= mem::kSdram16MiB ? 0x0000B400U :
+        (paired_ram ? 0x00004800U : 0x00001400U);
     mref_ = 0;
     mcntl_ = 0;
 

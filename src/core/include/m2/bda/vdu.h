@@ -30,6 +30,10 @@ public:
     void SetInterruptCallback(std::function<void(u32)> cb) { on_interrupt_ = std::move(cb); }
     void SetInterruptClearCallback(std::function<void(u32)> cb) { on_interrupt_clear_ = std::move(cb); }
     void Reset(bool pal = false);
+    void SetArcadeHighResolution(bool enabled) noexcept { arcade_high_resolution_ = enabled; }
+    [[nodiscard]] static constexpr CycleCount ArcadeHighResolutionCyclesPerFrame() noexcept {
+        return kArcadeCyclesPerLine * kArcadeLinesPerFrame;
+    }
 
     /// Advance the video raster by `cpu_cycles` (updates VLOC scanline & field bit).
     void AdvanceCycles(CycleCount cpu_cycles) noexcept;
@@ -48,6 +52,9 @@ public:
     void Write32(PhysAddr offset, u32 value, CpuId requester = CpuId::Master) override;
 
 private:
+    static constexpr u32 kArcadeLinesPerFrame = 416U;
+    // 66.67 MHz CPU, 684 dots per scanline, 16.9345 MHz dot clock.
+    static constexpr CycleCount kArcadeCyclesPerLine = 2693U;
     static constexpr u32 kNtscLinesPerField = 263U;
     static constexpr u32 kPalLinesPerField = 313U;
     // 66.666667 MHz / (59.94 Hz * 262.5 lines) ~= 4237 CPU cycles per NTSC scanline.
@@ -58,6 +65,7 @@ private:
     std::function<void(u32)> on_interrupt_clear_;
     AddressBus& bus_;
     bool pal_ = false;
+    bool arcade_high_resolution_ = false;
     u32 width_ = kDefaultWidth;
     u32 height_ = kDefaultHeight;
     u32 current_line_ = 0;

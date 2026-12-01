@@ -28,6 +28,9 @@ Machine::Machine(const MachineConfig& config)
     bus_.AttachBattClock(&cde_.BatteryClock());
     cde_.AttachBus(&bus_);
     bus_.AttachBoardExpansion(board_.get());
+    if (spec_.profile == HardwareProfile::KonamiArcade) {
+        bda_.AudioDsp().SetOutputMixer([this](i16& left, i16& right) { board_->MixAudio(left, right); });
+    }
 
     // Time Base ticks at BusClock / 4 = CPUClock / 8 (8.333 MHz on 66.67 MHz M2).
     const u32 tb_divider =
@@ -81,9 +84,12 @@ void Machine::Reset() {
     const PhysAddr dbg_addr = DebuggerInfoAddress();
 
     scheduler_.Reset();
-    bda_.Reset(spec_.sdram_bytes, pal);
+    bda_.Reset(spec_.sdram_bytes, pal, spec_.profile == HardwareProfile::KonamiArcade);
     bridgit_.Reset(dbg_addr);
     board_->Reset();
+    bus_.SetCpuIdStraps(board_->CpuIdStraps());
+    bda_.VideoUnit().SetArcadeHighResolution(spec_.profile == HardwareProfile::KonamiArcade &&
+                                           board_->CpuIdStraps() == 0);
     cde_.Reset(spec_.profile, spec_.video_standard, board_->SystemConfigStraps(),
                board_->BioBusDeviceDetect(), board_->BioBusMediaBlock());
     cde_.SetGpio1Input(board_->CdeGpio1Input());
@@ -107,12 +113,15 @@ void Machine::SoftReset() {
 
 void Machine::MountDisc(std::shared_ptr<const DiscImage> disc) {
     bridgit_.MountDisc(disc);
-    if (board_->MountDisc(disc)) {
-        cde_.SetMediaBlock(board_->BioBusMediaBlock());
+    const bool board_media = board_->MountDisc(disc);
+    // The Konami drive is on BioBus. The FZ-21S LCCD supports CDs.
+    if (spec_.profile == HardwareProfile::KonamiArcade ||
+        (disc && disc->IsDvd() && spec_.profile == HardwareProfile::KioskM2X)) {
+        cde_.MountDisc(nullptr);
+    } else {
+        cde_.MountDisc(std::move(disc));
     }
-    // The FZ-21S profile has a CD-only LCCD drive.
-    if (disc && disc->IsDvd() && spec_.profile == HardwareProfile::KioskM2X) cde_.MountDisc(nullptr);
-    else cde_.MountDisc(std::move(disc));
+    if (board_media) cde_.SetMediaBlock(board_->BioBusMediaBlock());
 }
 
 bool Machine::LoadHardDisk(const std::filesystem::path& path, std::string& error) {
@@ -130,6 +139,28 @@ void Machine::LoadDebugInfo(std::span<const u8> dbinfo_bytes) {
     dbinfo_bytes_.assign(dbinfo_bytes.begin(), dbinfo_bytes.end());
     bridgit_.Reset(DebuggerInfoAddress());
     WriteDebugInfoToSdram();
+}
+
+void Machine::SetControlPadState(u32 port, ControlPadButtons buttons) {
+    if (spec_.profile == HardwareProfile::KonamiArcade) {
+        // Console button values encode directions and A/B/C/Start in reverse bit order.
+        constexpr ControlPadButtons keys[]{ControlPadButtons::Left, ControlPadButtons::Right,
+            ControlPadButtons::Up, ControlPadButtons::Down, ControlPadButtons::A,
+            ControlPadButtons::B, ControlPadButtons::C, ControlPadButtons::Start};
+        u8 player = 0;
+        for (u32 i = 0; i < 8; ++i)
+            if (static_cast<u32>(buttons) & static_cast<u32>(keys[i])) player |= static_cast<u8>(1U << i);
+        board_->SetArcadePlayer(port, player);
+    } else {
+        bda_.ControllerPort().SetControlPadState(port, buttons);
+    }
+}
+
+void Machine::SetArcadeDips(u8 switches, bool low_res) {
+    board_->SetArcadeDips(switches, low_res);
+    bus_.SetCpuIdStraps(board_->CpuIdStraps());
+    bda_.VideoUnit().SetArcadeHighResolution(spec_.profile == HardwareProfile::KonamiArcade && !low_res);
+    bda_.VideoUnit().RenderFrame();
 }
 
 void Machine::SetHostFsRoot(std::filesystem::path root) { bridgit_.SetHostFsRoot(std::move(root)); }
@@ -170,6 +201,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
         }
         bridgit_.AdvanceCycles(slice);
         cde_.AdvanceCycles(slice);
+        board_->AdvanceCycles(slice, spec_.cpu_clock_hz);
         cde_.BatteryClock().AdvanceCycles(slice, spec_.cpu_clock_hz);
         bda_.VideoUnit().AdvanceCycles(slice);
         bda_.ControllerPort().AdvanceCycles(slice, bda_.VideoUnit().CurrentLine());
@@ -181,11 +213,16 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
     }
 }
 
-void Machine::RunFrame() {
-    const u32 fps = (spec_.video_standard == VideoStandard::Pal) ? 50U : 60U;
-    const CycleCount cycles_per_frame = spec_.cpu_clock_hz / fps;
+CycleCount Machine::CyclesPerFrame() const noexcept {
+    if (spec_.profile == HardwareProfile::KonamiArcade && board_->CpuIdStraps() == 0) {
+        return Vdu::ArcadeHighResolutionCyclesPerFrame();
+    }
+    const u32 fps = spec_.video_standard == VideoStandard::Pal ? 50U : 60U;
+    return spec_.cpu_clock_hz / fps;
+}
 
-    RunCycles(cycles_per_frame);
+void Machine::RunFrame() {
+    RunCycles(CyclesPerFrame());
     bda_.VideoUnit().RenderFrame();
     ++frame_count_;
 }

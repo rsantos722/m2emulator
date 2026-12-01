@@ -19,8 +19,7 @@ u32 BuildRawSysConf(HardwareProfile profile, VideoStandard video_standard, u32 b
             decoded |= (3U << 15U);  // SYSINFO_SYSTYPE_DEVCARD
             break;
         case HardwareProfile::KonamiArcade:
-            decoded |= (0U << 15U);  // Coreboard / Player
-            break;
+            return board_straps; // Konami coreboard presents the raw arcade straps.
         case HardwareProfile::KioskM2X:
             decoded |= (0U << 15U);  // Player / Kiosk
             break;

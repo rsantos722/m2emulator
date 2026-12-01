@@ -18,6 +18,7 @@ public:
     [[nodiscard]] u64 WriteGeneration() const noexcept { return write_generation_; }
     void ConfigureRam(u32 ram_size_bytes);
     void SetDualCpu(bool dual_cpu) noexcept { dual_cpu_ = dual_cpu; }
+    void SetCpuIdStraps(u32 straps) noexcept { cpu_id_straps_ = straps; }
     void SetBootRom(std::span<const u8> rom_bytes);
     void SetMmioTraceCallback(MmioTraceCallback callback) { mmio_trace_ = std::move(callback); }
 
@@ -52,6 +53,7 @@ private:
     std::vector<u8> sdram_;
     std::vector<u8> boot_rom_;
     u64 write_generation_ = 0;
+    u32 cpu_id_straps_ = 0;
     bool dual_cpu_ = true;
 
     MmioDevice* bda_ = nullptr;

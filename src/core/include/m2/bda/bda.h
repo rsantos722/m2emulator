@@ -26,7 +26,7 @@ class Bda final : public MmioDevice {
 public:
     explicit Bda(AddressBus& bus);
 
-    void Reset(u32 ram_size_bytes, bool pal = false);
+    void Reset(u32 ram_size_bytes, bool pal = false, bool paired_ram = false);
 
     void RaiseInterrupt(u32 mask) noexcept;
     void ClearInterrupt(u32 mask) noexcept;

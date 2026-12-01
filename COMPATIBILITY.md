@@ -22,7 +22,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Portfolio OS SDK Debug Flash Boot ROM (`ROM.m2.flash.debug`) | `ConsumerFZ35S` / `DevKit16MB` | `Boots` | |
 | Panasonic FZ-35S Boot ROM | `ConsumerFZ35S` | `Boots` | |
 | Panasonic FZ-21S / FZ-21S1 Boot ROM | `KioskM2X` | `Boots` | |
-| Konami M2 Boot ROMs (`BOOTROM.8Q`) | `KonamiArcade` | `Nothing` | Per-game 16 Mbit MaskROMs |
+| Konami M2 Boot ROMs (`BOOTROM.8Q`) | `KonamiArcade` | `Boots` | |
 | Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | |
 | Portfolio OS (other v2.7 / v3.0 / v3.1 builds) — Kernel & Shell | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
 | Portfolio OS — Storage Manager (`StorageManager`) | `ConsumerFZ35S` | `Playable` | |
@@ -37,11 +37,11 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Title | Revision / Code | Year | Profile | Status | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Battle Tryst | `ver JAC` (`636JAC02`) | 1998 | `KonamiArcade` | `Nothing` | |
+| Battle Tryst | `ver JAC` (`636JAC02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM |
 | Evil Night | `ver UBA` (`810UBA02`) | 1998 | `KonamiArcade` | `Nothing` | Lightgun |
 | Hell Night | `ver EAA` (`810EAA02`) | 1998 | `KonamiArcade` | `Nothing` | European version of *Evil Night* |
-| Heat of Eleven '98 | `ver EAA` (`703EAA02`) | 1998 | `KonamiArcade` | `Nothing` | |
-| Tobe! Polystars | `ver JAA` (`623JAA02`) | 1997 | `KonamiArcade` | `Nothing` | |
+| Heat of Eleven '98 | `ver EAA` (`703EAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, 512×384 arcade video |
+| Tobe! Polystars | `ver JAA` (`623JAA02`) | 1997 | `KonamiArcade` | `In-Game` | |
 | Total Vice | `ver EBA` / `EAD` (`639EAD01`) | 1997 | `KonamiArcade` | `Nothing` | Lightgun |
 | Total Vice | `ver JAD` (`639JAD01`) | 1997 | `KonamiArcade` | `Nothing` | Japan revision |
 | Total Vice | `ver AAB` (`639AAB01`) | 1997 | `KonamiArcade` | `Nothing` | Asia revision |

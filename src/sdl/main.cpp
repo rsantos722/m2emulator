@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -29,11 +30,16 @@ void PrintUsage() {
         << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
-        << "  --disc <path>                             Optional ISO-2048 disc image\n"
+        << "  --disc <path>                             Optional ISO-2048 or BIN/CUE disc image\n"
         << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
         << "  --mouse                                   Connect a Control Port mouse\n"
         << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"
         << "  --storage-card <path>                     Persistent 128 KiB flash card image\n"
+        << "  --arcade-dips <hex>                       Konami JAMMA DIP byte (default FF)\n"
+        << "  --arcade-hires                            Use the Konami 512x384 video strap\n"
+        << "  --eeprom <path>                           Konami 128-byte 93C46 image\n"
+        << "  --timekeeper <path>                       Konami 8 KiB M48T58 image\n"
+        << "      Konami keys: 5/6 coin, 9 service, F3 test, P2 WASD/J/K/L/2.\n"
         << "  --nvram <path>                            Persistent 15-byte BattMem image\n"
         << "  --remote <dir>                            Optional read-only /remote host directory\n"
         << "  --cmd <line>                              Queue a Portfolio shell command (repeatable)\n"
@@ -110,6 +116,8 @@ std::string FormatTitle(std::string_view profile_name, double fps, m2::u64 frame
 
 int main(int argc, char* argv[]) {
     m2::MachineConfig config{};
+    bool arcade_hires = false, arcade_dips_set = false;
+    unsigned arcade_dips = 0xff;
     std::filesystem::path rom_path;
     std::filesystem::path dbinfo_path;
     std::filesystem::path disc_path;
@@ -173,6 +181,20 @@ int main(int argc, char* argv[]) {
             persistent_memory.storage_path = argv[++i];
             continue;
         }
+        if (arg == "--arcade-dips" && (i + 1) < argc) {
+            std::string_view value = argv[++i];
+            if (value.starts_with("0x") || value.starts_with("0X")) value.remove_prefix(2);
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), arcade_dips, 16);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || arcade_dips > 0xff) {
+                std::cerr << "Invalid --arcade-dips byte\n";
+                return EXIT_FAILURE;
+            }
+            arcade_dips_set = true;
+            continue;
+        }
+        if (arg == "--arcade-hires") { arcade_hires = true; continue; }
+        if (arg == "--eeprom" && (i + 1) < argc) { persistent_memory.eeprom_path = argv[++i]; continue; }
+        if (arg == "--timekeeper" && (i + 1) < argc) { persistent_memory.timekeeper_path = argv[++i]; continue; }
         if (arg == "--nvram" && (i + 1) < argc) {
             persistent_memory.nvram_path = argv[++i];
             continue;
@@ -210,7 +232,13 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
+    if ((arcade_hires || arcade_dips_set) && config.profile != m2::HardwareProfile::KonamiArcade) {
+        std::cerr << "Arcade DIP options require --profile konami\n";
+        return EXIT_FAILURE;
+    }
     m2::Machine machine(config);
+    if (arcade_hires || arcade_dips_set)
+        machine.SetArcadeDips(static_cast<m2::u8>(arcade_dips), !arcade_hires);
     if (!hard_disk_path.empty()) {
         std::string error;
         if (!machine.LoadHardDisk(hard_disk_path, error)) {
@@ -335,10 +363,9 @@ int main(int argc, char* argv[]) {
         SDL_ResumeAudioStreamDevice(audio_stream);
     }
 
-    const m2::u32 target_fps =
-        (machine.ProfileSpec().video_standard == m2::VideoStandard::Pal) ? 50U : 60U;
-    const m2::u64 target_frame_ns = 1000000000ULL / target_fps;
-    const std::size_t samples_per_frame = (m2::Dspp::kSampleRateHz / target_fps) * 2U;
+    const m2::u64 target_frame_ns = 1000000000ULL * machine.CyclesPerFrame() / machine.ProfileSpec().cpu_clock_hz;
+    const auto samples_per_frame = static_cast<std::size_t>(
+        (m2::Dspp::kSampleRateHz * machine.CyclesPerFrame() / machine.ProfileSpec().cpu_clock_hz + 1) * 2);
     std::vector<m2::i16> audio_buffer(samples_per_frame, 0);
     const int max_queued_audio_bytes =
         static_cast<int>(samples_per_frame * sizeof(m2::i16) * 4U);
@@ -420,10 +447,21 @@ int main(int argc, char* argv[]) {
 
         using B = m2::ControlPadButtons;
         const bool* keys = SDL_GetKeyboardState(nullptr);
+        const bool focused = SDL_GetKeyboardFocus() == window;
+        m2::ArcadeInputs arcade;
+        if (config.profile == m2::HardwareProfile::KonamiArcade) {
+            arcade.coin1 = focused && keys[SDL_SCANCODE_5];
+            arcade.coin2 = focused && keys[SDL_SCANCODE_6];
+            arcade.service = focused && keys[SDL_SCANCODE_9];
+            arcade.test = focused && keys[SDL_SCANCODE_F3];
+            if (gamepads[0]) arcade.coin1 |= SDL_GetGamepadButton(gamepads[0], SDL_GAMEPAD_BUTTON_BACK);
+            if (gamepads[1]) arcade.coin2 |= SDL_GetGamepadButton(gamepads[1], SDL_GAMEPAD_BUTTON_BACK);
+            machine.SetArcadeInputs(arcade);
+        }
         for (m2::u32 port = 0; port < 2; ++port) {
             auto buttons = B::None;
             auto press = [&](bool down, B button) { if (down) buttons = buttons | button; };
-            if (port == 0 && SDL_GetKeyboardFocus() == window) {
+            if (port == 0 && focused) {
                 press(keys[SDL_SCANCODE_UP], B::Up); press(keys[SDL_SCANCODE_DOWN], B::Down);
                 press(keys[SDL_SCANCODE_LEFT], B::Left); press(keys[SDL_SCANCODE_RIGHT], B::Right);
                 press(keys[SDL_SCANCODE_Z], B::A); press(keys[SDL_SCANCODE_X], B::B);
@@ -432,6 +470,12 @@ int main(int argc, char* argv[]) {
                 press(keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_S], B::R);
                 press(keys[SDL_SCANCODE_RETURN], B::Start);
                 press(keys[SDL_SCANCODE_BACKSPACE] || keys[SDL_SCANCODE_RSHIFT], B::Stop);
+            }
+            if (port == 1 && focused && config.profile == m2::HardwareProfile::KonamiArcade) {
+                press(keys[SDL_SCANCODE_W], B::Up); press(keys[SDL_SCANCODE_S], B::Down);
+                press(keys[SDL_SCANCODE_A], B::Left); press(keys[SDL_SCANCODE_D], B::Right);
+                press(keys[SDL_SCANCODE_J], B::A); press(keys[SDL_SCANCODE_K], B::B);
+                press(keys[SDL_SCANCODE_L], B::C); press(keys[SDL_SCANCODE_2], B::Start);
             }
             if (auto* pad = gamepads[port]) {
                 const auto x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
@@ -463,7 +507,7 @@ int main(int argc, char* argv[]) {
             machine.RunFrame();
             ++title_frames;
 
-            audio_buffer = machine.Bulldog().AudioDsp().DrainStereoSamples();
+            audio_buffer = machine.DrainStereoSamples();
             if (audio_stream &&
                 SDL_GetAudioStreamQueued(audio_stream) < max_queued_audio_bytes) {
                 SDL_PutAudioStreamData(audio_stream, audio_buffer.data(),

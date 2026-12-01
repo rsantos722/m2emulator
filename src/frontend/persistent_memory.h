@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -60,6 +61,7 @@ public:
     std::filesystem::path storage_rom_path;
     std::filesystem::path storage_path;
     std::filesystem::path nvram_path;
+    std::filesystem::path eeprom_path, timekeeper_path;
 
     bool Load(Machine& machine) {
         auto& storage = machine.SystemCde().Microslot();
@@ -91,7 +93,8 @@ public:
             }
             clock.SetBatteryRam(initial_nvram);
         }
-        return true;
+        return LoadArcade(machine.Board(), ArcadeMemory::Eeprom, eeprom_path, eeprom_) &&
+               LoadArcade(machine.Board(), ArcadeMemory::Timekeeper, timekeeper_path, timekeeper_);
     }
 
     bool Save(Machine& machine) const {
@@ -107,10 +110,42 @@ public:
             std::cerr << "Failed to save BattMem image: " << nvram_path << "\n";
             return false;
         }
-        return true;
+        return SaveArcade(machine.Board(), ArcadeMemory::Eeprom, eeprom_path, eeprom_) &&
+               SaveArcade(machine.Board(), ArcadeMemory::Timekeeper, timekeeper_path, timekeeper_);
     }
 
 private:
+    struct ArcadeBacking {
+        std::vector<u8> initial;
+        bool exists = false;
+    };
+    static bool LoadArcade(BoardExpansion& board, ArcadeMemory kind, const std::filesystem::path& path,
+                           ArcadeBacking& backing) {
+        if (path.empty()) return true;
+        const auto factory = board.ArcadeMemoryImage(kind);
+        if (factory.empty()) {
+            std::cerr << "Konami profile required for arcade memory image: " << path << '\n';
+            return false;
+        }
+        backing.initial.assign(factory.begin(), factory.end());
+        if (!LoadBacking(path, backing.initial, backing.exists) || !board.LoadArcadeMemory(kind, backing.initial)) {
+            std::cerr << "Invalid " << factory.size() << "-byte arcade memory image: " << path << '\n';
+            return false;
+        }
+        return true;
+    }
+    static bool SaveArcade(BoardExpansion& board, ArcadeMemory kind, const std::filesystem::path& path,
+                           const ArcadeBacking& backing) {
+        if (path.empty()) return true;
+        const auto image = board.ArcadeMemoryImage(kind);
+        if (backing.exists && std::equal(image.begin(), image.end(), backing.initial.begin(), backing.initial.end()))
+            return true;
+        if (SaveBacking(path, image)) return true;
+        std::cerr << "Failed to save arcade memory image: " << path << '\n';
+        return false;
+    }
+
+    ArcadeBacking eeprom_, timekeeper_;
     bool storage_exists = false;
     bool nvram_exists = false;
     BattClock::Ram initial_nvram{};

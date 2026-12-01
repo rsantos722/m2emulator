@@ -12,8 +12,8 @@ Vdu::Vdu(AddressBus& bus) : bus_(bus) {
 
 void Vdu::Reset(bool pal) {
     pal_ = pal;
-    width_ = kDefaultWidth;
-    height_ = kDefaultHeight;
+    width_ = arcade_high_resolution_ ? 512U : kDefaultWidth;
+    height_ = arcade_high_resolution_ ? 384U : kDefaultHeight;
     current_line_ = 0;
     field_parity_ = 0;
     line_cycle_accum_ = 0;
@@ -36,8 +36,10 @@ void Vdu::AdvanceCycles(CycleCount cpu_cycles) noexcept {
     if ((vrst_ & 1U) != 0) {
         return;
     }
-    const CycleCount cycles_per_line = pal_ ? kPalCyclesPerLine : kNtscCyclesPerLine;
-    const u32 lines_per_field = pal_ ? kPalLinesPerField : kNtscLinesPerField;
+    const CycleCount cycles_per_line = arcade_high_resolution_ ? kArcadeCyclesPerLine :
+        (pal_ ? kPalCyclesPerLine : kNtscCyclesPerLine);
+    const u32 lines_per_field = arcade_high_resolution_ ? kArcadeLinesPerFrame :
+        (pal_ ? kPalLinesPerField : kNtscLinesPerField);
 
     line_cycle_accum_ += cpu_cycles;
     while (line_cycle_accum_ >= cycles_per_line) {
@@ -45,7 +47,7 @@ void Vdu::AdvanceCycles(CycleCount cpu_cycles) noexcept {
         ++current_line_;
         if (current_line_ >= lines_per_field) {
             current_line_ = 0;
-            field_parity_ ^= 1U;
+            if (!arcade_high_resolution_) field_parity_ ^= 1U;
         }
         // VINT bits are latched status, not comparator enables. The OS clears
         // them after each field and expects the next comparison to reassert.
@@ -61,18 +63,23 @@ void Vdu::AdvanceCycles(CycleCount cpu_cycles) noexcept {
 }
 
 void Vdu::RenderFrame() {
-    // Present both interlaced fields from the current guest lists. Coordinates
-    // exclude the encoder's horizontal delay and the 15-line vertical porch.
-    height_ = pal_ ? 576U : kDefaultHeight;
+    // Present both interlaced fields or a single progressive arcade frame.
+    // The guest lists include the encoder's horizontal and vertical porches.
+    width_ = arcade_high_resolution_ ? 512U : kDefaultWidth;
+    height_ = arcade_high_resolution_ ? 384U : (pal_ ? 576U : kDefaultHeight);
+    const u32 porch = arcade_high_resolution_ ? 26U : 15U;
+    const u32 fields = arcade_high_resolution_ ? 1U : 2U;
+    const int horizontal_start = arcade_high_resolution_ ? 104 : 112;
     framebuffer_.assign(static_cast<std::size_t>(width_) * height_, 0xFF000000U);
     if (vrst_ != 0) return;
-    for (u32 field = 0; field < 2U; ++field) {
+    for (u32 field = 0; field < fields; ++field) {
         u32 list = field == 0 ? fv0a_ : fv1a_;
         u32 lower = 0, upper = 0;
         u32 av = avdi_, lc = vdli_;
         u32 dc[2]{vdc0_, vdc1_};
         u32 line = 0;
-        const u32 limit = pal_ ? kPalLinesPerField : kNtscLinesPerField;
+        const u32 limit = arcade_high_resolution_ ? kArcadeLinesPerFrame :
+            (pal_ ? kPalLinesPerField : kNtscLinesPerField);
         // Bound even malformed, circular zero-line lists to one field.
         for (u32 entry = 0; entry < limit && line < limit; ++entry) {
             const u8* header = bus_.SdramPointer(list, 16);
@@ -117,7 +124,7 @@ void Vdu::RenderFrame() {
             const u32 pixels = (av >> 7U) & 0x7FFU;
             const u32 pixel_bytes = (lc & 0x04000000U) ? 4U : 2U;
             const u32 scale = (av & 8U) ? 2U : 1U;
-            const int left = static_cast<int>(av >> 21U) - 112;
+            const int left = static_cast<int>(av >> 21U) - horizontal_start;
             const u32 dsb_shift = (lc & 0x10000000U) != 0 ? 0U : pixel_bytes * 8U - 1U;
             auto pixel = [&](u32 address, u32 x) -> u32 {
                 const u8* src = bus_.SdramPointer(address + x * pixel_bytes, pixel_bytes);
@@ -133,8 +140,8 @@ void Vdu::RenderFrame() {
                 return (a & b) + (((a ^ b) & 0xFEFEFEU) >> 1U);
             };
             for (; line < end; ++line) {
-                if (line >= 15U && (line - 15U) * 2U < height_ && (dma & 0x200000U)) {
-                    const u32 y = (line - 15U) * 2U + (field ^ 1U);
+                if (line >= porch && (line - porch) * fields < height_ && (dma & 0x200000U)) {
+                    const u32 y = (line - porch) * fields + (fields == 2U ? field ^ 1U : 0U);
                     const auto line_pixel = [&](u32 x) -> u32 {
                         const u32 raw = pixel(lower, x);
                         const u32 color = raw & 0xffffffU;

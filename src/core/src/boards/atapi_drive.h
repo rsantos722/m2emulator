@@ -12,6 +12,7 @@ namespace m2 {
 /// Read-only ATAPI optical drive, with 16-bit PIO data and an 8-bit task file.
 class AtapiDrive {
 public:
+    explicit AtapiDrive(bool arcade = false) : arcade_(arcade) {}
     void Reset();
     void MountDisc(std::shared_ptr<const DiscImage> disc);
     [[nodiscard]] bool HasMedia() const noexcept { return disc_ && !tray_open_; }
@@ -20,12 +21,20 @@ public:
     void WriteRegister(PhysAddr offset, u8 value);
     u16 ReadData();
     void WriteData(u16 value);
+    void MixAudio(i16& left, i16& right);
 
 private:
     void Finish(u8 sense = 0, u8 additional_sense = 0, u8 qualifier = 0);
     void Identify();
     void ExecutePacket();
     void SelectMode();
+    void SenseMode();
+    void ReadToc();
+    void ReadSubchannel();
+    void PlayAudio(u32 start, u32 end);
+    enum class AudioStatus : u8 { None = 0x15, Playing = 0x11, Paused = 0x12,
+                                  Completed = 0x13, Error = 0x14 };
+    void StopAudio(AudioStatus status = AudioStatus::None);
     void BeginData(std::size_t size);
     void NextDataPhase();
     void ReadNextSector();
@@ -33,9 +42,18 @@ private:
 
     std::shared_ptr<const DiscImage> disc_;
     std::array<u8, 12> packet_{};
-    std::array<u8, DiscImage::kSectorSize + 4> data_{};
+    std::array<u8, DiscImage::kRawSectorSize> data_{};
     static constexpr std::array<u8, 8> kDefaultCdParameters{0x0d, 6, 0, 0, 0, 60, 0, 75};
     std::array<u8, 8> cd_parameters_ = kDefaultCdParameters;
+    static constexpr std::array<u8, 16> kDefaultAudioControl{
+        0x0e, 14, 4, 0, 0, 0, 0, 0, 1, 255, 2, 255, 0, 0, 0, 0};
+    std::array<u8, 16> audio_control_ = kDefaultAudioControl;
+    std::array<i16, DiscImage::kAudioFramesPerSector * 2> audio_sector_{};
+    u32 audio_lba_ = 0, audio_end_ = 0;
+    std::size_t audio_cursor_ = 0;
+    AudioStatus audio_status_ = AudioStatus::None;
+    bool raw_read_ = false;
+    const bool arcade_;
     std::size_t packet_bytes_ = 0;
     std::size_t data_position_ = 0, data_size_ = 0, phase_end_ = 0;
     u32 read_lba_ = 0, read_remaining_ = 0;

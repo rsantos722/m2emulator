@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <span>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -11,6 +12,12 @@
 namespace m2 {
 
 class DiscImage;
+
+enum class ArcadeMemory : u8 { Eeprom, Timekeeper };
+
+struct ArcadeInputs {
+    bool coin1 = false, coin2 = false, service = false, test = false;
+};
 
 /// Board-specific hardware expansion attached to BioBus (0x30000000..0x3FFFFFFF)
 /// and platform I/O hooks. Isolates Konami M2 arcade hardware (JAMMA, 93C46 EEPROM,
@@ -25,6 +32,14 @@ public:
         error = "IDE hard disks require the Panasonic FZ-35S board";
         return false;
     }
+    virtual void AdvanceCycles(CycleCount, u32) {}
+    virtual void MixAudio(i16&, i16&) {}
+    virtual void SetArcadeInputs(ArcadeInputs) {}
+    virtual void SetArcadePlayer(u32, u8) {}
+    virtual void SetArcadeDips(u8, bool) {}
+    [[nodiscard]] virtual u32 CpuIdStraps() const noexcept { return 0; }
+    virtual bool LoadArcadeMemory(ArcadeMemory, std::span<const u8>) { return false; }
+    [[nodiscard]] virtual std::span<const u8> ArcadeMemoryImage(ArcadeMemory) const { return {}; }
     [[nodiscard]] virtual u32 SystemConfigStraps() const noexcept { return 0; }
     [[nodiscard]] virtual u32 BioBusDeviceDetect() const noexcept { return 0; }
     [[nodiscard]] virtual u32 BioBusMediaBlock() const noexcept { return 0; }

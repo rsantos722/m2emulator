@@ -24,16 +24,21 @@ void PrintUsage() {
         << "  --profile <consumer|devkit|konami|kiosk>  Hardware profile (default: consumer)\n"
         << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
-        << "  --disc <path>                             ISO-2048 disc image\n"
+        << "  --disc <path>                             ISO-2048 or BIN/CUE disc image\n"
         << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
         << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"
         << "  --storage-card <path>                     Persistent 128 KiB flash card image\n"
+        << "  --arcade-dips <hex>                       Konami JAMMA DIP byte (default FF)\n"
+        << "  --arcade-hires                            Use the Konami 512x384 video strap\n"
+        << "  --eeprom <path>                           Konami 128-byte 93C46 image\n"
+        << "  --timekeeper <path>                       Konami 8 KiB M48T58 image\n"
         << "  --nvram <path>                            Persistent 15-byte BattMem image\n"
         << "  --remote <dir>                            Read-only /remote host filesystem\n"
         << "  --cmd <line>                              Queue shell command (repeatable)\n"
-        << "  --input <frame>:<buttons>[:<duration>]      Pad 0 pulse (repeatable, default 1 frame)\n"
+        << "  --input <frame>:<buttons>[:<duration>]      P1 pulse (repeatable, default 1 frame)\n"
         << "     Buttons: UP+DOWN+LEFT+RIGHT+A+B+C+L+R+START/PLAY+STOP/X\n"
+        << "      Konami also accepts COIN, COIN2, SERVICE and TEST.\n"
         << "  --mouse                                   Connect a Control Port mouse\n"
         << "  --mouse-input <frame>:<dx>:<dy>:<buttons>  Move and set buttons (8 left, 4 middle, 2 right, 0 released)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
@@ -66,7 +71,11 @@ bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {
     return false;
 }
 
-struct InputPulse { m2::u64 start{}, duration{1}; m2::ControlPadButtons buttons{}; };
+struct InputPulse {
+    m2::u64 start{}, duration{1};
+    m2::ControlPadButtons buttons{};
+    m2::ArcadeInputs arcade{};
+};
 struct MouseInput { m2::u64 frame{}; m2::i32 dx{}, dy{}; unsigned buttons{}; };
 
 bool ParseMouseInput(std::string_view text, MouseInput& input) {
@@ -108,6 +117,10 @@ bool ParseInput(std::string_view text, InputPulse& out) {
         const auto token = text.substr(0, plus);
         bool found = false;
         for (auto [name, button] : names) if (token == name) { out.buttons = out.buttons | button; found = true; break; }
+        if (token == "COIN" || token == "COIN1") { out.arcade.coin1 = true; found = true; }
+        if (token == "COIN2") { out.arcade.coin2 = true; found = true; }
+        if (token == "SERVICE") { out.arcade.service = true; found = true; }
+        if (token == "TEST") { out.arcade.test = true; found = true; }
         if (!found) return false;
         if (plus == text.npos) return true;
         text.remove_prefix(plus + 1);
@@ -118,6 +131,8 @@ bool ParseInput(std::string_view text, InputPulse& out) {
 
 int main(int argc, char** argv) {
     m2::MachineConfig config{};
+    bool arcade_hires = false, arcade_dips_set = false;
+    unsigned arcade_dips = 0xff;
     std::filesystem::path rom_path;
     std::filesystem::path dbinfo_path;
     std::filesystem::path disc_path;
@@ -170,6 +185,20 @@ int main(int argc, char** argv) {
         if (arg == "--dump-frame" && (i + 1) < argc) { dump_path = argv[++i]; continue; }
         if (arg == "--storage-card-rom" && (i + 1) < argc) { persistent_memory.storage_rom_path = argv[++i]; continue; }
         if (arg == "--storage-card" && (i + 1) < argc) { persistent_memory.storage_path = argv[++i]; continue; }
+        if (arg == "--arcade-dips" && (i + 1) < argc) {
+            std::string_view value = argv[++i];
+            if (value.starts_with("0x") || value.starts_with("0X")) value.remove_prefix(2);
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), arcade_dips, 16);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || arcade_dips > 0xff) {
+                std::cerr << "Invalid --arcade-dips byte\n";
+                return EXIT_FAILURE;
+            }
+            arcade_dips_set = true;
+            continue;
+        }
+        if (arg == "--arcade-hires") { arcade_hires = true; continue; }
+        if (arg == "--eeprom" && (i + 1) < argc) { persistent_memory.eeprom_path = argv[++i]; continue; }
+        if (arg == "--timekeeper" && (i + 1) < argc) { persistent_memory.timekeeper_path = argv[++i]; continue; }
         if (arg == "--nvram" && (i + 1) < argc) { persistent_memory.nvram_path = argv[++i]; continue; }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--hard-disk" && (i + 1) < argc) { hard_disk_path = argv[++i]; continue; }
@@ -216,7 +245,20 @@ int main(int argc, char** argv) {
         std::cerr << "--input and --mouse-input require frame execution\n";
         return EXIT_FAILURE;
     }
+    if (config.profile != m2::HardwareProfile::KonamiArcade &&
+        std::any_of(inputs.begin(), inputs.end(), [](const auto& pulse) {
+            return pulse.arcade.coin1 || pulse.arcade.coin2 || pulse.arcade.service || pulse.arcade.test;
+        })) {
+        std::cerr << "Coin, service and test inputs require --profile konami\n";
+        return EXIT_FAILURE;
+    }
+    if ((arcade_hires || arcade_dips_set) && config.profile != m2::HardwareProfile::KonamiArcade) {
+        std::cerr << "Arcade DIP options require --profile konami\n";
+        return EXIT_FAILURE;
+    }
     m2::Machine machine(config);
+    if (arcade_hires || arcade_dips_set)
+        machine.SetArcadeDips(static_cast<m2::u8>(arcade_dips), !arcade_hires);
     if (!hard_disk_path.empty()) {
         std::string error;
         if (!machine.LoadHardDisk(hard_disk_path, error)) {
@@ -292,7 +334,7 @@ int main(int argc, char** argv) {
         little(4, 2); little(16, 2); audio.write("data", 4); little(0, 4);
     }
     auto drain_audio = [&]() {
-        auto samples = machine.Bulldog().AudioDsp().DrainStereoSamples();
+        auto samples = machine.DrainStereoSamples();
         if (audio.is_open()) for (auto sample : samples) { little(static_cast<m2::u16>(sample), 2); audio_bytes += 2; }
     };
     auto& control_port = machine.Bulldog().ControllerPort();
@@ -305,7 +347,16 @@ int main(int argc, char** argv) {
     } else {
         for (m2::u64 f = 0; f < frames_to_run; ++f) {
             auto buttons = m2::ControlPadButtons::None;
-            for (const auto& pulse : inputs) if (f >= pulse.start && f - pulse.start < pulse.duration) buttons = buttons | pulse.buttons;
+            m2::ArcadeInputs arcade;
+            for (const auto& pulse : inputs) {
+                if (f < pulse.start || f - pulse.start >= pulse.duration) continue;
+                buttons = buttons | pulse.buttons;
+                arcade.coin1 |= pulse.arcade.coin1;
+                arcade.coin2 |= pulse.arcade.coin2;
+                arcade.service |= pulse.arcade.service;
+                arcade.test |= pulse.arcade.test;
+            }
+            machine.SetArcadeInputs(arcade);
             machine.SetControlPadState(0, buttons);
             for (const auto& input : mouse_inputs)
                 if (f == input.frame) control_port.UpdateMouse(input.dx, input.dy, static_cast<m2::u8>(input.buttons));

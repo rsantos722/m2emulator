@@ -50,3 +50,6 @@ if(TARGET m2emu AND NOT CMAKE_CROSSCOMPILING)
     ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
   )
 endif()
+
+m2_add_unit_test(test_bin_cue test_bin_cue.cpp)
+m2_add_unit_test(test_konami_arcade test_konami_arcade.cpp)

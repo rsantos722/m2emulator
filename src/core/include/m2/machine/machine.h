@@ -44,7 +44,10 @@ public:
     void SetHostFsRoot(std::filesystem::path root);
     void QueueConsoleCommand(std::string command);
     void SetConsoleCallback(ConsoleCallback callback);
-    void SetControlPadState(u32 port, ControlPadButtons buttons) { bda_.ControllerPort().SetControlPadState(port, buttons); }
+    void SetControlPadState(u32 port, ControlPadButtons buttons);
+    void SetArcadeInputs(ArcadeInputs inputs) { board_->SetArcadeInputs(inputs); }
+    void SetArcadeDips(u8 switches, bool low_res);
+    std::vector<i16> DrainStereoSamples() { return bda_.AudioDsp().DrainStereoSamples(); }
     void SetControlPadConnected(u32 port, bool connected) { bda_.ControllerPort().SetControlPadConnected(port, connected); }
 
     /// Advance the emulated system by `cpu_cycles` cycles (stepping CPUs, VDU, scheduler).
@@ -52,6 +55,7 @@ public:
 
     /// Advance the emulated system by one video field/frame (~1/60s NTSC or ~1/50s PAL).
     void RunFrame();
+    [[nodiscard]] CycleCount CyclesPerFrame() const noexcept;
 
     [[nodiscard]] const MachineProfileSpec& ProfileSpec() const noexcept { return spec_; }
     [[nodiscard]] u64 FrameCount() const noexcept { return frame_count_; }

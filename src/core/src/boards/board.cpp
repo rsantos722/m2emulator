@@ -5,6 +5,7 @@
 #include "atapi_drive.h"
 #include "ata_disk.h"
 #include "ns16550.h"
+#include "konami_arcade_board.h"
 
 namespace m2 {
 
@@ -24,52 +25,6 @@ public:
 
 private:
     HardwareProfile profile_;
-};
-
-/// Konami M2 Arcade bottom board (PWB403045B) paired with FZ-20B1AK top board.
-/// BioBus offsets relative to 0x30000000:
-///   - 0x07400000: 93C46 Serial EEPROM control
-///   - 0x07600000: ATAPI / CD-DA control
-///   - 0x07A00020: JAMMA I/O 0 (coins, P1/P2, lightgun)
-///   - 0x07C00010: Konami SIO
-///   - 0x07E00000: JAMMA I/O 1 (DIP switches, service/test)
-///   - 0x0F000000: ATAPI IDE CD-ROM (Panasonic CR-583)
-class KonamiArcadeBoard final : public BoardExpansion {
-public:
-    void Reset() override {
-        dip_switches_ = 0xFFU;
-        io0_ = 0xFFFFFFFFU;  // Active-low JAMMA inputs default unpressed
-        io1_ = 0xFFFFFFFFU;
-        eeprom_ctrl_ = 0;
-    }
-
-    [[nodiscard]] HardwareProfile Profile() const noexcept override {
-        return HardwareProfile::KonamiArcade;
-    }
-
-    [[nodiscard]] std::string_view Name() const noexcept override { return "Board::KonamiM2Arcade"; }
-
-    u32 Read32(PhysAddr offset, CpuId) override {
-        if (offset >= 0x07A00020U && offset < 0x07A00040U) {
-            return io0_;
-        }
-        if (offset >= 0x07E00000U && offset < 0x07E00010U) {
-            return io1_;
-        }
-        return 0;
-    }
-
-    void Write32(PhysAddr offset, u32 value, CpuId) override {
-        if (offset >= 0x07400000U && offset < 0x07400008U) {
-            eeprom_ctrl_ = value;
-        }
-    }
-
-private:
-    u32 dip_switches_ = 0xFFU;
-    u32 io0_ = 0xFFFFFFFFU;
-    u32 io1_ = 0xFFFFFFFFU;
-    u32 eeprom_ctrl_ = 0;
 };
 
 /// Panasonic retail expansion board. M2X routes the optical drive through

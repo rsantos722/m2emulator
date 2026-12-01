@@ -20,6 +20,8 @@ add_library(m2core STATIC
   src/cde/batt_clock.cpp
   src/cde/storage_card.cpp
   src/boards/board.cpp
+  src/boards/konami_arcade_board.cpp
+  src/boards/konami_nvram.cpp
   src/boards/atapi_drive.cpp
   src/boards/ata_disk.cpp
   src/media/disc_image.cpp

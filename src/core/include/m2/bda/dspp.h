@@ -34,6 +34,7 @@ public:
     /// Fill an interleaved stereo S16 buffer (`frames * 2` samples).
     void RenderStereoFrames(std::span<i16> interleaved_out);
 
+    void SetOutputMixer(std::function<void(i16&, i16&)> mixer) { output_mixer_ = std::move(mixer); }
     void AdvanceCycles(CycleCount cycles, u32 cpu_clock_hz);
     std::vector<i16> DrainStereoSamples();
     void SetInterruptCallback(std::function<void(bool)> callback) { interrupt_callback_ = std::move(callback); }
@@ -88,6 +89,7 @@ private:
     bool input_ready_ = false;
     std::deque<std::array<i16, 2>> output_fifo_;
     std::vector<i16> samples_;
+    std::function<void(i16&, i16&)> output_mixer_;
     u64 cycle_remainder_ = 0;
     std::function<void(bool)> interrupt_callback_;
     u32 control_ = 0;

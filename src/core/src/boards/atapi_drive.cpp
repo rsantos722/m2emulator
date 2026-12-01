@@ -1,6 +1,7 @@
 #include "atapi_drive.h"
 
 #include <algorithm>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -13,6 +14,16 @@ constexpr u8 kDataRequest = 0x08;
 constexpr u8 kError = 0x01;
 constexpr u8 kCommand = 0x01;
 constexpr u8 kDeviceToHost = 0x02;
+constexpr u32 kMsfOffset = 150;
+u32 MsfFrames(const u8* msf) {
+    return (u32{msf[0]} * 60U + msf[1]) * 75U + msf[2];
+}
+void WriteMsf(u8* msf, u32 frames) {
+    msf[0] = static_cast<u8>(frames / 4500U);
+    msf[1] = static_cast<u8>(frames / 75U % 60U);
+    msf[2] = static_cast<u8>(frames % 75U);
+}
+u8 TrackControl(bool audio) { return audio ? 0x10 : 0x14; }
 
 }  // namespace
 
@@ -26,6 +37,9 @@ void AtapiDrive::Reset() {
     read_lba_ = read_remaining_ = 0;
     accepting_packet_ = data_out_ = interrupt_ = media_locked_ = false;
     cd_parameters_ = kDefaultCdParameters;
+    audio_control_ = kDefaultAudioControl;
+    raw_read_ = false;
+    StopAudio();
 }
 
 void AtapiDrive::MountDisc(std::shared_ptr<const DiscImage> disc) {
@@ -77,7 +91,7 @@ void AtapiDrive::WriteRegister(PhysAddr offset, u8 value) {
                     Reset();
                     break;
                 case 0xa0: // PACKET
-                    if (features_ & 1U) { Finish(5, 0x24); break; }
+                    if (!arcade_ && (features_ & 1U)) { Finish(5, 0x24); break; }
                     host_limit_ = byte_count_ & 0xfffeU;
                     packet_bytes_ = 0;
                     error_ = 0;
@@ -132,8 +146,9 @@ void AtapiDrive::Identify() {
     };
     set_word(0, 0x8580); // Removable CD/DVD drive, 12-byte packets, polled packet DRQ
     set_string(23, 4, "1.0");
-    set_string(27, 20, "M2 ATAPI CD/DVD");
-    set_word(49, 0x0200); // LBA
+    set_string(27, 20, arcade_ ? "MATSHITA CD-ROM CR-589" : "M2 ATAPI CD/DVD");
+    set_word(49, arcade_ ? 0x0300 : 0x0200); // LBA and board DMA
+    if (arcade_) set_word(63, 7);
     set_word(53, 2);      // Words 64-70 valid
     set_word(64, 3);      // PIO modes 3 and 4
     host_limit_ = 512;
@@ -171,7 +186,7 @@ void AtapiDrive::ExecutePacket() {
             data_[1] = 0x80;
             data_[3] = 2;
             data_[4] = 31;
-            constexpr std::string_view id = "M2      ATAPI CD/DVD    1.0 ";
+            const std::string_view id = arcade_ ? "MATSHITACD-ROM CR-589   GS0N" : "M2      ATAPI CD/DVD    1.0 ";
             std::copy(id.begin(), id.end(), data_.begin() + 8);
             BeginData(std::min<std::size_t>(36, packet_[4]));
             break;
@@ -181,7 +196,9 @@ void AtapiDrive::ExecutePacket() {
                 const bool eject = !(packet_[4] & 1U);
                 if (eject && media_locked_) { Finish(5, 0x53); break; }
                 tray_open_ = eject;
+                if (eject) StopAudio();
             }
+            if (!(packet_[4] & 1U)) StopAudio();
             Finish();
             break;
         case 0x1e: // PREVENT ALLOW MEDIUM REMOVAL
@@ -196,10 +213,12 @@ void AtapiDrive::ExecutePacket() {
             break;
         case 0x28: case 0xa8: case 0xbe: { // READ (10), READ (12), and READ CD
             if (!need_media()) break;
-            if (packet_[0] == 0xbe &&
-                (IsDvd() || ((packet_[1] & 0x1cU) != 0 && (packet_[1] & 0x1cU) != 8U) ||
-                 packet_[9] != 0x10U || packet_[10] != 0)) {
-                Finish(5, 0x24); // Cooked images provide Mode 1 user data only.
+            raw_read_ = packet_[0] == 0xbe && disc_->HasRawSectors() &&
+                        (packet_[9] == 0xf8U || ((packet_[1] & 0x1cU) == 4U && packet_[9] == 0x10U));
+            if (packet_[0] == 0xbe && (IsDvd() || packet_[10] != 0 ||
+                (!raw_read_ && (((packet_[1] & 0x1cU) != 0 && (packet_[1] & 0x1cU) != 8U) ||
+                                packet_[9] != 0x10U)))) {
+                Finish(5, 0x24);
                 break;
             }
             const u32 lba = ReadBe32(packet_.data() + 2);
@@ -218,59 +237,42 @@ void AtapiDrive::ExecutePacket() {
             }
             break;
         }
-        case 0x43: { // READ TOC, single data track and lead-out
+        case 0x42: // READ SUB-CHANNEL
+            if (need_media()) ReadSubchannel();
+            break;
+        case 0x43: // READ TOC/PMA/ATIP
+            if (need_media()) ReadToc();
+            break;
+        case 0x45: case 0xa5: { // PLAY AUDIO (10 / 12)
             if (!need_media()) break;
-            const u8 format = packet_[2] & 15U;
-            if (IsDvd() || (format != 0 && format != 2) || (packet_[6] > 1 && packet_[6] != 0xaa)) {
-                Finish(5, 0x24);
-                break;
-            }
-            if (format == 2) {
-                // Full TOC in Q-channel form (session number, A0/A1/A2 and track 1).
-                constexpr std::array<u8, 4> points{0xa0, 0xa1, 0xa2, 1};
-                constexpr u16 size = 4 + 11 * points.size();
-                WriteBe16(data_.data(), size - 2U);
-                data_[2] = data_[3] = 1;
-                for (std::size_t i = 0; i < points.size(); ++i) {
-                    u8* q = data_.data() + 4 + 11 * i;
-                    q[0] = 1;
-                    q[1] = 0x14;
-                    q[3] = points[i];
-                    if (i < 2) {
-                        q[8] = 1;
-                    } else {
-                        const u32 frames = i == 2 ? disc_->SectorCount() + 150U : 150U;
-                        q[8] = static_cast<u8>(frames / 4500U);
-                        q[9] = static_cast<u8>(frames / 75U % 60U);
-                        q[10] = static_cast<u8>(frames % 75U);
-                    }
-                }
-                BeginData(std::min<u16>(size, ReadBe16(packet_.data() + 7)));
-                break;
-            }
-            const bool lead_out_only = packet_[6] == 0xaa;
-            const auto descriptor = [this](std::size_t offset, u8 track, u32 lba) {
-                data_[offset + 1] = 0x14;
-                data_[offset + 2] = track;
-                if (packet_[1] & 2U) {
-                    const u32 frames = lba + 150U;
-                    data_[offset + 5] = static_cast<u8>(frames / 4500U);
-                    data_[offset + 6] = static_cast<u8>(frames / 75U % 60U);
-                    data_[offset + 7] = static_cast<u8>(frames % 75U);
-                } else {
-                    WriteBe32(data_.data() + offset + 4, lba);
-                }
-            };
-            const u16 size = lead_out_only ? 12 : 20;
-            WriteBe16(data_.data(), static_cast<u16>(size - 2U));
-            data_[2] = data_[3] = 1;
-            if (!lead_out_only) descriptor(4, 1, 0);
-            descriptor(lead_out_only ? 4 : 12, 0xaa, disc_->SectorCount());
-            BeginData(std::min<u16>(size, ReadBe16(packet_.data() + 7)));
+            const u32 start = ReadBe32(packet_.data() + 2);
+            const u32 count = packet_[0] == 0x45 ? ReadBe16(packet_.data() + 7) : ReadBe32(packet_.data() + 6);
+            const u32 lba = start == std::numeric_limits<u32>::max() ? audio_lba_ : start;
+            if (count > std::numeric_limits<u32>::max() - lba) Finish(5, 0x21);
+            else PlayAudio(lba, lba + count);
             break;
         }
-        case 0x55: { // MODE SELECT (10), CD-ROM parameters page
-            const u16 size = ReadBe16(packet_.data() + 7);
+        case 0x47: { // PLAY AUDIO MSF
+            if (!need_media()) break;
+            const u32 start = packet_[3] == 0xff && packet_[4] == 0xff && packet_[5] == 0xff
+                ? audio_lba_ + kMsfOffset : MsfFrames(packet_.data() + 3);
+            const u32 end = MsfFrames(packet_.data() + 6);
+            if (start < kMsfOffset || end < kMsfOffset) Finish(5, 0x21);
+            else PlayAudio(start - kMsfOffset, end - kMsfOffset);
+            break;
+        }
+        case 0x4b: // PAUSE / RESUME
+            if (audio_status_ == AudioStatus::Paused || audio_status_ == AudioStatus::Playing) {
+                audio_status_ = (packet_[8] & 1U) ? AudioStatus::Playing : AudioStatus::Paused;
+                Finish();
+            } else Finish(5, 0x2c);
+            break;
+        case 0x4e: // STOP PLAY/SCAN
+            StopAudio();
+            Finish();
+            break;
+        case 0x15: case 0x55: { // MODE SELECT (6 / 10)
+            const u16 size = packet_[0] == 0x15 ? packet_[4] : ReadBe16(packet_.data() + 7);
             if (!(packet_[1] & 0x10U) || (packet_[1] & 1U) || size > data_.size()) {
                 Finish(5, 0x24);
             } else {
@@ -279,19 +281,9 @@ void AtapiDrive::ExecutePacket() {
             }
             break;
         }
-        case 0x5a: { // MODE SENSE (10)
-            if ((packet_[2] & 0x3fU) != 0x0dU || packet_[3] != 0) {
-                Finish(5, 0x24);
-                break;
-            }
-            constexpr u16 size = 16;
-            WriteBe16(data_.data(), size - 2U);
-            data_[2] = HasMedia() && !IsDvd() ? 1 : 0;
-            const auto& page = (packet_[2] & 0xc0U) == 0x80U ? kDefaultCdParameters : cd_parameters_;
-            std::copy(page.begin(), page.end(), data_.begin() + 8);
-            BeginData(std::min<u16>(size, ReadBe16(packet_.data() + 7)));
+        case 0x1a: case 0x5a: // MODE SENSE (6 / 10)
+            SenseMode();
             break;
-        }
         case 0xad: { // READ DVD STRUCTURE, layer zero
             if (!need_media()) break;
             if (!IsDvd()) { Finish(5, 0x30, 2); break; } // Incompatible medium format (CD)
@@ -322,14 +314,168 @@ void AtapiDrive::ExecutePacket() {
     }
 }
 
-void AtapiDrive::SelectMode() {
-    constexpr std::size_t header_size = 8;
-    if (data_size_ != header_size + cd_parameters_.size() || ReadBe16(data_.data() + 6) != 0 ||
-        data_[header_size] != 0x0d || data_[header_size + 1] != cd_parameters_.size() - 2U) {
-        Finish(5, 0x26); // Invalid field in parameter list
+void AtapiDrive::ReadToc() {
+    const auto tracks = disc_->Tracks();
+    const u8 format = (packet_[2] & 15U) ? (packet_[2] & 15U) : (packet_[9] >> 6U);
+    const u8 start = packet_[6];
+    if (IsDvd() || format > 2 || (format == 0 && start > tracks.back().number && start != 0xaa) ||
+        (format != 0 && start > 1)) {
+        Finish(5, 0x24);
         return;
     }
-    std::copy_n(data_.begin() + header_size, cd_parameters_.size(), cd_parameters_.begin());
+
+    std::size_t size = 4;
+    data_[2] = format == 0 ? tracks.front().number : 1;
+    data_[3] = format == 0 ? tracks.back().number : 1;
+    if (format == 2) {
+        const auto point = [&](u8 index, u8 control) {
+            auto* q = data_.data() + size;
+            size += 11;
+            q[0] = 1;
+            q[1] = control;
+            q[3] = index;
+            return q + 8;
+        };
+        *point(0xa0, TrackControl(tracks.front().audio)) = tracks.front().number;
+        *point(0xa1, TrackControl(tracks.back().audio)) = tracks.back().number;
+        WriteMsf(point(0xa2, TrackControl(tracks.back().audio)), disc_->SectorCount() + kMsfOffset);
+        for (const auto& track : tracks)
+            WriteMsf(point(track.number, TrackControl(track.audio)), track.index_lba + kMsfOffset);
+    } else {
+        const auto descriptor = [&](u8 number, bool audio, u32 lba) {
+            auto* entry = data_.data() + size;
+            size += 8;
+            entry[1] = TrackControl(audio);
+            entry[2] = number;
+            if (packet_[1] & 2U) WriteMsf(entry + 5, lba + kMsfOffset);
+            else WriteBe32(entry + 4, lba);
+        };
+        if (format == 1) descriptor(tracks.front().number, tracks.front().audio, tracks.front().index_lba);
+        else {
+            for (const auto& track : tracks)
+                if (track.number >= start) descriptor(track.number, track.audio, track.index_lba);
+            descriptor(0xaa, tracks.back().audio, disc_->SectorCount());
+        }
+    }
+    WriteBe16(data_.data(), static_cast<u16>(size - 2));
+    BeginData(std::min<std::size_t>(size, ReadBe16(packet_.data() + 7)));
+}
+
+void AtapiDrive::ReadSubchannel() {
+    if (IsDvd() || ((packet_[2] & 0x40U) && packet_[3] != 1)) {
+        Finish(5, 0x24);
+        return;
+    }
+    data_[1] = static_cast<u8>(audio_status_);
+    std::size_t size = 4;
+    if (packet_[2] & 0x40U) {
+        size = 16;
+        WriteBe16(data_.data() + 2, 12);
+        data_[4] = 1;
+        const u32 lba = std::min(audio_lba_, disc_->SectorCount() - 1U);
+        const auto& track = *disc_->TrackAt(lba);
+        data_[5] = TrackControl(track.audio);
+        data_[6] = track.number;
+        data_[7] = lba < track.index_lba ? 0 : 1;
+        if (packet_[1] & 2U) {
+            WriteMsf(data_.data() + 9, lba + kMsfOffset);
+            WriteMsf(data_.data() + 13, lba < track.index_lba ? track.index_lba - lba : lba - track.index_lba);
+        } else {
+            WriteBe32(data_.data() + 8, lba);
+            WriteBe32(data_.data() + 12, lba - track.index_lba);
+        }
+    }
+    BeginData(std::min<std::size_t>(size, ReadBe16(packet_.data() + 7)));
+}
+
+void AtapiDrive::PlayAudio(u32 start, u32 end) {
+    if (end < start || end > disc_->SectorCount()) { Finish(5, 0x21); return; }
+    if (start == end) { Finish(); return; }
+    const auto* track = disc_->TrackAt(start);
+    if (!track || !track->audio) { Finish(5, 0x64); return; }
+    audio_lba_ = start;
+    audio_end_ = end;
+    audio_cursor_ = 0;
+    audio_status_ = AudioStatus::Playing;
+    Finish();
+}
+
+void AtapiDrive::StopAudio(AudioStatus status) {
+    audio_status_ = status;
+    if (status == AudioStatus::None) audio_lba_ = 0;
+    audio_cursor_ = 0;
+}
+
+void AtapiDrive::MixAudio(i16& left, i16& right) {
+    if (audio_status_ != AudioStatus::Playing) return;
+    if (audio_cursor_ == 0 && !disc_->ReadAudioSector(audio_lba_, audio_sector_)) {
+        StopAudio(AudioStatus::Error);
+        return;
+    }
+    const i32 cd_left = audio_sector_[audio_cursor_++];
+    const i32 cd_right = audio_sector_[audio_cursor_++];
+    const auto mix = [&](i16 sample, std::size_t port) {
+        const auto select = audio_control_[port] & 3U;
+        const i32 sum = ((select & 1U) ? cd_left : 0) + ((select & 2U) ? cd_right : 0);
+        return static_cast<i16>(std::clamp(sample + sum * audio_control_[port + 1] / 255, -32768, 32767));
+    };
+    left = mix(left, 8);
+    right = mix(right, 10);
+    if (audio_cursor_ == audio_sector_.size()) {
+        audio_cursor_ = 0;
+        if (++audio_lba_ == audio_end_) StopAudio(AudioStatus::Completed);
+    }
+}
+
+void AtapiDrive::SenseMode() {
+    const bool short_header = packet_[0] == 0x1a;
+    const u8 page = packet_[2] & 0x3fU;
+    const u8 control = packet_[2] >> 6U;
+    if ((page != 0x0d && page != 0x0e && page != 0x3f) || packet_[3] != 0 || control == 3) {
+        Finish(5, 0x24);
+        return;
+    }
+    std::size_t size = short_header ? 4 : 8;
+    if (HasMedia() && !IsDvd()) data_[short_header ? 1 : 2] = 1;
+    const auto append = [&](const auto& values) {
+        std::copy(values.begin(), values.end(), data_.begin() + static_cast<std::ptrdiff_t>(size));
+        size += values.size();
+    };
+    if (page != 0x0e) {
+        constexpr std::array<u8, 8> changeable{0x0d, 6, 0, 0, 0, 0xff, 0xff, 0xff};
+        append(control == 1 ? changeable : control == 2 ? kDefaultCdParameters : cd_parameters_);
+    }
+    if (page != 0x0d) {
+        constexpr std::array<u8, 16> changeable{0x0e, 14, 4, 0, 0, 0, 0, 0, 3, 255, 3, 255, 3, 255, 3, 255};
+        append(control == 1 ? changeable : control == 2 ? kDefaultAudioControl : audio_control_);
+    }
+    if (short_header) data_[0] = static_cast<u8>(size - 1);
+    else WriteBe16(data_.data(), static_cast<u16>(size - 2));
+    const u16 requested = short_header ? packet_[4] : ReadBe16(packet_.data() + 7);
+    BeginData(std::min<std::size_t>(size, requested));
+}
+
+void AtapiDrive::SelectMode() {
+    const bool short_header = packet_[0] == 0x15;
+    const std::size_t header_size = short_header ? 4 : 8;
+    if (data_size_ < header_size || (short_header ? data_[3] != 0 : ReadBe16(data_.data() + 6) != 0)) {
+        Finish(5, 0x26);
+        return;
+    }
+    auto cd = cd_parameters_;
+    auto audio = audio_control_;
+    for (std::size_t pos = header_size; pos < data_size_;) {
+        if (data_size_ - pos < 2) { Finish(5, 0x26); return; }
+        const std::size_t size = std::size_t{data_[pos + 1]} + 2;
+        if (size > data_size_ - pos) { Finish(5, 0x26); return; }
+        const auto begin = data_.data() + pos;
+        if (*begin == 0x0d && size == cd.size()) std::copy_n(begin, size, cd.begin());
+        else if (*begin == 0x0e && size == audio.size()) std::copy_n(begin, size, audio.begin());
+        else { Finish(5, 0x26); return; }
+        pos += size;
+    }
+    cd_parameters_ = cd;
+    audio_control_ = audio;
     Finish();
 }
 
@@ -352,13 +498,17 @@ void AtapiDrive::NextDataPhase() {
 void AtapiDrive::ReadNextSector() {
     if (read_remaining_ == 0) {
         Finish();
-    } else if (!disc_->ReadSector(read_lba_, std::span<u8>(data_).first(DiscImage::kSectorSize))) {
-        Finish(3, 0x11); // Unrecovered read error
-    } else {
-        ++read_lba_;
-        --read_remaining_;
-        BeginData(DiscImage::kSectorSize);
+        return;
     }
+    const std::size_t size = raw_read_ ? DiscImage::kRawSectorSize : DiscImage::kSectorSize;
+    const auto destination = std::span<u8>(data_).first(size);
+    if (!(raw_read_ ? disc_->ReadRawSector(read_lba_, destination) : disc_->ReadSector(read_lba_, destination))) {
+        Finish(3, 0x11); // Unrecovered read error
+        return;
+    }
+    ++read_lba_;
+    --read_remaining_;
+    BeginData(size);
 }
 
 u16 AtapiDrive::ReadData() {

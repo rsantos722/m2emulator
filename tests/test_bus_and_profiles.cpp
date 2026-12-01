@@ -93,7 +93,7 @@ int main() {
         m2::Machine arcade(m2::MachineConfig{m2::HardwareProfile::KonamiArcade});
         CHECK(arcade.Bus().Sdram().size() == m2::mem::kSdram8MiB);
         CHECK(arcade.Board().Name() == "Board::KonamiM2Arcade");
-        CHECK(arcade.Bus().Read32(0x37A00020U) == 0xFFFFFFFFU);
+        CHECK(arcade.Bus().Read16(0x37E00008U) == 0xFFFFU);
     }
 
     // Panasonic M2/M2X Kiosk profile (16 MiB)

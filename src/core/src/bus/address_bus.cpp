@@ -89,7 +89,7 @@ u8 AddressBus::Read8(PhysAddr addr, CpuId requester) {
                                                                      : mem::kWhoAmISlave)
                                      : mem::kWhoAmISingleCpu;
         const u32 shift = (3U - (addr & 3U)) * 8U;
-        val = static_cast<u8>((whoami >> shift) & 0xFFU);
+        val = static_cast<u8>(((whoami | cpu_id_straps_) >> shift) & 0xFFU);
     }
     if (mmio_trace_) {
         mmio_trace_(requester, addr, val, 1, false);
@@ -125,7 +125,7 @@ u16 AddressBus::Read16(PhysAddr addr, CpuId requester) {
                                                                      : mem::kWhoAmISlave)
                                      : mem::kWhoAmISingleCpu;
         const u32 shift = (addr & 2U) ? 0U : 16U;
-        val = static_cast<u16>((whoami >> shift) & 0xFFFFU);
+        val = static_cast<u16>(((whoami | cpu_id_straps_) >> shift) & 0xFFFFU);
     }
     if (mmio_trace_) {
         mmio_trace_(requester, addr, val, 2, false);
@@ -146,7 +146,7 @@ u32 AddressBus::Read32(PhysAddr addr, CpuId requester) {
         if (!dual_cpu_) {
             val = mem::kWhoAmISingleCpu;
         } else {
-            val = (requester == CpuId::Master) ? mem::kWhoAmIMaster : mem::kWhoAmISlave;
+            val = cpu_id_straps_ | ((requester == CpuId::Master) ? mem::kWhoAmIMaster : mem::kWhoAmISlave);
         }
     } else if (addr <= mem::kBdaEnd && bda_ != nullptr) {
         val = bda_->Read32(addr - mem::kBdaBase, requester);

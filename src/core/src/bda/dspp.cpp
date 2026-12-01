@@ -44,6 +44,7 @@ void Dspp::AdvanceCycles(CycleCount cycles, u32 cpu_clock_hz) {
         while (cycle_remainder_ >= cpu_clock_hz) {
             cycle_remainder_ -= cpu_clock_hz;
             i16 left{}, right{}; StepSampleFrame(left, right);
+            if (output_mixer_) output_mixer_(left, right);
             samples_.push_back(left); samples_.push_back(right);
         }
     }
