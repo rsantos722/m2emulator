@@ -24,6 +24,7 @@ int main() {
     paths.storage_rom_path = path / "config.rom";
     paths.storage_path = path / "card.bin";
     paths.nvram_path = path / "battmem.bin";
+    paths.sram_disk_path = path / "sram.bin";
     // Synthetic TinyVolumeLabel accepted by the frontend's format checks.
     const std::array<u8, 80> rom{0xc2, 0xa5, 0, 80, 0, 8};
     {
@@ -35,14 +36,35 @@ int main() {
     }
 
     Machine first;
+    constexpr PhysAddr sram = 0x3fc00000;
+    constexpr PhysAddr gpio = 0x3e800000;
+    constexpr PhysAddr board_options = 0x3f800009;
+    CHECK(first.Bus().Read8(board_options) == 0x20);
     CHECK(paths.Load(first));
+    CHECK(first.Bus().Read8(board_options) == 0x60);
     CHECK(paths.Save(first));
     CHECK(std::filesystem::file_size(paths.storage_path) == StorageCard::kCapacity);
     CHECK(std::filesystem::file_size(paths.nvram_path) == BattClock::Ram{}.size());
+    CHECK(std::filesystem::file_size(paths.sram_disk_path) == BoardExpansion::kSramDiskSize);
 
     Machine second;
     auto updated = paths;
     CHECK(updated.Load(second));
+    auto& bus = second.Bus();
+    bus.Write8(gpio + 7, 0x10);
+    bus.Write8(sram, 0x12);
+    CHECK(bus.Read8(sram) == 0);
+    bus.Write8(gpio + 7, 0);
+    CHECK(bus.Read8(gpio + 3) == 0);
+    bus.Write32(sram, 0x12345678);
+    bus.Write8(sram + 3, 0xab);
+    CHECK(bus.Read16(sram + 2) == 0x56ab);
+    bus.Write8(gpio + 5, 0x80);
+    CHECK(bus.Read32(sram) == 0 && bus.Read8(gpio + 1) == 0x80);
+    bus.Write16(sram + 2, 0x56ab);
+    second.Reset();
+    CHECK(bus.Read32(sram) == 0x123456ab);
+    CHECK(bus.Read8(gpio + 3) == 0);
     auto& card = second.SystemCde().Microslot();
     CHECK(card.Media().front() == 0xff && !card.Dirty());
     BattClock::Ram batterymem{};
@@ -62,5 +84,9 @@ int main() {
     CHECK(third.SystemCde().BatteryClock().BatteryRam() == batterymem);
     const auto media = third.SystemCde().Microslot().Media();
     CHECK(media[0] == 0 && media[127] == 127 && media[128] == 0xff);
+    CHECK(third.Bus().Read32(sram) == 0x123456ab);
+    CHECK(!third.Board().LoadSramDisk(std::array<u8, 1>{0}));
+    Machine kiosk({HardwareProfile::KioskM2X});
+    CHECK(!kiosk.Board().LoadSramDisk(third.Board().SramDiskImage()));
     return EXIT_SUCCESS;
 }

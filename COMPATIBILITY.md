@@ -76,7 +76,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Title | Version / Discs | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
 | Pon Pon Land M2 Vol. 1 | 1 disc | `ConsumerFZ35S` / `KioskM2X` | `In-Game` | |
-| vizHouse | 1 disc | `KioskM2X` | `Nothing` | Japanese 3D architectural / floor-plan app |
+| vizHouse | v1.01 (2002-03-25) | `ConsumerFZ35S` / `KioskM2X` | `In-Game` | 16 MiB SDRAM. Floppy plans require FZ-35S SRAM and SuperDisk. |
 | General Motors — Cadillac | `v1.0`, `v2003.5` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | General Motors — Chevrolet Truck | `v2.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
 | General Motors — GMC | `v1.0`, `v2003.5` (Discs 1 & 2) | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM and an IDE hard disk |

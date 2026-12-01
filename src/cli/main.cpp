@@ -28,6 +28,8 @@ void PrintUsage() {
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
         << "  --disc <path>                             ISO-2048, BIN/CUE, or CHD disc image\n"
         << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
+        << "  --floppy <path>                           Writable FZ-35S SuperDisk floppy image (1440 KiB)\n"
+        << "  --sram-disk <path>                        Persistent 128 KiB FZ-35S SRAM disk\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
         << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"
         << "  --storage-card <path>                     Persistent 128 KiB flash card image\n"
@@ -176,6 +178,7 @@ int main(int argc, char** argv) {
     std::filesystem::path dbinfo_path;
     std::filesystem::path disc_path;
     std::filesystem::path hard_disk_path;
+    std::filesystem::path floppy_path;
     std::filesystem::path dump_path;
     std::filesystem::path audio_path, ymz_rom_path;
     std::filesystem::path remote_path;
@@ -243,6 +246,8 @@ int main(int argc, char** argv) {
         if (arg == "--nvram" && (i + 1) < argc) { persistent_memory.nvram_path = argv[++i]; continue; }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--hard-disk" && (i + 1) < argc) { hard_disk_path = argv[++i]; continue; }
+        if (arg == "--floppy" && (i + 1) < argc) { floppy_path = argv[++i]; continue; }
+        if (arg == "--sram-disk" && (i + 1) < argc) { persistent_memory.sram_disk_path = argv[++i]; continue; }
         if (arg == "--dbinfo" && (i + 1) < argc) {
             dbinfo_path = argv[++i];
             continue;
@@ -316,6 +321,13 @@ int main(int argc, char** argv) {
     if (!hard_disk_path.empty()) {
         std::string error;
         if (!machine.LoadHardDisk(hard_disk_path, error)) {
+            std::cerr << error << '\n';
+            return EXIT_FAILURE;
+        }
+    }
+    if (!floppy_path.empty()) {
+        std::string error;
+        if (!machine.LoadFloppy(floppy_path, error)) {
             std::cerr << error << '\n';
             return EXIT_FAILURE;
         }

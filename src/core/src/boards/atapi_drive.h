@@ -1,21 +1,27 @@
 #pragma once
 
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <span>
+#include <string>
 
 #include "m2/common/types.h"
 #include "m2/media/disc_image.h"
 
 namespace m2 {
 
-/// Read-only ATAPI optical drive, with 16-bit PIO data and an 8-bit task file.
+/// ATAPI device with 16-bit PIO data and an 8-bit task file.
 class AtapiDrive {
 public:
-    explicit AtapiDrive(bool arcade = false) : arcade_(arcade) {}
+    enum class Kind { Optical, ArcadeOptical, SuperDisk };
+    explicit AtapiDrive(Kind kind = Kind::Optical) : kind_(kind) {}
     void Reset();
     void MountDisc(std::shared_ptr<const DiscImage> disc);
-    [[nodiscard]] bool HasMedia() const noexcept { return disc_ && !tray_open_; }
+    bool LoadFloppy(const std::filesystem::path& path, std::string& error);
+    [[nodiscard]] bool HasFloppyDrive() const noexcept { return floppy_.is_open(); }
+    [[nodiscard]] bool HasMedia() const noexcept { return (disc_ || HasFloppyDrive()) && !tray_open_; }
     [[nodiscard]] bool InterruptPending() const noexcept { return interrupt_ && !(control_ & 2U); }
     u8 ReadRegister(PhysAddr offset);
     void WriteRegister(PhysAddr offset, u8 value);
@@ -38,9 +44,15 @@ private:
     void BeginData(std::size_t size);
     void NextDataPhase();
     void ReadNextSector();
+    void ReadFloppyParameters();
+    void WriteFloppySector();
+    [[nodiscard]] bool IsSuperDisk() const noexcept { return kind_ == Kind::SuperDisk; }
+    [[nodiscard]] bool Selected() const noexcept { return ((device_ & 0x10U) != 0) == IsSuperDisk(); }
     [[nodiscard]] bool IsDvd() const noexcept;
 
     std::shared_ptr<const DiscImage> disc_;
+    std::fstream floppy_;
+    static constexpr u32 kFloppySectorSize = 512, kFloppySectors = 2880;
     std::array<u8, 12> packet_{};
     std::array<u8, DiscImage::kRawSectorSize> data_{};
     static constexpr std::array<u8, 8> kDefaultCdParameters{0x0d, 6, 0, 0, 0, 60, 0, 75};
@@ -53,7 +65,7 @@ private:
     std::size_t audio_cursor_ = 0;
     AudioStatus audio_status_ = AudioStatus::None;
     bool raw_read_ = false;
-    const bool arcade_;
+    const Kind kind_;
     std::size_t packet_bytes_ = 0;
     std::size_t data_position_ = 0, data_size_ = 0, phase_end_ = 0;
     u32 read_lba_ = 0, read_remaining_ = 0;

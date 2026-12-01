@@ -1,6 +1,7 @@
 #include "m2/boards/board.h"
 
 #include <array>
+#include <vector>
 
 #include "atapi_drive.h"
 #include "ata_disk.h"
@@ -37,9 +38,11 @@ public:
         status_reg_ = 0;
         drive_.Reset();
         disk_.Reset();
+        floppy_.Reset();
         select_slave_ = false;
         gpio_direction_ = 0;
         gpio_output_ = 0;
+        sram_gpio_ = {};
         interrupt_registers_ = {};
         serial_ = {};
     }
@@ -49,7 +52,7 @@ public:
     }
     [[nodiscard]] u32 SystemConfigStraps() const noexcept override {
         if (!HasAtapi()) return 0;
-        return (8U << 15U) | (1U << 26U) | (disk_.Present() ? 1U << 25U : 0U);
+        return (8U << 15U) | (1U << 26U) | ((disk_.Present() || floppy_.HasFloppyDrive()) ? 1U << 25U : 0U);
     }
     [[nodiscard]] u32 BioBusDeviceDetect() const noexcept override {
         return HasAtapi() ? 0x80U : 0; // CDE_DEV5_PRESENT
@@ -67,13 +70,38 @@ public:
     }
     bool LoadHardDisk(const std::filesystem::path& path, std::string& error) override {
         if (!HasAtapi()) return BoardExpansion::LoadHardDisk(path, error);
+        if (floppy_.HasFloppyDrive()) {
+            error = "The SuperDisk drive occupies the secondary IDE position";
+            return false;
+        }
         return disk_.Load(path, error);
     }
+    bool LoadFloppy(const std::filesystem::path& path, std::string& error) override {
+        if (!HasAtapi()) return BoardExpansion::LoadFloppy(path, error);
+        if (disk_.Present()) {
+            error = "The hard disk occupies the secondary IDE position";
+            return false;
+        }
+        return floppy_.LoadFloppy(path, error);
+    }
+    bool LoadSramDisk(std::span<const u8> image) override {
+        if (!HasAtapi() || image.size() != kSramDiskSize) return false;
+        sram_ = std::vector<u8>(image.begin(), image.end());
+        return true;
+    }
+    [[nodiscard]] std::span<const u8> SramDiskImage() const override { return sram_; }
 
     u8 Read8(PhysAddr offset, CpuId cpu) override {
         if (HasAtapi()) {
+            if (!sram_.empty()) {
+                if (MapsSram(offset, 1))
+                    return (sram_gpio_[0] & kSramReadDisable) ? 0 : sram_[offset - kSramBase];
+                if (offset == kGpioBase + 1U || offset == kGpioBase + 5U) return sram_gpio_[0];
+                if (offset == kGpioBase + 3U || offset == kGpioBase + 7U) return sram_gpio_[1];
+            }
             if (offset >= kIdeBase && offset < kIdeBase + 0x20U) {
                 const auto reg = offset - kIdeBase;
+                if (select_slave_ && floppy_.HasFloppyDrive()) return floppy_.ReadRegister(reg);
                 if (select_slave_ && disk_.Present()) return disk_.ReadRegister(reg);
                 return drive_.ReadRegister(reg);
             }
@@ -86,7 +114,8 @@ public:
             }
             if (offset == kGpioBase + 6U) return gpio_direction_;
             // SYSINFO_TAG_BATT checks this strap before exposing the Splitter Jr.
-            if (offset == kBoardOptions) return kSplitterJrPresent;
+            if (offset == kBoardOptions)
+                return kSplitterJrPresent | (sram_.empty() ? 0 : kSramPresent);
             if (offset >= kInterruptBase && offset < kInterruptBase + interrupt_registers_.size()) {
                 if (offset == kInterruptBase) return IdeInterruptPending() ? 0x40U : 0;
                 return interrupt_registers_[offset - kInterruptBase];
@@ -96,11 +125,21 @@ public:
     }
     void Write8(PhysAddr offset, u8 value, CpuId cpu) override {
         if (HasAtapi()) {
+            if (!sram_.empty()) {
+                if (MapsSram(offset, 1)) {
+                    if ((sram_gpio_[1] & kSramWriteProtect) == 0) sram_[offset - kSramBase] = value;
+                    return;
+                }
+                if (offset == kGpioBase + 5U) { sram_gpio_[0] = value; return; }
+                if (offset == kGpioBase + 7U) { sram_gpio_[1] = value; return; }
+            }
             if (offset >= kIdeBase && offset < kIdeBase + 0x20U) {
                 const auto reg = offset - kIdeBase;
                 if (reg == 0x0cU) select_slave_ = (value & 0x10U) != 0;
                 if (reg == 0x0cU || reg == 0x1cU || !select_slave_) drive_.WriteRegister(reg, value);
                 if (disk_.Present() && (reg == 0x0cU || reg == 0x1cU || select_slave_)) disk_.WriteRegister(reg, value);
+                if (floppy_.HasFloppyDrive() && (reg == 0x0cU || reg == 0x1cU || select_slave_))
+                    floppy_.WriteRegister(reg, value);
                 return;
             }
             if (offset >= kSerialA && offset <= kSerialA + 0x10U) {
@@ -126,14 +165,24 @@ public:
         MmioDevice::Write8(offset, value, cpu);
     }
     u16 Read16(PhysAddr offset, CpuId cpu) override {
+        if (MapsSram(offset, 2))
+            return (sram_gpio_[0] & kSramReadDisable) ? 0 : ReadBe16(sram_.data() + (offset - kSramBase));
         if (HasAtapi() && (offset == kIdeBase || (offset >= kIdeFifo && offset < kIdeFifoEnd))) {
-            return select_slave_ ? (disk_.Present() ? disk_.ReadData() : 0) : drive_.ReadData();
+            if (!select_slave_) return drive_.ReadData();
+            if (floppy_.HasFloppyDrive()) return floppy_.ReadData();
+            return disk_.Present() ? disk_.ReadData() : 0;
         }
         return MmioDevice::Read16(offset, cpu);
     }
     void Write16(PhysAddr offset, u16 value, CpuId cpu) override {
+        if (MapsSram(offset, 2)) {
+            if ((sram_gpio_[1] & kSramWriteProtect) == 0)
+                WriteBe16(sram_.data() + (offset - kSramBase), value);
+            return;
+        }
         if (HasAtapi() && (offset == kIdeBase || (offset >= kIdeFifo && offset < kIdeFifoEnd))) {
             if (!select_slave_) drive_.WriteData(value);
+            else if (floppy_.HasFloppyDrive()) floppy_.WriteData(value);
             else if (disk_.Present()) disk_.WriteData(value);
         } else {
             MmioDevice::Write16(offset, value, cpu);
@@ -141,6 +190,8 @@ public:
     }
 
     u32 Read32(PhysAddr offset, CpuId) override {
+        if (MapsSram(offset, 4))
+            return (sram_gpio_[0] & kSramReadDisable) ? 0 : ReadBe32(sram_.data() + (offset - kSramBase));
         if (!HasAtapi() && offset == 0x00000000U) {
             return status_reg_;
         }
@@ -148,15 +199,24 @@ public:
     }
 
     void Write32(PhysAddr offset, u32 value, CpuId) override {
+        if (MapsSram(offset, 4)) {
+            if ((sram_gpio_[1] & kSramWriteProtect) == 0)
+                WriteBe32(sram_.data() + (offset - kSramBase), value);
+            return;
+        }
         if (!HasAtapi() && offset == 0x00000000U) {
             status_reg_ = value;
         }
     }
 
 private:
+    [[nodiscard]] bool MapsSram(PhysAddr offset, u32 width) const noexcept {
+        return offset >= kSramBase && offset - kSramBase + width <= sram_.size();
+    }
     [[nodiscard]] bool HasAtapi() const noexcept { return profile_ == HardwareProfile::ConsumerFZ35S; }
     [[nodiscard]] bool IdeInterruptPending() const noexcept {
-        return drive_.InterruptPending() || (disk_.Present() && disk_.InterruptPending());
+        return drive_.InterruptPending() || (disk_.Present() && disk_.InterruptPending()) ||
+               (floppy_.HasFloppyDrive() && floppy_.InterruptPending());
     }
     static constexpr PhysAddr kIdeBase = 0x05000000U;
     static constexpr PhysAddr kIdeFifo = 0x05c00000U;
@@ -167,13 +227,20 @@ private:
     static constexpr PhysAddr kInterruptBase = 0x0f800000U;
     static constexpr PhysAddr kBoardOptions = kInterruptBase + 9U;
     static constexpr u8 kSplitterJrPresent = 0x20U;
+    // ROM board option 0x40 publishes M2XSRAM. GPIO pins 8 and 27 gate its
+    // reads and writes, respectively, through the board's control bytes.
+    static constexpr PhysAddr kSramBase = 0x0fc00000U;
+    static constexpr u8 kSramPresent = 0x40U, kSramReadDisable = 0x80U, kSramWriteProtect = 0x10U;
     HardwareProfile profile_;
     AtapiDrive drive_;
+    AtapiDrive floppy_{AtapiDrive::Kind::SuperDisk};
     AtaDisk disk_;
     bool select_slave_ = false;
     u8 gpio_direction_ = 0, gpio_output_ = 0;
     std::array<Ns16550, 2> serial_;
     std::array<u8, 9> interrupt_registers_{};
+    std::vector<u8> sram_;
+    std::array<u8, 2> sram_gpio_{};
     u32 status_reg_ = 0;
 };
 

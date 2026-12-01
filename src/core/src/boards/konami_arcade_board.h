@@ -38,7 +38,7 @@ private:
     [[nodiscard]] u16 GunCoordinate(unsigned port, bool vertical) const;
     [[nodiscard]] u16 GunSwitches() const;
 
-    AtapiDrive drive_{true};
+    AtapiDrive drive_{AtapiDrive::Kind::ArcadeOptical};
     Ymz280b ymz_;
     Eeprom93C46 eeprom_;
     M48T58 timekeeper_;

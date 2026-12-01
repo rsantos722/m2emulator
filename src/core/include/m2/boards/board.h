@@ -31,6 +31,7 @@ struct ArcadeGun {
 /// serial/PCMCIA, MPEG cards) from the shared BDA + PPC602 + CDE core.
 class BoardExpansion : public MmioDevice {
 public:
+    static constexpr std::size_t kSramDiskSize = 128U * 1024U;
     virtual void Reset() = 0;
     [[nodiscard]] virtual HardwareProfile Profile() const noexcept = 0;
     virtual bool MountDisc(const std::shared_ptr<const DiscImage>&) { return false; }
@@ -38,6 +39,12 @@ public:
         error = "IDE hard disks require the Panasonic FZ-35S board";
         return false;
     }
+    virtual bool LoadFloppy(const std::filesystem::path&, std::string& error) {
+        error = "SuperDisk drives require the Panasonic FZ-35S board";
+        return false;
+    }
+    virtual bool LoadSramDisk(std::span<const u8>) { return false; }
+    [[nodiscard]] virtual std::span<const u8> SramDiskImage() const { return {}; }
     virtual void AdvanceCycles(CycleCount, u32) {}
     virtual void MixAudio(i16&, i16&) {}
     virtual void SetArcadeInputs(ArcadeInputs) {}

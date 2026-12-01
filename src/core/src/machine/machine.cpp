@@ -130,6 +130,12 @@ bool Machine::LoadHardDisk(const std::filesystem::path& path, std::string& error
     return true;
 }
 
+bool Machine::LoadFloppy(const std::filesystem::path& path, std::string& error) {
+    if (!board_->LoadFloppy(path, error)) return false;
+    Reset();
+    return true;
+}
+
 void Machine::LoadBootRom(std::span<const u8> rom_bytes) {
     bus_.SetBootRom(rom_bytes);
     Reset();

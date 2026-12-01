@@ -61,6 +61,7 @@ public:
     std::filesystem::path storage_rom_path;
     std::filesystem::path storage_path;
     std::filesystem::path nvram_path;
+    std::filesystem::path sram_disk_path;
     std::filesystem::path eeprom_path, timekeeper_path;
 
     bool Load(Machine& machine) {
@@ -93,6 +94,14 @@ public:
             }
             clock.SetBatteryRam(initial_nvram);
         }
+        if (!sram_disk_path.empty()) {
+            sram_disk_.assign(BoardExpansion::kSramDiskSize, 0);
+            if (!LoadBacking(sram_disk_path, sram_disk_, sram_disk_exists_) ||
+                !machine.Board().LoadSramDisk(sram_disk_)) {
+                std::cerr << "Expected a 128 KiB SRAM image on the FZ-35S board: " << sram_disk_path << '\n';
+                return false;
+            }
+        }
         return LoadArcade(machine.Board(), ArcadeMemory::Eeprom, eeprom_path, eeprom_) &&
                LoadArcade(machine.Board(), ArcadeMemory::Timekeeper, timekeeper_path, timekeeper_);
     }
@@ -109,6 +118,14 @@ public:
             !SaveBacking(nvram_path, clock.BatteryRam())) {
             std::cerr << "Failed to save BattMem image: " << nvram_path << "\n";
             return false;
+        }
+        if (!sram_disk_path.empty()) {
+            const auto image = machine.Board().SramDiskImage();
+            if ((!sram_disk_exists_ || !std::equal(image.begin(), image.end(), sram_disk_.begin(), sram_disk_.end())) &&
+                !SaveBacking(sram_disk_path, image)) {
+                std::cerr << "Failed to save SRAM image: " << sram_disk_path << '\n';
+                return false;
+            }
         }
         return SaveArcade(machine.Board(), ArcadeMemory::Eeprom, eeprom_path, eeprom_) &&
                SaveArcade(machine.Board(), ArcadeMemory::Timekeeper, timekeeper_path, timekeeper_);
@@ -149,6 +166,8 @@ private:
     bool storage_exists = false;
     bool nvram_exists = false;
     BattClock::Ram initial_nvram{};
+    std::vector<u8> sram_disk_;
+    bool sram_disk_exists_ = false;
 };
 
 } // namespace m2::frontend

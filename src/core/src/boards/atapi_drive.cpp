@@ -32,7 +32,8 @@ void AtapiDrive::Reset() {
     error_ = 1;  // Completed diagnostics
     interrupt_reason_ = sector_number_ = 1;
     byte_count_ = 0xeb14;  // ATAPI reset signature
-    device_ = control_ = features_ = sense_ = additional_sense_ = sense_qualifier_ = 0;
+    device_ = IsSuperDisk() ? 0x10U : 0;
+    control_ = features_ = sense_ = additional_sense_ = sense_qualifier_ = 0;
     packet_bytes_ = data_position_ = data_size_ = phase_end_ = 0;
     read_lba_ = read_remaining_ = 0;
     accepting_packet_ = data_out_ = interrupt_ = media_locked_ = false;
@@ -48,8 +49,25 @@ void AtapiDrive::MountDisc(std::shared_ptr<const DiscImage> disc) {
     Reset();
 }
 
+bool AtapiDrive::LoadFloppy(const std::filesystem::path& path, std::string& error) {
+    std::fstream image(path, std::ios::binary | std::ios::in | std::ios::out | std::ios::ate);
+    if (!image) {
+        error = "Failed to open writable SuperDisk image: " + path.string();
+        return false;
+    }
+    if (image.tellg() != kFloppySectors * kFloppySectorSize) {
+        error = "Expected a 1440 KiB floppy image: " + path.string();
+        return false;
+    }
+    floppy_ = std::move(image);
+    tray_open_ = false;
+    Reset();
+    error.clear();
+    return true;
+}
+
 u8 AtapiDrive::ReadRegister(PhysAddr offset) {
-    if ((device_ & 0x10U) && offset != 0x0cU) return 0;
+    if (!Selected() && offset != 0x0cU) return 0;
     switch (offset) {
         case 0x02: return error_;
         case 0x04: return interrupt_reason_;
@@ -74,7 +92,7 @@ void AtapiDrive::WriteRegister(PhysAddr offset, u8 value) {
         control_ = value;
         return;
     }
-    if ((device_ & 0x10U) || (control_ & 4U)) return;
+    if (!Selected() || (control_ & 4U)) return;
     switch (offset) {
         case 0x02: features_ = value; break;
         case 0x04: interrupt_reason_ = value; break;
@@ -91,7 +109,7 @@ void AtapiDrive::WriteRegister(PhysAddr offset, u8 value) {
                     Reset();
                     break;
                 case 0xa0: // PACKET
-                    if (!arcade_ && (features_ & 1U)) { Finish(5, 0x24); break; }
+                    if (kind_ != Kind::ArcadeOptical && (features_ & 1U)) { Finish(5, 0x24); break; }
                     host_limit_ = byte_count_ & 0xfffeU;
                     packet_bytes_ = 0;
                     error_ = 0;
@@ -144,11 +162,14 @@ void AtapiDrive::Identify() {
             set_word(first_word + i, static_cast<u16>((character(i * 2U) << 8U) | character(i * 2U + 1U)));
         }
     };
-    set_word(0, 0x8580); // Removable CD/DVD drive, 12-byte packets, polled packet DRQ
+    // ATAPI peripheral type 0 is a direct-access magnetic disk, type 5 is optical.
+    set_word(0, IsSuperDisk() ? 0x8080 : 0x8580);
     set_string(23, 4, "1.0");
-    set_string(27, 20, arcade_ ? "MATSHITA CD-ROM CR-589" : "M2 ATAPI CD/DVD");
-    set_word(49, arcade_ ? 0x0300 : 0x0200); // LBA and board DMA
-    if (arcade_) set_word(63, 7);
+    const bool arcade = kind_ == Kind::ArcadeOptical;
+    set_string(27, 20, IsSuperDisk() ? "M2 ATAPI SuperDisk" :
+        arcade ? "MATSHITA CD-ROM CR-589" : "M2 ATAPI CD/DVD");
+    set_word(49, arcade ? 0x0300 : 0x0200); // LBA and board DMA
+    if (arcade) set_word(63, 7);
     set_word(53, 2);      // Words 64-70 valid
     set_word(64, 3);      // PIO modes 3 and 4
     host_limit_ = 512;
@@ -182,11 +203,12 @@ void AtapiDrive::ExecutePacket() {
             BeginData(std::min<std::size_t>(18, packet_[4]));
             break;
         case 0x12: { // INQUIRY
-            data_[0] = 5;
+            data_[0] = IsSuperDisk() ? 0 : 5;
             data_[1] = 0x80;
             data_[3] = 2;
             data_[4] = 31;
-            const std::string_view id = arcade_ ? "MATSHITACD-ROM CR-589   GS0N" : "M2      ATAPI CD/DVD    1.0 ";
+            const std::string_view id = IsSuperDisk() ? "M2      ATAPI SuperDisk 1.0 " :
+                kind_ == Kind::ArcadeOptical ? "MATSHITACD-ROM CR-589   GS0N" : "M2      ATAPI CD/DVD    1.0 ";
             std::copy(id.begin(), id.end(), data_.begin() + 8);
             BeginData(std::min<std::size_t>(36, packet_[4]));
             break;
@@ -205,13 +227,23 @@ void AtapiDrive::ExecutePacket() {
             media_locked_ = (packet_[4] & 1U) != 0;
             Finish();
             break;
+        case 0x23: // READ FORMAT CAPACITIES
+            if (!IsSuperDisk()) { Finish(5, 0x20); break; }
+            data_[3] = 8;
+            WriteBe32(data_.data() + 4, kFloppySectors);
+            data_[8] = HasMedia() ? 2 : 3; // Formatted medium or no medium
+            WriteBe16(data_.data() + 10, kFloppySectorSize);
+            BeginData(std::min<u16>(12, ReadBe16(packet_.data() + 7)));
+            break;
         case 0x25: // READ CAPACITY (10)
             if (!need_media()) break;
-            WriteBe32(data_.data(), disc_->SectorCount() - 1U);
-            WriteBe32(data_.data() + 4, DiscImage::kSectorSize);
+            WriteBe32(data_.data(), (IsSuperDisk() ? kFloppySectors : disc_->SectorCount()) - 1U);
+            WriteBe32(data_.data() + 4, IsSuperDisk() ? kFloppySectorSize : DiscImage::kSectorSize);
             BeginData(8);
             break;
-        case 0x28: case 0xa8: case 0xbe: { // READ (10), READ (12), and READ CD
+        case 0x28: case 0x2a: case 0xa8: case 0xbe: { // READ/WRITE (10), READ (12), READ CD
+            if ((packet_[0] == 0x2a && !IsSuperDisk()) ||
+                (IsSuperDisk() && packet_[0] == 0xbe)) { Finish(5, 0x20); break; }
             if (!need_media()) break;
             raw_read_ = packet_[0] == 0xbe && disc_->HasRawSectors() &&
                         (packet_[9] == 0xf8U || ((packet_[1] & 0x1cU) == 4U && packet_[9] == 0x10U));
@@ -224,26 +256,35 @@ void AtapiDrive::ExecutePacket() {
             const u32 lba = ReadBe32(packet_.data() + 2);
             u32 count = 0;
             switch (packet_[0]) {
-                case 0x28: count = ReadBe16(packet_.data() + 7); break;
+                case 0x28: case 0x2a: count = ReadBe16(packet_.data() + 7); break;
                 case 0xa8: count = ReadBe32(packet_.data() + 6); break;
                 default: count = ReadBe32(packet_.data() + 5) & 0xffffffU; break;
             }
-            if (lba > disc_->SectorCount() || count > disc_->SectorCount() - lba) {
+            const u32 sectors = IsSuperDisk() ? kFloppySectors : disc_->SectorCount();
+            if (lba > sectors || count > sectors - lba) {
                 Finish(5, 0x21);
             } else {
                 read_lba_ = lba;
                 read_remaining_ = count;
-                ReadNextSector();
+                if (packet_[0] == 0x2a && count != 0) {
+                    data_out_ = true;
+                    BeginData(kFloppySectorSize);
+                } else {
+                    ReadNextSector();
+                }
             }
             break;
         }
         case 0x42: // READ SUB-CHANNEL
+            if (IsSuperDisk()) { Finish(5, 0x20); break; }
             if (need_media()) ReadSubchannel();
             break;
         case 0x43: // READ TOC/PMA/ATIP
+            if (IsSuperDisk()) { Finish(5, 0x20); break; }
             if (need_media()) ReadToc();
             break;
         case 0x45: case 0xa5: { // PLAY AUDIO (10 / 12)
+            if (IsSuperDisk()) { Finish(5, 0x20); break; }
             if (!need_media()) break;
             const u32 start = ReadBe32(packet_.data() + 2);
             const u32 count = packet_[0] == 0x45 ? ReadBe16(packet_.data() + 7) : ReadBe32(packet_.data() + 6);
@@ -253,6 +294,7 @@ void AtapiDrive::ExecutePacket() {
             break;
         }
         case 0x47: { // PLAY AUDIO MSF
+            if (IsSuperDisk()) { Finish(5, 0x20); break; }
             if (!need_media()) break;
             const u32 start = packet_[3] == 0xff && packet_[4] == 0xff && packet_[5] == 0xff
                 ? audio_lba_ + kMsfOffset : MsfFrames(packet_.data() + 3);
@@ -262,16 +304,19 @@ void AtapiDrive::ExecutePacket() {
             break;
         }
         case 0x4b: // PAUSE / RESUME
+            if (IsSuperDisk()) { Finish(5, 0x20); break; }
             if (audio_status_ == AudioStatus::Paused || audio_status_ == AudioStatus::Playing) {
                 audio_status_ = (packet_[8] & 1U) ? AudioStatus::Playing : AudioStatus::Paused;
                 Finish();
             } else Finish(5, 0x2c);
             break;
         case 0x4e: // STOP PLAY/SCAN
+            if (IsSuperDisk()) { Finish(5, 0x20); break; }
             StopAudio();
             Finish();
             break;
         case 0x15: case 0x55: { // MODE SELECT (6 / 10)
+            if (IsSuperDisk()) { Finish(5, 0x20); break; }
             const u16 size = packet_[0] == 0x15 ? packet_[4] : ReadBe16(packet_.data() + 7);
             if (!(packet_[1] & 0x10U) || (packet_[1] & 1U) || size > data_.size()) {
                 Finish(5, 0x24);
@@ -282,7 +327,8 @@ void AtapiDrive::ExecutePacket() {
             break;
         }
         case 0x1a: case 0x5a: // MODE SENSE (6 / 10)
-            SenseMode();
+            if (IsSuperDisk()) ReadFloppyParameters();
+            else SenseMode();
             break;
         case 0xad: { // READ DVD STRUCTURE, layer zero
             if (!need_media()) break;
@@ -308,7 +354,8 @@ void AtapiDrive::ExecutePacket() {
             break;
         }
         case 0xbb: // SET CD SPEED: the drive uses its available transfer rate.
-            Finish();
+            if (IsSuperDisk()) Finish(5, 0x20);
+            else Finish();
             break;
         default: Finish(5, 0x20); break;
     }
@@ -500,9 +547,18 @@ void AtapiDrive::ReadNextSector() {
         Finish();
         return;
     }
-    const std::size_t size = raw_read_ ? DiscImage::kRawSectorSize : DiscImage::kSectorSize;
+    const std::size_t size = IsSuperDisk() ? kFloppySectorSize :
+        raw_read_ ? DiscImage::kRawSectorSize : DiscImage::kSectorSize;
     const auto destination = std::span<u8>(data_).first(size);
-    if (!(raw_read_ ? disc_->ReadRawSector(read_lba_, destination) : disc_->ReadSector(read_lba_, destination))) {
+    bool read_ok;
+    if (IsSuperDisk()) {
+        floppy_.clear();
+        floppy_.seekg(std::streamoff{read_lba_} * kFloppySectorSize);
+        read_ok = static_cast<bool>(floppy_.read(reinterpret_cast<char*>(destination.data()), kFloppySectorSize));
+    } else {
+        read_ok = raw_read_ ? disc_->ReadRawSector(read_lba_, destination) : disc_->ReadSector(read_lba_, destination);
+    }
+    if (!read_ok) {
         Finish(3, 0x11); // Unrecovered read error
         return;
     }
@@ -511,8 +567,49 @@ void AtapiDrive::ReadNextSector() {
     BeginData(size);
 }
 
+void AtapiDrive::ReadFloppyParameters() {
+    const u8 page = packet_[2] & 0x3fU;
+    const u8 page_control = packet_[2] >> 6U;
+    if ((page != 5 && page != 0x3f) || packet_[3] != 0 || page_control == 3) {
+        Finish(5, 0x24);
+        return;
+    }
+    const bool short_header = packet_[0] == 0x1a;
+    const std::size_t header = short_header ? 4 : 8;
+    const std::size_t size = header + 32;
+    if (short_header) data_[0] = static_cast<u8>(size - 1);
+    else WriteBe16(data_.data(), static_cast<u16>(size - 2));
+    data_[short_header ? 1 : 2] = HasMedia() ? 0x24 : 0x70; // 1.44 MB or no medium
+    auto* flexible_disk = data_.data() + header;
+    flexible_disk[0] = 5;
+    flexible_disk[1] = 30;
+    if (page_control != 1) { // Geometry fields cannot be changed with MODE SELECT.
+        WriteBe16(flexible_disk + 2, 500); // kbit/s
+        flexible_disk[4] = 2;
+        flexible_disk[5] = 18;
+        WriteBe16(flexible_disk + 6, kFloppySectorSize);
+        WriteBe16(flexible_disk + 8, 80);
+        WriteBe16(flexible_disk + 28, 300); // rpm
+    }
+    const u16 requested = short_header ? packet_[4] : ReadBe16(packet_.data() + 7);
+    BeginData(std::min<std::size_t>(size, requested));
+}
+
+void AtapiDrive::WriteFloppySector() {
+    floppy_.clear();
+    floppy_.seekp(std::streamoff{read_lba_} * kFloppySectorSize);
+    floppy_.write(reinterpret_cast<const char*>(data_.data()), kFloppySectorSize).flush();
+    if (!floppy_) {
+        Finish(3, 0x0c);
+        return;
+    }
+    ++read_lba_;
+    if (--read_remaining_ == 0) Finish();
+    else BeginData(kFloppySectorSize);
+}
+
 u16 AtapiDrive::ReadData() {
-    if ((device_ & 0x10U) || !(status_ & kDataRequest) || accepting_packet_ || data_out_) return 0;
+    if (!Selected() || !(status_ & kDataRequest) || accepting_packet_ || data_out_) return 0;
     const auto high = static_cast<u16>(data_[data_position_++] << 8U);
     const u16 low = data_position_ < phase_end_ ? data_[data_position_++] : 0;
     if (data_position_ == phase_end_) {
@@ -523,7 +620,7 @@ u16 AtapiDrive::ReadData() {
 }
 
 void AtapiDrive::WriteData(u16 value) {
-    if ((device_ & 0x10U) || !(status_ & kDataRequest)) return;
+    if (!Selected() || !(status_ & kDataRequest)) return;
     if (accepting_packet_) {
         packet_[packet_bytes_++] = static_cast<u8>(value >> 8U);
         packet_[packet_bytes_++] = static_cast<u8>(value);
@@ -531,8 +628,12 @@ void AtapiDrive::WriteData(u16 value) {
     } else if (data_out_) {
         data_[data_position_++] = static_cast<u8>(value >> 8U);
         if (data_position_ < phase_end_) data_[data_position_++] = static_cast<u8>(value);
-        if (data_position_ == data_size_) SelectMode();
-        else if (data_position_ == phase_end_) NextDataPhase();
+        if (data_position_ == data_size_) {
+            if (IsSuperDisk()) WriteFloppySector();
+            else SelectMode();
+        } else if (data_position_ == phase_end_) {
+            NextDataPhase();
+        }
     }
 }
 

@@ -27,6 +27,7 @@ m2_add_unit_test(test_control_port test_control_port.cpp)
 
 m2_add_unit_test(test_disc_streaming test_disc_streaming.cpp)
 m2_add_unit_test(test_panasonic_optical test_panasonic_optical.cpp)
+m2_add_unit_test(test_panasonic_superdisk test_panasonic_superdisk.cpp)
 
 m2_add_unit_test(test_mpeg test_mpeg.cpp)
 
