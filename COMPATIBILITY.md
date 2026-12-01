@@ -67,7 +67,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | |
 | Ironblood | `IB_RUNTIME.ISO` | `ConsumerFZ35S` | `In-Game` | |
 | Ironblood | `IB_JOHN_RUNTIME2.ISO` | `ConsumerFZ35S` | `In-Game` | |
-| M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `ConsumerFZ35S` | `Nothing` | |
+| M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `ConsumerFZ35S` | `In-Game` | Guest bug (not emulator): OS 32.3 TE driver frees task-owned timers on demo exit while keeping dangling pointers, corrupting the guest heap after *Mirror Car* causing a freeze |
 
 ---
 
