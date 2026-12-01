@@ -55,7 +55,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | --- | --- | --- | --- | --- |
 | IMSA presents World Championship Racing | Prototype (`v2.21`) | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | Requires 16 MiB SDRAM for multiprocessor racing |
 | Tobe! Polystars | `poly-wip4` | `DevKit16MB` | `Boots` | SDK flash ROM loader ABI mismatch with OS 32.3 |
-| Tobe! Polystars | `poly-wip4` | `ConsumerFZ35S` | `In-Game` | Silent audio |
+| Tobe! Polystars | `poly-wip4` | `ConsumerFZ35S` | `In-Game` | Silent audio (disc sound module has playback stubs) |
 | Battle Tryst (FZ-35S) | `btltryst_fz35_01` | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM |
 | shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | |
 | Ironblood | Prototype / SDK Mercury build (`IB` / `IB_JOHN`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
