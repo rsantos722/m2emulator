@@ -1,10 +1,76 @@
 #include "m2/bus/address_bus.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "m2/bus/memory_map.h"
 
 namespace m2 {
+
+void AddressBus::AttachCacheSnooper(CpuId id, CacheSnooper* snooper) noexcept {
+    snoopers_[static_cast<unsigned>(id)] = snooper;
+}
+
+void AddressBus::DetachCacheSnooper(CpuId id) noexcept {
+    snoopers_[static_cast<unsigned>(id)] = nullptr;
+}
+
+void AddressBus::SnoopCoherentInvalidate(PhysAddr address, u32 size, CpuId requester, bool modify) {
+    // A global (GBL) transaction is visible to every other processor, even when
+    // it never reaches memory (write-back store or dcbz ownership acquisition).
+    // A global store must also cancel PowerPC reservations held elsewhere.
+    if (modify) {
+        ++write_generation_;
+    }
+    const unsigned self = static_cast<unsigned>(requester);
+    for (unsigned i = 0; i < snoopers_.size(); ++i) {
+        if (i == self || snoopers_[i] == nullptr) {
+            continue;
+        }
+        snoopers_[i]->SnoopInvalidate(address, size);
+    }
+}
+
+void AddressBus::SnoopCoherentRead(PhysAddr address, u32 size, CpuId requester) {
+    for (unsigned i = 0; i < snoopers_.size(); ++i) {
+        if (i != static_cast<unsigned>(requester) && snoopers_[i] != nullptr)
+            snoopers_[i]->SnoopDmaRead(address, size);
+    }
+}
+
+void AddressBus::WriteCacheBlock(PhysAddr address, const u8* bytes, u32 size, CpuId requester) {
+    ++write_generation_;
+    if (u8* ram = SdramPointer(address, size)) {
+        std::memcpy(ram, bytes, size);
+        return;
+    }
+    for (u32 offset = 0; offset + 4U <= size; offset += 4U) {
+        Write32(address + offset, ReadBe32(bytes + offset), requester);
+    }
+}
+
+void AddressBus::DmaWrite(PhysAddr address, u32 size) {
+    // DMA writes are visible to every processor: cancel reservations and let
+    // each data cache push/clean any overlapping block before the device data
+    // is stored into SDRAM.
+    if (size == 0) return;
+    ++write_generation_;
+    for (CacheSnooper* snooper : snoopers_) {
+        if (snooper != nullptr) {
+            snooper->SnoopDmaWrite(address, size);
+        }
+    }
+}
+
+void AddressBus::DmaRead(PhysAddr address, u32 size) {
+    // A DMA read must observe the latest CPU stores. The writebacks performed
+    // by the snoopers bump the write generation themselves.
+    for (CacheSnooper* snooper : snoopers_) {
+        if (snooper != nullptr) {
+            snooper->SnoopDmaRead(address, size);
+        }
+    }
+}
 
 void AddressBus::ConfigureRam(u32 ram_size_bytes) {
     sdram_.assign(ram_size_bytes, 0);

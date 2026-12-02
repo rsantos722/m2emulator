@@ -211,6 +211,7 @@ void Dspp::Execute() {
     if (destination >= 0) WriteData(static_cast<u32>(destination), static_cast<u16>(accumulator_ >> 4));
 }
 void Dspp::ServiceDma(std::size_t index) {
+    // Portfolio disables DSPX_F_SNOOP; honor it when explicitly enabled.
     auto& ch = channels_[index]; const u32 bit = 1U << index;
     if ((enabled_ & bit) == 0) return;
     const bool output = (direction_ & bit) != 0;
@@ -225,6 +226,10 @@ void Dspp::ServiceDma(std::size_t index) {
         // DMA is restricted to guest SDRAM; invalid descriptors cannot recurse into MMIO.
         auto* data = bus_.SdramPointer(ch.dma[0], bytes);
         if (!data) { enabled_ &= ~bit; interrupt_status_[3] |= bit; break; }
+        if ((control_ & 8U) != 0) {
+            if (output) bus_.DmaWrite(ch.dma[0], bytes);
+            else bus_.DmaRead(ch.dma[0], bytes);
+        }
         if (output) {
             const auto value = static_cast<u16>(ch.fifo.front()); ch.fifo.pop_front();
             if (bytes == 1) data[0] = static_cast<u8>(value >> 8U);

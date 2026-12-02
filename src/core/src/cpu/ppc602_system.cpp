@@ -137,8 +137,13 @@ bool Ppc602::WriteSpr(unsigned spr, u32 v) {
         state_.ser = v;
         break;
     case 1008:
+        // ICFI/DCFI are strobing flash-invalidate controls. Portfolio OS (and
+        // the 602 manual) pulse them with two back-to-back mtspr operations;
+        // the cache is invalidated when the pulse ends.
         if ((state_.hid0 & ~v & kInstructionCacheFlashInvalidate) != 0)
             instruction_cache_ = {};
+        if ((state_.hid0 & ~v & kDataCacheFlashInvalidate) != 0)
+            InvalidateDataCache();
         state_.hid0 = v;
         break;
     case 1010:
@@ -273,6 +278,9 @@ bool Ppc602::ExecuteSystem(u32 op) {
     if (p != 31)
         return false;
     const unsigned spr = ((op >> 16U) & 31U) | ((op >> 6U) & 992U);
+    // Cache management instructions use EA = (RA|0) + RB and are user-level,
+    // except dcbi which is a supervisor instruction on the 602.
+    const u32 cache_ea = (a == 0 ? 0U : state_.gpr[a]) + state_.gpr[b];
     switch (xo) {
     case 19:
         state_.gpr[d] = state_.cr;
@@ -369,13 +377,23 @@ bool Ppc602::ExecuteSystem(u32 op) {
         return true;
     }
     case 54:
+        ExecuteDcbst(cache_ea);
+        return true;
     case 86:
+        ExecuteDcbf(cache_ea);
+        return true;
     case 246:
     case 278:
+        ExecuteDcbt(cache_ea);
+        return true;
     case 470:
-    case 566:
-    case 598:
-    case 854:
+        if (privileged())
+            return true;
+        ExecuteDcbi(cache_ea);
+        return true;
+    case 566: // tlbsync (no-op on the single-core 602 / PowerBus broadcast)
+    case 598: // sync
+    case 854: // eieio (the 602 does not reorder non-cacheable memory operations)
         return true;
     default:
         return false;

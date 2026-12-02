@@ -69,6 +69,7 @@ void ControlPort::Transfer() {
     if (!in || count == 0) regs_[0] |= 4U;
     if (!out || count == 0) regs_[0] |= 2U;
     if (in && out && count != 0) {
+        // Portfolio uses CPCFG2 = 0 (snooping disabled) and maintains its buffers.
         std::fill_n(in, count, static_cast<u8>(0xff));
         u32 index = 0;
         for (u32 port = 0; port < 2; ++port) {

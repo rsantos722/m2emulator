@@ -52,9 +52,17 @@ struct Ppc602State {
     bool external_irq_pending = false;
 };
 
-class Ppc602 {
+/// Interpreter for the PowerPC 602 core, including the 4 KiB two-way
+/// set-associative instruction and data caches. The data cache implements the
+/// 602's MEI PowerBus protocol so multiprocessor guest software remains
+/// coherent without relying on the emulator's host memory ordering.
+class Ppc602 : public CacheSnooper {
   public:
     explicit Ppc602(CpuId id, AddressBus &bus);
+    ~Ppc602() override;
+
+    Ppc602(const Ppc602 &) = delete;
+    Ppc602 &operator=(const Ppc602 &) = delete;
 
     void Reset(bool preserve_instruction_cache = false);
     void SetExecutionMode(CpuExecutionMode mode) noexcept { mode_ = mode; }
@@ -77,7 +85,16 @@ class Ppc602 {
     [[nodiscard]] const Ppc602State &State() const noexcept { return state_; }
     [[nodiscard]] Ppc602State &MutableState() noexcept { return state_; }
 
+    /// PowerBus MEI snoop: push modified data back, then invalidate.
+    void SnoopInvalidate(PhysAddr address, u32 size) override;
+    /// PowerBus DMA write snoop: push modified data back and invalidate any
+    /// overlapping block, independent of the block's coherence attribute.
+    void SnoopDmaWrite(PhysAddr address, u32 size) override;
+    /// PowerBus DMA read snoop: push modified data back to memory.
+    void SnoopDmaRead(PhysAddr address, u32 size) override;
+
   private:
+    void SnoopDataCache(PhysAddr address, u32 size, bool invalidate);
     struct InstructionBlock {
         std::array<u32, 8> words{};
         u32 base = 0;
@@ -94,6 +111,99 @@ class Ppc602 {
     std::array<InstructionSet, 64> instruction_cache_{};
     u32 FetchInstruction(u32 pa, bool cache_inhibited);
 
+    /// Page/block attributes decoded from BAT, PTE, or HID0[WIMG].
+    struct MemoryAttributes {
+        bool cacheable = true;
+        bool write_through = false;
+        bool coherent = false;
+        bool guarded = false;
+    };
+
+    /// One 32-byte data cache block. Bytes are stored in big-endian memory
+    /// order, exactly as they appear in SDRAM, so byte/word extraction honours
+    /// PowerPC numbering without host-endian helpers.
+    struct DataCacheLine {
+        std::array<u8, 32> bytes{};
+        u32 tag = 0;
+        bool valid = false;
+        bool dirty = false;
+    };
+    struct DataCacheSet {
+        std::array<DataCacheLine, 2> ways{};
+        unsigned least_recently_used = 0;
+    };
+    static constexpr u32 kDataCacheEnable = 0x4000U;
+    static constexpr u32 kDataCacheLock = 0x1000U;
+    static constexpr u32 kDataCacheFlashInvalidate = 0x0400U;
+    static constexpr unsigned kCacheLineBytes = 32;
+    static constexpr unsigned kDataCacheSets = 64;
+    static constexpr unsigned DataCacheSetIndex(u32 address) {
+        return (address >> 5U) & (kDataCacheSets - 1U);
+    }
+    std::array<DataCacheSet, kDataCacheSets> data_cache_{};
+
+    static MemoryAttributes DecodeAttributes(u32 wimg) noexcept {
+        MemoryAttributes attributes;
+        attributes.write_through = (wimg & 0x8U) != 0;
+        attributes.cacheable = (wimg & 0x4U) == 0;
+        attributes.coherent = (wimg & 0x2U) != 0;
+        attributes.guarded = (wimg & 0x1U) != 0;
+        return attributes;
+    }
+    [[nodiscard]] DataCacheLine *FindDataCacheLine(u32 pa) noexcept {
+        auto &set = data_cache_[DataCacheSetIndex(pa)];
+        const u32 tag = pa & ~(kCacheLineBytes - 1U);
+        for (unsigned way = 0; way < set.ways.size(); ++way) {
+            auto &line = set.ways[way];
+            if (!line.valid || line.tag != tag) {
+                continue;
+            }
+            set.least_recently_used = way ^ 1U;
+            return &line;
+        }
+        return nullptr;
+    }
+    DataCacheLine &AllocateDataCacheLine(u32 pa);
+    DataCacheLine &FillDataCacheLine(u32 pa, const MemoryAttributes &attributes, bool broadcast);
+    void WriteBackDataCacheLine(DataCacheLine &line);
+    void InvalidateDataCache();
+    [[nodiscard]] static u64 ReadDataCacheLine(const DataCacheLine &line, unsigned offset,
+                                               unsigned width) noexcept {
+        switch (width) {
+        case 1:
+            return line.bytes[offset];
+        case 2:
+            return ReadBe16(line.bytes.data() + offset);
+        case 4:
+            return ReadBe32(line.bytes.data() + offset);
+        default:
+            return ReadBe64(line.bytes.data() + offset);
+        }
+    }
+    static void WriteDataCacheLine(DataCacheLine &line, unsigned offset, u64 value,
+                                   unsigned width) noexcept {
+        switch (width) {
+        case 1:
+            line.bytes[offset] = static_cast<u8>(value);
+            break;
+        case 2:
+            WriteBe16(line.bytes.data() + offset, static_cast<u16>(value));
+            break;
+        case 4:
+            WriteBe32(line.bytes.data() + offset, static_cast<u32>(value));
+            break;
+        default:
+            WriteBe64(line.bytes.data() + offset, value);
+            break;
+        }
+    }
+    void ExecuteDcbf(u32 ea);
+    void ExecuteDcbst(u32 ea);
+    void ExecuteDcbi(u32 ea);
+    void ExecuteDcbz(u32 ea);
+    void ExecuteDcbt(u32 ea);
+    void ExecuteCacheBlockOperation(u32 ea, bool write_back, bool invalidate);
+
     struct TlbEntry {
         u32 address = 0, vsid = 0, permissions = 0;
         bool valid = false;
@@ -109,7 +219,11 @@ class Ppc602 {
     u32 tb_cycle_accum_ = 0;
     bool fault_ = false;
     void AdvanceTimersForStep() noexcept;
-    bool Translate(u32 ea, bool instruction, bool store, u32 &pa, bool *cache_inhibited = nullptr);
+    bool Translate(u32 ea, bool instruction, bool store, u32 &pa,
+                   MemoryAttributes *attributes = nullptr, bool raise_faults = true, bool cache_zero = false);
+    bool CheckDataBreakpoint(u32 ea, bool store);
+    [[nodiscard]] u64 ReadBus(u32 pa, unsigned width);
+    void WriteBus(u32 pa, u64 value, unsigned width);
     u64 Load(u32 ea, unsigned width);
     void Store(u32 ea, u64 value, unsigned width);
     void SetCrField(unsigned field, u32 value);

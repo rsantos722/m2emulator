@@ -219,6 +219,10 @@ void Cde::AdvanceDma(CycleCount cycles) {
         const bool write_to_biobus = (dma[0] & 0x400U) != 0;
         const bool increment_biobus = write_to_biobus || (setup & 0x0000e000U) == 0;
         const u32 count = static_cast<u32>(std::min<CycleCount>(dma[3], cycles * 4U));
+        if ((dma[0] & 0x100U) != 0) { // CDE_DMA_GLOBAL
+            if (write_to_biobus) bus_->DmaRead(dma[2], count);
+            else bus_->DmaWrite(dma[2], count);
+        }
         for (u32 done = 0; done < count;) {
             const bool word = (setup & 0x1800U) == 0x0800U && count - done >= 2U;
             if (word) {

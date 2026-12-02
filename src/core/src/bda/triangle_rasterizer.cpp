@@ -264,12 +264,15 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                     const u32 significand =
                         static_cast<u32>(std::min(Unit(w) * depth_scale, 16383.0F));
                     const u16 z = static_cast<u16>((depth_range << 14U) | significand);
+                    if ((Reg(0x8000) & 8U) != 0) bus_.DmaRead(addr, 2);
                     const u32 incoming = depth_value(z), stored = depth_value(bus_.Read16(addr));
                     // Compare represented reciprocal depths. A larger 1/W
                     // is closer, so it uses the DBZCNTL "smaller Z" bits.
                     const u32 shift = incoming > stored ? 0U : incoming == stored ? 2U : 4U;
-                    if ((user & 0x200U) != 0 && ((Reg(0x8040) >> (shift + 1U)) & 1U) != 0)
+                    if ((user & 0x200U) != 0 && ((Reg(0x8040) >> (shift + 1U)) & 1U) != 0) {
+                        if ((Reg(0x8000) & 4U) != 0) bus_.DmaWrite(addr, 2);
                         bus_.Write16(addr, z);
+                    }
                     if ((user & 0x400U) != 0 && ((Reg(0x8040) >> shift) & 1U) == 0)
                         continue;
                 }
@@ -291,6 +294,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                     if (!bus_.SdramPointer(sa, s32 ? 4U : 2U) && (sa & 0x01000000U) != 0 &&
                         bus_.SdramPointer(sa & ~0x01000000U, s32 ? 4U : 2U))
                         sa &= ~0x01000000U;
+                    if ((Reg(0x8000) & 2U) != 0) bus_.DmaRead(sa, s32 ? 4U : 2U);
                     src = s32 ? Unpack(bus_.Read32(sa)) : Unpack16(bus_.Read16(sa));
                 }
             }
@@ -363,6 +367,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             } else
                 out[3] = alpha_select == 2U ? src[3] : alpha_select == 3U ? out[0] : texture_alpha;
             const u32 mask = user & 15U;
+            if ((Reg(0x8000) & 1U) != 0) bus_.DmaWrite(addr, bpp32 ? 4U : 2U);
             if (bpp32) {
                 u32 val = bus_.Read32(addr);
                 for (u32 ch = 0; ch < 4; ++ch) {

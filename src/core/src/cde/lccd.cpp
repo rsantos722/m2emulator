@@ -134,6 +134,9 @@ void Cde::CdTransfer() {
         // The second DMA channel carries physical subcode timing.
         if (dma.count > available || i != 0) { int_status_ |= i == 0 ? 0x2000U : 0x4000U; continue; }
         if (u8* dst = bus_->SdramPointer(dma.address, dma.count)) {
+            // dipir's dev.lccd.c leaves CDE_DMA_GLOBAL=0 on CD_DMA1 and reads
+            // DiscBlock headers/completion without invalidating its data cache.
+            bus_->DmaWrite(dma.address, dma.count);
             std::copy_n(sector.data() + start, dma.count, dst);
             dma.address += dma.count; dma.count = 0;
             int_status_ |= i == 0 ? 0x400U : 0x800U;

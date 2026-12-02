@@ -136,6 +136,8 @@ void TriangleEngine::Execute() {
             running_ = false;
             break;
         }
+        if ((Reg(0x28) & 1U) != 0)
+            bus_.DmaRead(irp_, 4);
         const u32 word = bus_.Read32(irp_);
         irp_ += 4;
         if (remaining_ == 0) {
@@ -230,12 +232,27 @@ void TriangleEngine::Execute() {
 void TriangleEngine::LoadTexture() {
     const u32 mode = (Reg(0x6404) >> 8U) & 3U;
     const u32 dst = Reg(0x6414), src = Physical(Reg(0x6424)), count = Reg(0x6428) & 0xffffffU;
+    u64 snooped_line = u64{1} << 32U;
+    const auto snoop = [&](u32 address) {
+        const u32 line = address & ~31U;
+        if ((Reg(0x6400) & 0x20U) != 0 && line != snooped_line) {
+            bus_.DmaRead(line, 32);
+            snooped_line = line;
+        }
+    };
+    const auto read_byte = [&](u32 address) {
+        snoop(address);
+        return bus_.Read8(address);
+    };
     if (mode == 2) {
-        for (u32 i = 0; i < std::min(count, 1024U); i += 4)
+        for (u32 i = 0; i < std::min(count, 1024U); i += 4) {
+            snoop(src + i);
+            snoop(src + i + 3U);
             Reg(0x6000 + ((dst + i) & 1023U)) = bus_.Read32(src + i);
+        }
     } else if (mode == 1) {
         for (u32 i = 0; i < std::min(count, 16384U); ++i)
-            tram_[(dst + i) & 16383U] = bus_.Read8(src + i);
+            tram_[(dst + i) & 16383U] = read_byte(src + i);
     } else if ((Reg(0x6404) & 0x400U) == 0) {
         const u32 rowbits = Reg(0x642c) >> 16U, stride = Reg(0x642c) & 65535U;
         for (u32 y = 0; y < std::min(count, 1024U); ++y)
@@ -243,7 +260,7 @@ void TriangleEngine::LoadTexture() {
                 const u32 from = y * stride + x + (Reg(0x6404) & 7U),
                           to = dst * 8U + y * rowbits + x;
                 const u8 bit =
-                    static_cast<u8>((bus_.Read8(src + from / 8U) >> (7U - from % 8U)) & 1U);
+                    static_cast<u8>((read_byte(src + from / 8U) >> (7U - from % 8U)) & 1U);
                 auto& out = tram_[(to / 8U) & 16383U];
                 const u32 shift = 7U - to % 8U;
                 out = static_cast<u8>((out & ~(1U << shift)) | (static_cast<u32>(bit) << shift));
@@ -266,7 +283,7 @@ void TriangleEngine::LoadTexture() {
             u32 result = 0;
             for (u32 b = 0; b < bits; ++b, ++source_bit)
                 result = (result << 1U) |
-                         ((bus_.Read8(src + source_bit / 8U) >> (7U - source_bit % 8U)) & 1U);
+                         ((read_byte(src + source_bit / 8U) >> (7U - source_bit % 8U)) & 1U);
             return result;
         };
         auto put = [&](u32 value, u32 bits) {

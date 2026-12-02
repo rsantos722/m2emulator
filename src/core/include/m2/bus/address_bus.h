@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <functional>
 #include <span>
 #include <vector>
@@ -8,6 +9,31 @@
 #include "m2/common/types.h"
 
 namespace m2 {
+
+/// Snooping endpoint used by the PowerBus memory-coherency (MEI) protocol.
+/// A data cache registers itself with the bus and implements this interface so
+/// that a global access performed by the other processor can invalidate (and,
+/// when the remote copy is modified, write back) a matching cache block.
+class CacheSnooper {
+public:
+    virtual ~CacheSnooper() = default;
+
+    /// Invalidate every cache block that overlaps `[address, address + size)`.
+    /// Modified blocks must be written back to memory before they are
+    /// invalidated, mirroring a 602 cache-push snoop response.
+    virtual void SnoopInvalidate(PhysAddr address, u32 size) = 0;
+
+    /// A PowerBus DMA master (CDE/LCCD, ATAPI, host bridge) is writing system
+    /// memory. The M2 snoops these writes regardless of the WIMG attributes
+    /// used for the block: push modified data back and invalidate the block
+    /// before the device data lands.
+    virtual void SnoopDmaWrite(PhysAddr address, u32 size) = 0;
+
+    /// A DMA master is about to read system memory. Push modified data back so
+    /// the device observes the latest CPU stores; the block may stay resident
+    /// and clean.
+    virtual void SnoopDmaRead(PhysAddr address, u32 size) = 0;
+};
 
 /// Physical 32-bit big-endian PowerBus address router for the M2 architecture.
 class AddressBus {
@@ -27,6 +53,33 @@ public:
     void AttachCde(MmioDevice* cde) noexcept { cde_ = cde; }
     void AttachBattClock(MmioDevice* clock) noexcept { batt_clock_ = clock; }
     void AttachBoardExpansion(MmioDevice* board) noexcept { board_expansion_ = board; }
+
+    /// Register a processor data cache for PowerBus snooping (one slot per CPU).
+    void AttachCacheSnooper(CpuId id, CacheSnooper* snooper) noexcept;
+    void DetachCacheSnooper(CpuId id) noexcept;
+
+    /// Broadcast a global (M = 1) ownership request to the other processors.
+    /// The requesting cache is skipped: it already owns or is about to own the
+    /// block. Snoopers push modified data back before invalidating.
+    /// `modify` distinguishes a global store (which must also cancel remote
+    /// reservations) from a global read-with-intent-to-modify cache fill.
+    void SnoopCoherentInvalidate(PhysAddr address, u32 size, CpuId requester, bool modify);
+
+    /// Global cache-inhibited read: push remote modified blocks without invalidating.
+    void SnoopCoherentRead(PhysAddr address, u32 size, CpuId requester);
+
+    /// Write a complete cache block back to memory (cast-out transaction).
+    /// Does not broadcast: a cast-out is a local, non-global bus operation.
+    void WriteCacheBlock(PhysAddr address, const u8* bytes, u32 size, CpuId requester);
+
+    /// A DMA master is about to write `size` bytes to system memory. Snoop the
+    /// transfer so every processor cache pushes modified data back and
+    /// invalidates any overlapping block.
+    void DmaWrite(PhysAddr address, u32 size);
+
+    /// A DMA master is about to read `size` bytes from system memory. Snoop the
+    /// transfer so every processor cache writes modified data back first.
+    void DmaRead(PhysAddr address, u32 size);
 
     u8 Read8(PhysAddr addr, CpuId requester = CpuId::Master);
     u16 Read16(PhysAddr addr, CpuId requester = CpuId::Master);
@@ -62,6 +115,7 @@ private:
     MmioDevice* batt_clock_ = nullptr;
     MmioDevice* board_expansion_ = nullptr;
     MmioTraceCallback mmio_trace_;
+    std::array<CacheSnooper*, 2> snoopers_{};
 };
 
 }  // namespace m2

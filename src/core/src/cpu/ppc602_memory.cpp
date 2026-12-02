@@ -12,6 +12,11 @@ bool Ppc602::ExecuteMemory(u32 op) {
     unsigned width = 0;
     if (p >= 32 && p <= 55) {
         if (p == 46 || p == 47) {
+            if ((ea & 3U) != 0) {
+                state_.dar = ea;
+                RaiseException(0x600);
+                return true;
+            }
             u32 addr = ea;
             for (unsigned r = d; r < 32 && !fault_; ++r, addr += 4) {
                 if (p == 47)
@@ -126,8 +131,7 @@ bool Ppc602::ExecuteMemory(u32 op) {
             return true;
         }
         if (xo == 1014) {
-            for (u32 i = 0; i < 32 && !fault_; i += 4)
-                Store((ea & ~31U) + i, 0, 4);
+            ExecuteDcbz(ea);
             return true;
         }
         switch (xo) {
@@ -228,6 +232,11 @@ bool Ppc602::ExecuteMemory(u32 op) {
     }
     if (update && (a == 0 || (!store && !fp && a == d))) {
         RaiseException(0x700, 0x80000);
+        return true;
+    }
+    if (fp && (ea & 3U) != 0) {
+        state_.dar = ea;
+        RaiseException(0x600);
         return true;
     }
     if (store) {

@@ -75,15 +75,22 @@ void MpegUnit::AdvanceCycles(CycleCount cycles) {
     // before completion and naturally handles start codes split across DMA buffers.
     const auto budget = std::min<CycleCount>(cycles, 4096U);
     for (CycleCount n = 0; n < budget && !stopped_; ++n) {
+        bool changed_buffer = false;
         if (registers_[0x14 / 4] == 0) {
             if (registers_[0x1c / 4] == 0)
                 break;
             registers_[0x10 / 4] = registers_[0x18 / 4];
             registers_[0x14 / 4] = registers_[0x1c / 4];
             registers_[0x1c / 4] = 0;
+            changed_buffer = true;
         }
         auto& address = registers_[0x10 / 4];
         auto& length = registers_[0x14 / 4];
+        // Snoop a line at a time when VBS snooping is enabled, including an
+        // unaligned first byte in each execution batch.
+        if ((registers_[0x20 / 4] & 0x10000U) != 0 &&
+            (n == 0 || changed_buffer || (address & 31U) == 0))
+            bus_.DmaRead(Physical(address), std::min(length, 32U - (address & 31U)));
         const auto* data = bus_.SdramPointer(Physical(address), 1);
         if (!data) {
             registers_[3] |= 4U;
@@ -164,9 +171,9 @@ bool MpegUnit::OutputPicture() {
     const u32 raw_bytes = width * height * 3U / 2U;
     const bool strip = (registers_[0x34 / 4] & 4U) != 0;
     const u32 capacity = strip ? 16384U << (registers_[0x34 / 4] & 3U) : raw_bytes;
-    if (auto* raw = bus_.SdramPointer(Physical(raw_address), std::min(raw_bytes, capacity)))
+    if (auto* raw = bus_.SdramPointer(Physical(raw_address), std::min(raw_bytes, capacity))) {
         std::copy_n(decoded.data(), std::min(raw_bytes, capacity), raw);
-    else
+    } else
         return false;
     // Portfolio alternates reference buffers for I/P output, displaying the
     // previous reference while decoding the next; B pictures format the strip.
@@ -175,6 +182,8 @@ bool MpegUnit::OutputPicture() {
         const auto* source = bus_.SdramPointer(Physical(input), raw_bytes);
         if (!source)
             return false;
+        if ((registers_[0x38 / 4] & 0x10000000U) != 0)
+            bus_.DmaRead(Physical(input), raw_bytes);
         decoded.assign(source, source + raw_bytes);
     }
     const u32 crop = registers_[0x40 / 4];
@@ -192,6 +201,8 @@ bool MpegUnit::OutputPicture() {
     auto* output = bus_.SdramPointer(out_address, out_size);
     if (!output)
         return false;
+    if ((registers_[0x38 / 4] & 0x10000000U) != 0)
+        bus_.DmaWrite(out_address, out_size);
     const bool rgb = (format & 0x1000U) != 0;
     const u32 alpha = registers_[0x60 / 4] & 255U;
     for (u32 y = 0; y < y1 - y0; ++y)

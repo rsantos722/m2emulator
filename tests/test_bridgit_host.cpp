@@ -127,5 +127,68 @@ int main() {
     machine.Reset();
     request(2, 7, root, 1, 80);
     CHECK(bus.Read32(recv + 4) != 0);
+
+    // Cache-coherent host mailboxes: the CPU writes a request with cacheable
+    // stores and leaves it dirty. DmaRead must push those lines before the
+    // bridge reads the mailbox; DmaWrite must then invalidate the request line
+    // when the bridge clears busy (the guest polls it without a dcbi) and the
+    // cached clean reply line when the reply becomes ready.
+    {
+        auto &cpu = machine.MasterCpu();
+        auto &state = cpu.MutableState();
+        constexpr m2::u32 code = 0x40000800;
+        state.msr = 0x2000;
+        state.hid0 = 0x4000; // HID0[DCE], WIMG = 0 (cacheable write-back)
+        std::fill_n(bus.SdramPointer(send, 32), 32, m2::u8{0});
+        std::fill_n(bus.SdramPointer(recv, 32), 32, m2::u8{0});
+        const auto step_op = [&](m2::u32 op) {
+            m2::WriteBe32(bus.SdramPointer(code, 4), op);
+            state.pc = code;
+            cpu.Step();
+        };
+        const auto store_word = [&](m2::u32 address, m2::u32 value) {
+            state.gpr[3] = address;
+            state.gpr[4] = value;
+            step_op((36U << 26U) | (4U << 21U) | (3U << 16U)); // stw r4,0(r3)
+        };
+        const auto load_word = [&](m2::u32 address) {
+            state.gpr[3] = address;
+            step_op((32U << 26U) | (4U << 21U) | (3U << 16U)); // lwz r4,0(r3)
+            return state.gpr[4];
+        };
+        // Cache the reply block while it is still idle.
+        CHECK(load_word(recv) == 0);
+        // Build the request entirely through the data cache (no flush).
+        std::array<m2::u8, 32> cached{};
+        cached[0] = 1;
+        cached[1] = 2;
+        cached[2] = 0; // Host FS OPENENTRY (returns the volume name)
+        m2::WriteBe32(cached.data() + 12, data);
+        m2::WriteBe32(cached.data() + 16, 32);
+        m2::WriteBe32(cached.data() + 28, 0x12345678U);
+        for (unsigned i = 0; i < 8; ++i)
+            store_word(send + i * 4U, m2::ReadBe32(cached.data() + i * 4U));
+        CHECK(bus.Read8(send) == 0); // dirty lines are not in memory yet
+        machine.DebugBridge().Write32(0x34, 0x00818000U);
+        machine.DebugBridge().AdvanceCycles(4096);
+        CHECK(bus.Read8(send) == 0);      // DmaRead saw the pushed request
+        CHECK(bus.Read32(recv + 4) == 0); // OPENENTRY succeeded
+        // The busy byte is cleared but the unit byte (2) remains: the snooped
+        // store is visible without the guest invalidating its cached line.
+        CHECK(load_word(send) == 0x00020000U);
+        CHECK(load_word(recv) == 0x01020000U); // busy=1, unit=2: stale line invalidated
+        CHECK(load_word(recv + 8) == 5);  // "host" plus NUL
+        CHECK(load_word(recv + 28) == 0x12345678U);
+        CHECK(std::string(reinterpret_cast<const char *>(bus.SdramPointer(data, 5))) == "host");
+        // Acknowledgement stays dirty: the bridge must read it before checking busy.
+        store_word(recv, 0);
+        store_word(send + 28, 0x87654321U);
+        store_word(send, 0x01020000U);
+        machine.DebugBridge().Write32(0x34, 0x00818000U);
+        machine.DebugBridge().AdvanceCycles(4096);
+        CHECK(load_word(recv + 28) == 0x87654321U);
+
+    }
+
     return EXIT_SUCCESS;
 }

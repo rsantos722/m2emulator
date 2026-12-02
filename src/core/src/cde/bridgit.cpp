@@ -37,56 +37,67 @@ void Bridgit::AdvanceCycles(CycleCount cycles) {
 
 void Bridgit::ServiceHost() {
     // The shared receive channel must remain intact until the guest consumes it.
+    bus_.DmaRead(debugger_info_addr_, 0x20U);
     if (const u8* info = bus_.SdramPointer(debugger_info_addr_, 0x20U)) {
         if (ReadBe32(info) != kDebuggerMagic) { return; }
-        u8* request = bus_.SdramPointer(ReadBe32(info + 0x18), 32);
-        u8* reply = bus_.SdramPointer(ReadBe32(info + 0x10), 32);
-        if (request && reply && request[0]) {
-            if (reply[0]) { host_cycles_ = 64; return; }
-            if (request[1] == 6 && request[2] == 0) {
-                std::array<u8, 32> pending{};
-                std::copy_n(request, 32, pending.begin());
-                console_requests_.push_back(pending);
-                request[0] = 0;
-                ServiceConsole();
-                return;
-            }
-            for (unsigned i = 0; i < 32; ++i) reply[i] = 0;
-            reply[1] = request[1]; reply[2] = request[2];
-            u32 error = 0xffffffffU;
-            u32 actual = 0;
-            if (request[1] == 5 && disc_) {
-                const u8 command = request[2];
-                if (command == 0) {
-                    error = 0; actual = disc_->SectorCount();
-                    WriteBe32(reply + 12, 2048);
-                    WriteBe32(reply + 16, 1);
-                } else if (command == 1) {
-                    const u32 length = ReadBe32(request + 16);
-                    const u32 sector = ReadBe32(request + 20);
-                    const u32 address = ReadBe32(request + 12);
-                    if (length % 2048U == 0 && sector <= disc_->SectorCount() &&
-                        length / 2048U <= disc_->SectorCount() - sector) {
-                        if (u8* dst = bus_.SdramPointer(address, length)) {
-                            error = 0;
-                            for (u32 i = 0; i < length / 2048U; ++i) {
-                                if (!disc_->ReadSector(sector + i, std::span<u8>(dst + i * 2048U, 2048))) { error = 0xffffffffU; break; }
-                                actual += 2048U;
-                            }
+        const u32 request_address = ReadBe32(info + 0x18);
+        const u32 reply_address = ReadBe32(info + 0x10);
+        u8* request = bus_.SdramPointer(request_address, 32);
+        u8* reply = bus_.SdramPointer(reply_address, 32);
+        if (request == nullptr || reply == nullptr) { return; }
+        // Observe both request stores and the guest's reply acknowledgement.
+        bus_.DmaRead(request_address, 32);
+        bus_.DmaRead(reply_address, 32);
+        if (!request[0]) { return; }
+        if (reply[0]) { host_cycles_ = 64; return; }
+        if (request[1] == 6 && request[2] == 0) {
+            std::array<u8, 32> pending{};
+            std::copy_n(request, 32, pending.begin());
+            console_requests_.push_back(pending);
+            bus_.DmaWrite(request_address, 32);
+            request[0] = 0;
+            ServiceConsole();
+            return;
+        }
+        bus_.DmaWrite(reply_address, 32);
+        std::fill_n(reply, 32, u8{0});
+        reply[1] = request[1]; reply[2] = request[2];
+        u32 error = 0xffffffffU;
+        u32 actual = 0;
+        if (request[1] == 5 && disc_) {
+            const u8 command = request[2];
+            if (command == 0) {
+                error = 0; actual = disc_->SectorCount();
+                WriteBe32(reply + 12, 2048);
+                WriteBe32(reply + 16, 1);
+            } else if (command == 1) {
+                const u32 length = ReadBe32(request + 16);
+                const u32 sector = ReadBe32(request + 20);
+                const u32 address = ReadBe32(request + 12);
+                if (length % 2048U == 0 && sector <= disc_->SectorCount() &&
+                    length / 2048U <= disc_->SectorCount() - sector) {
+                    if (u8* dst = bus_.SdramPointer(address, length)) {
+                        error = 0;
+                        bus_.DmaWrite(address, length);
+                        for (u32 i = 0; i < length / 2048U; ++i) {
+                            if (!disc_->ReadSector(sector + i, std::span<u8>(dst + i * 2048U, 2048))) { error = 0xffffffffU; break; }
+                            actual += 2048U;
                         }
                     }
-                } else if (command == 2) error = 0;
-            }
-            if (request[1] == 2) {
-                ServiceFileSystem(request, reply);
-                error = ReadBe32(reply + 4);
-                actual = ReadBe32(reply + 8);
-            }
-            WriteBe32(reply + 4, error);
-            WriteBe32(reply + 8, actual);
-            WriteBe32(reply + 28, ReadBe32(request + 28));
-            request[0] = 0; reply[0] = 1;
+                }
+            } else if (command == 2) error = 0;
         }
+        if (request[1] == 2) {
+            ServiceFileSystem(request, reply);
+            error = ReadBe32(reply + 4);
+            actual = ReadBe32(reply + 8);
+        }
+        WriteBe32(reply + 4, error);
+        WriteBe32(reply + 8, actual);
+        WriteBe32(reply + 28, ReadBe32(request + 28));
+        bus_.DmaWrite(request_address, 32);
+        request[0] = 0;
+        reply[0] = 1;
     }
 }
 
@@ -104,13 +115,18 @@ void Bridgit::QueueConsoleCommand(std::string command) {
 
 void Bridgit::ServiceConsole() {
     if (console_requests_.empty() || console_commands_.empty()) return;
+    bus_.DmaRead(debugger_info_addr_, 32);
     const u8* info = bus_.SdramPointer(debugger_info_addr_, 32);
     if (!info || ReadBe32(info) != kDebuggerMagic) return;
-    u8* reply = bus_.SdramPointer(ReadBe32(info + 16), 32);
-    if (!reply || reply[0]) return;
+    const u32 reply_address = ReadBe32(info + 16);
+    u8* reply = bus_.SdramPointer(reply_address, 32);
+    if (!reply) return;
+    bus_.DmaRead(reply_address, 32);
+    if (reply[0]) return;
     const auto& request = console_requests_.front();
     const u32 capacity = ReadBe32(request.data() + 16);
     u8* dst = bus_.SdramPointer(ReadBe32(request.data() + 12), capacity);
+    bus_.DmaWrite(reply_address, 32);
     std::fill_n(reply, 32, u8{0});
     reply[1] = 6;
     WriteBe32(reply + 28, ReadBe32(request.data() + 28));
@@ -118,6 +134,7 @@ void Bridgit::ServiceConsole() {
         WriteBe32(reply + 4, 0xffffffffU);
     } else {
         const auto& command = console_commands_.front();
+        bus_.DmaWrite(ReadBe32(request.data() + 12), static_cast<u32>(command.size()));
         std::copy(command.begin(), command.end(), dst);
         WriteBe32(reply + 8, static_cast<u32>(command.size()));
         console_commands_.pop_front();
@@ -142,6 +159,7 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
     const auto copy_result = [&](const u8* data, std::size_t size) {
         if (!dst) { error = file_error | 7U; return; }
         actual = static_cast<u32>(std::min<std::size_t>(length, size));
+        bus_.DmaWrite(ReadBe32(request + 12), actual);
         std::copy_n(data, actual, dst);
         error = 0;
     };
@@ -181,7 +199,9 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
             } else if (command == 1 || command == 6 || command == 7 || command == 11) {
                 if (command == 1 || command == 6) {
                     const u32 size = ReadBe32(request + 8);
-                    const u8* name = size && size <= 256 ? bus_.SdramPointer(ReadBe32(request + 4), size) : nullptr;
+                    const u32 name_address = ReadBe32(request + 4);
+                    if (size != 0 && size <= 256) bus_.DmaRead(name_address, size);
+                    const u8* name = size && size <= 256 ? bus_.SdramPointer(name_address, size) : nullptr;
                     if (!name) { WriteBe32(reply + 4, file_error | 7U); return; }
                     const auto end = std::find(name, name + size, u8{0});
                     if (end == name + size) { WriteBe32(reply + 4, file_error | 4U); return; }
@@ -237,6 +257,7 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
                 if (!virtual_root && dst && std::filesystem::is_regular_file(path)) {
                     std::ifstream file(path, std::ios::binary);
                     file.seekg(static_cast<std::streamoff>(static_cast<u64>(offset) * block_size));
+                    bus_.DmaWrite(ReadBe32(request + 12), length);
                     std::fill_n(dst, length, u8{0});
                     file.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(length));
                     if (!file.bad()) { actual = static_cast<u32>(file.gcount()); error = 0; }
@@ -265,14 +286,22 @@ void Bridgit::ServiceFileSystem(const u8* request, u8* reply) {
 // accepting lifecycle notifications; faults remain stopped for inspection.
 void Bridgit::ServiceMonitor() {
     if (!monitor_query_) return;
+    bus_.DmaRead(debugger_info_addr_, 0x38);
     const u8* info = bus_.SdramPointer(debugger_info_addr_, 0x38);
     if (!info || ReadBe32(info) != kDebuggerMagic) return;
-    u8* in = bus_.SdramPointer(ReadBe32(info + 0x28), 12);
-    const u8* out = bus_.SdramPointer(ReadBe32(info + 0x30), 16);
-    if (!in || !out || ReadBe32(in) != 0 || ReadBe32(out) != 15U) return;
+    const u32 in_address = ReadBe32(info + 0x28);
+    const u32 out_address = ReadBe32(info + 0x30);
+    u8* in = bus_.SdramPointer(in_address, 12);
+    const u8* out = bus_.SdramPointer(out_address, 16);
+    if (!in || !out) return;
+    bus_.DmaRead(in_address, 12);
+    bus_.DmaRead(out_address, 16);
+    if (ReadBe32(in) != 0 || ReadBe32(out) != 15U) return;
     const u32 cause = ReadBe32(out + 8);
-    if (cause == 4U || cause == 13U || cause == 14U || cause == 15U)
+    if (cause == 4U || cause == 13U || cause == 14U || cause == 15U) {
+        bus_.DmaWrite(in_address, 4);
         WriteBe32(in, 9U); // IN_AcceptMonMsg
+    }
     monitor_query_ = false;
 }
 
@@ -295,10 +324,16 @@ void Bridgit::Write32(PhysAddr offset, u32 value, CpuId) {
         case 0x0034U:
             if (value == 0) monitor_query_ = false;
             if (value == 0x00828000U) {
+                bus_.DmaRead(debugger_info_addr_, 0x38);
                 const u8* info = bus_.SdramPointer(debugger_info_addr_, 0x38);
                 if (info && ReadBe32(info) == kDebuggerMagic) {
-                    u8* in = bus_.SdramPointer(ReadBe32(info + 0x28), 12);
-                    if (in) { WriteBe32(in, 18U); monitor_query_ = true; }
+                    const u32 in_address = ReadBe32(info + 0x28);
+                    u8* in = bus_.SdramPointer(in_address, 12);
+                    if (in) {
+                        bus_.DmaWrite(in_address, 4);
+                        WriteBe32(in, 18U);
+                        monitor_query_ = true;
+                    }
                 }
             }
             if (value == 0x00818000U) host_cycles_ = 4096U;
@@ -306,11 +341,13 @@ void Bridgit::Write32(PhysAddr offset, u32 value, CpuId) {
             if ((value & 0xFFFFU) == 0x8000U) {
                 const u32 count = (value >> 16U) & 0xFFFFU;
                 if (count >= 1U && count <= 64U) {
+                    bus_.DmaRead(debugger_info_addr_, 0x28U);
                     const u8* dbg_info = bus_.SdramPointer(debugger_info_addr_, 0x28U);
                     if (dbg_info != nullptr && ReadBe32(dbg_info) == kDebuggerMagic) {
                         const PhysAddr printf_ptr = ReadBe32(dbg_info + 0x20U);
                         const u32 printf_size = ReadBe32(dbg_info + 0x24U);
                         const u32 clamped = (printf_size > 0 && count > printf_size) ? printf_size : count;
+                        bus_.DmaRead(printf_ptr, clamped);
                         if (const u8* chars = bus_.SdramPointer(printf_ptr, clamped)) {
                             if (on_console_) {
                                 on_console_(std::string_view(reinterpret_cast<const char*>(chars), clamped));

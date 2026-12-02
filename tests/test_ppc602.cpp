@@ -1,6 +1,9 @@
 #include "m2/bus/memory_map.h"
 #include "m2/common/log.h"
 #include "m2/cpu/ppc602.h"
+#include "m2/cde/cde.h"
+#include "m2/bda/dspp.h"
+#include "m2/bda/triangle_engine.h"
 
 #include <bit>
 #include <cmath>
@@ -36,6 +39,80 @@ struct Fixture {
     }
     void Exec(u32 op) {
         WriteBe32(bus.SdramPointer(code, 4), op);
+        cpu.MutableState().pc = code;
+        cpu.Step();
+    }
+};
+
+// PPC602 HID0 bits and WIMG encodings used by the data cache tests.
+constexpr u32 kHidDce = 0x4000U;   // Data cache enable
+constexpr u32 kHidDlock = 0x1000U; // Data cache lock
+constexpr u32 kHidDcfi = 0x0400U;  // Data cache flash invalidate
+constexpr u32 kWimgW = 0x8U;
+constexpr u32 kWimgI = 0x4U;
+constexpr u32 kWimgM = 0x2U;
+
+struct DataCacheFixture : Fixture {
+    DataCacheFixture() {
+        bus.SetDualCpu(true);
+        auto &state = cpu.MutableState();
+        state.msr = 0x2000;
+        state.hid0 = kHidDce;
+    }
+    [[nodiscard]] Ppc602State &s() noexcept { return cpu.MutableState(); }
+    void StepAt(u32 address) {
+        cpu.MutableState().pc = address;
+        cpu.Step();
+    }
+    [[nodiscard]] u32 Load(u32 ea) {
+        cpu.MutableState().gpr[3] = ea;
+        Exec(D(32, 4, 3, 0));
+        return cpu.MutableState().gpr[4];
+    }
+    void Store(u32 ea, u32 value) {
+        cpu.MutableState().gpr[3] = ea;
+        cpu.MutableState().gpr[4] = value;
+        Exec(D(36, 4, 3, 0));
+    }
+    void CacheOp(unsigned xo, u32 ea) {
+        cpu.MutableState().gpr[3] = ea;
+        Exec(X(xo, 0, 3, 0));
+    }
+    void Dcbf(u32 ea) { CacheOp(86, ea); }
+    void Dcbst(u32 ea) { CacheOp(54, ea); }
+    void Dcbi(u32 ea) { CacheOp(470, ea); }
+    void Dcbz(u32 ea) { CacheOp(1014, ea); }
+    void WriteHid0(u32 value) {
+        cpu.MutableState().gpr[5] = value;
+        Exec(SPR(467, 5, 1008));
+    }
+};
+
+struct DualCacheFixture {
+    AddressBus bus;
+    Ppc602 master{CpuId::Master, bus};
+    Ppc602 slave{CpuId::Slave, bus};
+    DualCacheFixture() {
+        bus.ConfigureRam(mem::kSdram8MiB);
+        bus.SetDualCpu(true);
+        for (Ppc602 *cpu : {&master, &slave}) {
+            auto &state = cpu->MutableState();
+            state.msr = 0x2000;
+            state.hid0 = kHidDce | kWimgM;
+            state.halted = false;
+        }
+    }
+    static u32 Load(Ppc602 &cpu, AddressBus &bus, u32 ea) {
+        WriteBe32(bus.SdramPointer(code, 4), D(32, 4, 3, 0));
+        cpu.MutableState().gpr[3] = ea;
+        cpu.MutableState().pc = code;
+        cpu.Step();
+        return cpu.MutableState().gpr[4];
+    }
+    static void Store(Ppc602 &cpu, AddressBus &bus, u32 ea, u32 value) {
+        WriteBe32(bus.SdramPointer(code, 4), D(36, 4, 3, 0));
+        cpu.MutableState().gpr[3] = ea;
+        cpu.MutableState().gpr[4] = value;
         cpu.MutableState().pc = code;
         cpu.Step();
     }
@@ -173,7 +250,12 @@ int main() {
     for (u32 i = 0; i < 64; i += 4)
         f.bus.Write32(data + i, 0xFFFFFFFF);
     s.gpr[6] = 15;
+    // dcbz needs an enabled data cache on a cacheable write-back page: it
+    // establishes the block without fetching it and marks it modified.
+    s.hid0 = 0x4000;
     f.Exec(X(1014, 0, 3, 6));
+    f.Exec(X(86, 0, 3, 6)); // dcbf 0,r3
+    s.hid0 = 1;
     for (u32 i = 0; i < 32; ++i)
         CHECK(f.bus.Read8(data + i) == 0);
     CHECK(f.bus.Read32(data + 32) == 0xFFFFFFFF);
@@ -608,5 +690,563 @@ int main() {
     cached.bus.Write32(code, D(14, 3, 0, 9));
     step_at(effective + 0x1000);
     CHECK(regs.gpr[3] == 9);
+    // ------------------------------------------------------------------
+    // Milestone 19: PPC602 data cache, DMA snooping, debug/trace SPRs
+    // ------------------------------------------------------------------
+    // Data cache hit/miss, dirty cast-out writeback, and full-index thrash.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.bus.Write32(line, 0x11111111);
+        CHECK(cache.Load(line) == 0x11111111);
+        cache.bus.Write32(line, 0x22222222); // bypasses the CPU cache
+        CHECK(cache.Load(line) == 0x11111111);
+        cache.Store(line, 0x33333333);
+        CHECK(cache.bus.Read32(line) == 0x22222222); // still modified in cache
+        for (u32 i = 0; i < 128; ++i) CHECK(cache.Load(line + 0x1000 + i * 32) == 0);
+        CHECK(cache.bus.Read32(line) == 0x33333333); // LRU cast-out wrote it back
+    }
+    // dcbf writes back and invalidates; dcbst writes back and keeps the block.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.bus.Write32(line, 0xAAAAAAAA);
+        cache.bus.Write32(line + 4, 0x11111111);
+        CHECK(cache.Load(line) == 0xAAAAAAAA);
+        cache.Store(line + 4, 0xBBBBBBBB);
+        cache.Dcbf(line + 7);
+        CHECK(cache.bus.Read32(line) == 0xAAAAAAAA);
+        CHECK(cache.bus.Read32(line + 4) == 0xBBBBBBBB);
+        cache.bus.Write32(line, 0xCCCCCCCC);
+        CHECK(cache.Load(line) == 0xCCCCCCCC); // line was invalidated
+        cache.Dcbi(line);
+
+        cache.s().msr = 0x2000;
+        cache.bus.Write32(line, 0x11111111);
+        CHECK(cache.Load(line) == 0x11111111);
+        cache.Store(line + 4, 0x22222222);
+        cache.Dcbst(line);
+        CHECK(cache.bus.Read32(line + 4) == 0x22222222);
+        cache.bus.Write32(line + 4, 0x33333333);
+        CHECK(cache.Load(line + 4) == 0x22222222); // dcbst left the block valid
+        cache.Dcbi(line);
+        CHECK(cache.Load(line + 4) == 0x33333333); // dcbi dropped it
+
+        // dcbi discards modified data instead of writing it back.
+        cache.Dcbi(line);
+        cache.bus.Write32(line, 0xAAAAAAAA);
+        CHECK(cache.Load(line) == 0xAAAAAAAA);
+        cache.Store(line, 0xBBBBBBBB);
+        CHECK(cache.bus.Read32(line) == 0xAAAAAAAA);
+        cache.Dcbi(line);
+        CHECK(cache.bus.Read32(line) == 0xAAAAAAAA);
+        CHECK(cache.Load(line) == 0xAAAAAAAA);
+    }
+    // dcbz establishes a 32-byte zero block without fetching it from memory.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.bus.Write32(line, 0xFFFFFFFF);
+        cache.bus.Write32(line + 28, 0xFFFFFFFF);
+        cache.bus.Write32(line + 32, 0xFFFFFFFF);
+        CHECK(cache.Load(line) == 0xFFFFFFFF);
+        cache.Dcbz(line + 8);
+        CHECK(cache.Load(line) == 0);
+        CHECK(cache.Load(line + 28) == 0);
+        CHECK(cache.bus.Read32(line) == 0xFFFFFFFF); // not written back yet
+        CHECK(cache.Load(line + 32) == 0xFFFFFFFF);  // next block untouched
+        cache.Dcbf(line);
+        CHECK(cache.bus.Read32(line) == 0);
+        CHECK(cache.bus.Read32(line + 28) == 0);
+    }
+    // HID0[DCE] gates the cache; HID0[DCFI] strobes a destructive invalidate.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.s().hid0 = 0;
+        cache.bus.Write32(line, 0x1000);
+        CHECK(cache.Load(line) == 0x1000);
+        cache.bus.Write32(line, 0x2000);
+        CHECK(cache.Load(line) == 0x2000); // disabled cache is bypassed
+        cache.s().hid0 = kHidDce;
+        CHECK(cache.Load(line) == 0x2000);
+        cache.bus.Write32(line, 0x3000);
+        CHECK(cache.Load(line) == 0x2000); // now resident
+        cache.Store(line, 0x4000);
+        cache.WriteHid0(kHidDce | kHidDcfi); // set pulse
+        cache.WriteHid0(kHidDce);            // clear pulse: invalidate, no writeback
+        CHECK(cache.bus.Read32(line) == 0x3000);
+        CHECK(cache.Load(line) == 0x3000);
+    }
+    // HID0[DLOCK]: hits are serviced, misses bypass the cache.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        const u32 other = mem::kSdramBase + 0xA000;
+        cache.bus.Write32(line, 0x1111);
+        CHECK(cache.Load(line) == 0x1111);
+        cache.Store(line + 4, 0x2222);
+        cache.s().hid0 = kHidDce | kHidDlock;
+        cache.bus.Write32(line + 4, 0x3333);
+        CHECK(cache.Load(line + 4) == 0x2222); // hits still use the locked cache
+        cache.bus.Write32(other, 0x4444);
+        CHECK(cache.Load(other) == 0x4444);
+        cache.bus.Write32(other, 0x5555);
+        CHECK(cache.Load(other) == 0x5555); // a locked miss is caching-inhibited
+        cache.Dcbz(other);                  // ...and dcbz takes an alignment exception
+        CHECK(cache.s().pc == 0x600);
+    }
+    // HID0[WIMG] supplies real-mode attributes: W is write-through, I inhibits.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.s().hid0 = kHidDce | kWimgW;
+        cache.Store(line, 0x1111);
+        CHECK(cache.bus.Read32(line) == 0x1111);
+        CHECK(cache.Load(line) == 0x1111);
+        cache.bus.Write32(line, 0x2222);
+        CHECK(cache.Load(line) == 0x1111); // loads are still cached
+        cache.Dcbi(line);
+        CHECK(cache.Load(line) == 0x2222);
+        cache.Store(line + 0x100, 0x3333);
+        CHECK(cache.bus.Read32(line + 0x100) == 0x3333);
+        cache.bus.Write32(line + 0x100, 0x4444);
+        CHECK(cache.Load(line + 0x100) == 0x4444); // write-through miss did not allocate
+
+        cache.s().msr = 0x2000;
+        cache.s().hid0 = kHidDce | kWimgI;
+        cache.bus.Write32(line, 0xAAAA);
+        CHECK(cache.Load(line) == 0xAAAA);
+        cache.bus.Write32(line, 0xBBBB);
+        CHECK(cache.Load(line) == 0xBBBB); // inhibited: always from memory
+        cache.Store(line, 0xCCCC);
+        CHECK(cache.bus.Read32(line) == 0xCCCC);
+    }
+    // BAT WIMG: write-through and caching-inhibited pages on the translated path.
+    {
+        DataCacheFixture cache;
+        const u32 effective = 0x80000000;
+        const u32 physical = mem::kSdramBase + 0x2000;
+        cache.s().msr = 0x2000 | 0x10; // MSR[DR]
+        cache.s().dbat[0] = effective | 2U;
+        cache.s().dbat[1] = mem::kSdramBase | (kWimgW << 3U) | 2U;
+        cache.bus.Write32(physical, 0x1111);
+        cache.Store(effective + 0x2000, 0x2222);
+        CHECK(cache.bus.Read32(physical) == 0x2222);
+        cache.s().dbat[1] = mem::kSdramBase | (kWimgI << 3U) | 2U;
+        cache.bus.Write32(physical, 0x3333);
+        CHECK(cache.Load(effective + 0x2000) == 0x3333);
+        cache.bus.Write32(physical, 0x4444);
+        CHECK(cache.Load(effective + 0x2000) == 0x4444);
+    }
+    // Master/slave MEI coherency when M = 1, and no snooping when M = 0.
+    {
+        DualCacheFixture dual;
+        const u32 line = mem::kSdramBase + 0x8000;
+        dual.bus.Write32(line, 0x11111111);
+        CHECK(DualCacheFixture::Load(dual.master, dual.bus, line) == 0x11111111);
+        CHECK(DualCacheFixture::Load(dual.slave, dual.bus, line) == 0x11111111);
+        DualCacheFixture::Store(dual.slave, dual.bus, line, 0x22222222);
+        CHECK(dual.bus.Read32(line) == 0x11111111); // still modified in slave cache
+        CHECK(DualCacheFixture::Load(dual.master, dual.bus, line) == 0x22222222);
+        CHECK(dual.bus.Read32(line) == 0x22222222); // snoop pushed the dirty block
+        DualCacheFixture::Store(dual.master, dual.bus, line + 4, 0x33333333);
+        CHECK(DualCacheFixture::Load(dual.slave, dual.bus, line + 4) == 0x33333333);
+
+        const u32 other = mem::kSdramBase + 0xC000;
+        dual.master.MutableState().hid0 = kHidDce;
+        dual.slave.MutableState().hid0 = kHidDce;
+        dual.bus.Write32(other, 0xAAAAAAAA);
+        CHECK(DualCacheFixture::Load(dual.master, dual.bus, other) == 0xAAAAAAAA);
+        CHECK(DualCacheFixture::Load(dual.slave, dual.bus, other) == 0xAAAAAAAA);
+        DualCacheFixture::Store(dual.slave, dual.bus, other, 0xBBBBBBBB);
+        CHECK(DualCacheFixture::Load(dual.master, dual.bus, other) == 0xAAAAAAAA);
+        CHECK(dual.bus.Read32(other) == 0xAAAAAAAA); // M = 0: no hardware coherency
+
+        // dcbi/dcbf/dcbst act only on the local cache (the 602 does not
+        // broadcast cache-management instructions).
+        const u32 local = mem::kSdramBase + 0xE000;
+        dual.bus.Write32(local, 0x11111111);
+        CHECK(DualCacheFixture::Load(dual.master, dual.bus, local) == 0x11111111);
+        CHECK(DualCacheFixture::Load(dual.slave, dual.bus, local) == 0x11111111);
+        WriteBe32(dual.bus.SdramPointer(code, 4), X(470, 0, 3, 0)); // dcbi 0,r3
+        dual.master.MutableState().gpr[3] = local;
+        dual.master.MutableState().pc = code;
+        dual.master.Step();
+        dual.bus.Write32(local, 0x22222222);
+        CHECK(DualCacheFixture::Load(dual.master, dual.bus, local) == 0x22222222);
+        CHECK(DualCacheFixture::Load(dual.slave, dual.bus, local) == 0x11111111);
+    }
+    // DMA writes are snooped: stale blocks are dropped, modified data pushed.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.bus.Write32(line, 0x11111111);
+        cache.bus.Write32(line + 4, 0x11111111);
+        CHECK(cache.Load(line) == 0x11111111);
+        cache.Store(line + 4, 0x22222222);
+        cache.bus.DmaWrite(line, 4); // device is about to write the first word
+        CHECK(cache.bus.Read32(line + 4) == 0x22222222); // dirty data was pushed
+        cache.bus.Write32(line, 0x33333333);
+        CHECK(cache.Load(line) == 0x33333333); // stale block was invalidated
+        CHECK(cache.Load(line + 4) == 0x22222222);
+    }
+    // IABR breakpoint is taken before the matching instruction executes.
+    {
+        DataCacheFixture cache;
+        const u32 target = code + 0x100;
+        cache.bus.Write32(target, D(14, 3, 0, 0x1234)); // li r3,0x1234
+        cache.s().gpr[3] = 0;
+        cache.s().iabr = (target & 0xFFFFFFFCU) | 0x2U; // IE
+        cache.StepAt(target);
+        CHECK(cache.s().pc == 0x1300 && cache.s().srr0 == target);
+        CHECK(cache.s().gpr[3] == 0);
+        CHECK(cache.s().srr1 == 0x2000);
+        // Clearing IE disables the comparison.
+        cache.s().msr = 0x2000;
+        cache.s().iabr = target & 0xFFFFFFFCU;
+        cache.StepAt(target);
+        CHECK(cache.s().pc == target + 4 && cache.s().gpr[3] == 0x1234);
+        // IABR[31] is ignored by the 602.
+        cache.s().msr = 0x2000;
+        cache.s().gpr[3] = 0;
+        cache.s().iabr = (target & 0xFFFFFFFCU) | 0x3U;
+        cache.StepAt(target);
+        CHECK(cache.s().pc == 0x1300 && cache.s().srr0 == target);
+        // MSR[IP] selects the 0xFFF0_xxxx vector prefix.
+        cache.s().msr = 0x2040;
+        cache.s().gpr[3] = 0;
+        cache.s().iabr = (target & 0xFFFFFFFCU) | 0x2U;
+        cache.StepAt(target);
+        CHECK(cache.s().pc == 0xFFF01300 && cache.s().srr0 == target);
+    }
+    // DABR read/write breakpoints raise DSI with DSISR[DABR] and DAR.
+    {
+        DataCacheFixture cache;
+        const u32 target = mem::kSdramBase + 0x2000;
+        cache.bus.Write32(target, 0x11111111);
+        cache.s().dabr = (target & 0xFFFFFFF8U) | 0x1U; // DR
+        cache.s().gpr[3] = target;
+        cache.Exec(D(32, 4, 3, 0)); // lwz r4,0(r3)
+        CHECK(cache.s().pc == 0x300 && cache.s().dar == target);
+        CHECK(cache.s().dsisr == 0x00400000U && cache.s().gpr[4] == 0);
+
+        cache.s().msr = 0x2000;
+        cache.s().dabr = (target & 0xFFFFFFF8U) | 0x2U; // DW
+        cache.s().gpr[3] = target;
+        cache.s().gpr[4] = 0x55555555;
+        cache.Exec(D(36, 4, 3, 0)); // stw r4,0(r3)
+        CHECK(cache.s().pc == 0x300 && cache.s().dar == target);
+        CHECK(cache.s().dsisr == 0x02400000U);
+        CHECK(cache.bus.Read32(target) == 0x11111111); // access did not happen
+
+        cache.s().msr = 0x2000;
+        cache.s().gpr[3] = target;
+        cache.s().gpr[4] = 0;
+        cache.Exec(D(32, 4, 3, 0)); // a DW-only breakpoint ignores loads
+        CHECK(cache.s().gpr[4] == 0x11111111);
+        // Address bits 29-31 are ignored; non-matching addresses do not fire.
+        cache.s().msr = 0x2000;
+        cache.s().dabr = ((target + 8) & 0xFFFFFFF8U) | 0x3U;
+        cache.s().gpr[3] = target;
+        cache.s().gpr[4] = 0;
+        cache.Exec(D(32, 4, 3, 0));
+        CHECK(cache.s().pc == code + 4 && cache.s().gpr[4] == 0x11111111);
+    }
+    // MSR[SE] single-step trace, with the 602's isync/rfi/sc/trap exclusions.
+    {
+        DataCacheFixture cache;
+        cache.s().msr = 0x2400;
+        cache.Exec(0x60000000); // nop
+        CHECK(cache.s().pc == 0xD00 && cache.s().srr0 == code + 4);
+        CHECK((cache.s().msr & 0x400U) == 0);
+        cache.s().msr = 0x2400;
+        cache.Exec((19U << 26U) | (150U << 1U)); // isync
+        CHECK(cache.s().pc == code + 4 && (cache.s().msr & 0x400U) != 0);
+        const u32 target = code + 0x80;
+        cache.s().msr = 0x2400;
+        cache.s().srr0 = target;
+        cache.s().srr1 = 0x2000;
+        cache.Exec((19U << 26U) | (50U << 1U)); // rfi
+        CHECK(cache.s().pc == target && (cache.s().msr & 0x400U) == 0);
+        cache.s().msr = 0x2400;
+        cache.Exec(17U << 26U); // sc
+        CHECK(cache.s().pc == 0xC00 && cache.s().srr0 == code + 4);
+        cache.s().msr = 0x2400;
+        cache.Exec(D(31, 31, 0, 0) | (4U << 1U)); // tw (traps)
+        CHECK(cache.s().pc == 0x700 && (cache.s().srr1 & 0x20000U) != 0);
+    }
+    // MSR[BE] branch trace.
+    {
+        DataCacheFixture cache;
+        cache.s().msr = 0x2200;
+        cache.Exec((18U << 26U) | 8U); // b +8
+        CHECK(cache.s().pc == 0xD00 && cache.s().srr0 == code + 8);
+        CHECK((cache.s().msr & 0x200U) == 0);
+        cache.s().msr = 0x2200;
+        cache.Exec(0x60000000); // non-branch: no trace
+        CHECK(cache.s().pc == code + 4);
+        const u32 target = code + 0x40;
+        cache.s().msr = 0x2200;
+        cache.s().lr = target;
+        cache.Exec((19U << 26U) | (20U << 21U) | (16U << 1U)); // blr
+        CHECK(cache.s().pc == 0xD00 && cache.s().srr0 == target);
+    }
+    // dcbz exception priorities and dcbi supervisor-only behaviour.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.bus.Write32(line, 0xFFFFFFFF);
+        cache.s().hid0 = 0;
+        cache.Dcbz(line);
+        CHECK(cache.s().pc == 0x600); // cache disabled
+        CHECK(cache.bus.Read32(line) == 0xFFFFFFFF);
+        cache.s().msr = 0x2000;
+        cache.s().hid0 = kHidDce | kWimgW;
+        cache.Dcbz(line);
+        CHECK(cache.s().pc == 0x600); // write-through page
+        CHECK(cache.bus.Read32(line) == 0xFFFFFFFF);
+        cache.s().msr = 0x2000;
+        cache.s().hid0 = kHidDce | kWimgI;
+        cache.Dcbz(line);
+        CHECK(cache.s().pc == 0x600); // caching-inhibited page
+        CHECK(cache.bus.Read32(line) == 0xFFFFFFFF);
+        cache.s().msr = 0x2000;
+        cache.s().hid0 = kHidDce;
+        cache.Dcbz(line);
+        CHECK(cache.s().pc == code + 4);
+
+        cache.s().msr = 0x2000 | 0x4000; // problem state
+        cache.Dcbi(line);
+        CHECK(cache.s().pc == 0x700 && (cache.s().srr1 & 0x40000U) != 0);
+        cache.s().msr = 0x2000 | 0x4000;
+        cache.Dcbf(line);
+        CHECK(cache.s().pc == code + 4);
+    }
+    // dcbt/dcbtst hints are no-ops when the address cannot be translated.
+    {
+        DataCacheFixture cache;
+        cache.s().msr = 0x2000 | 0x10; // MSR[DR] with no BAT/TLB entry
+        cache.CacheOp(278, 0xABCD0000); // dcbt
+        CHECK(cache.s().pc == code + 4 && cache.s().dar == 0);
+        cache.CacheOp(246, 0xABCD0000); // dcbtst
+        CHECK(cache.s().pc == code + 4 && cache.s().dar == 0);
+        cache.s().msr = 0x2000;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.bus.Write32(line, 0x11223344);
+        cache.CacheOp(278, line);      // mapped prefetch is allowed
+        CHECK(cache.s().pc == code + 4);
+        CHECK(cache.Load(line) == 0x11223344);
+    }
+    // Cache-control instructions operate even while HID0[DCE] is clear.
+    {
+        DataCacheFixture cache;
+        const u32 line = mem::kSdramBase + 0x8000;
+        cache.bus.Write32(line, 0x11111111);
+        CHECK(cache.Load(line) == 0x11111111);
+        cache.Store(line + 4, 0x22222222);
+        cache.s().hid0 = 0;
+        cache.bus.Write32(line + 4, 0x33333333);
+        cache.Dcbf(line);
+        CHECK(cache.bus.Read32(line + 4) == 0x22222222);
+    }
+    // Cross-line integer, string, multiple and word-aligned doubleword accesses.
+    {
+        DataCacheFixture cache;
+        const u32 line = data + 0x1000;
+        for (unsigned width : {1U, 2U, 4U}) {
+            for (u32 offset = 25; offset < 34; ++offset) {
+                cache.s().gpr[3] = line + offset;
+                cache.s().gpr[4] = 0x12345678;
+                cache.Exec(D(width == 1 ? 38U : width == 2 ? 44U : 36U, 4, 3, 0));
+                cache.Exec(D(width == 1 ? 34U : width == 2 ? 40U : 32U, 5, 3, 0));
+                CHECK(cache.s().gpr[5] == (0x12345678U & (0xFFFFFFFFU >> ((4U - width) * 8U))));
+            }
+        }
+        cache.s().gpr[3] = line + 28;
+        cache.s().gpr[30] = 0x11223344;
+        cache.s().gpr[31] = 0x55667788;
+        cache.Exec(D(47, 30, 3, 0)); // stmw
+        cache.s().gpr[30] = cache.s().gpr[31] = 0;
+        cache.Exec(D(46, 30, 3, 0)); // lmw
+        CHECK(cache.s().gpr[30] == 0x11223344 && cache.s().gpr[31] == 0x55667788);
+        cache.Exec(X(725, 30, 3, 8)); // stswi
+        cache.s().gpr[30] = cache.s().gpr[31] = 0;
+        cache.Exec(X(597, 30, 3, 8)); // lswi
+        CHECK(cache.s().gpr[30] == 0x11223344 && cache.s().gpr[31] == 0x55667788);
+        cache.s().fpr[1] = 1.5F;
+        cache.Exec(D(54, 1, 3, 0)); // stfd at offset 28 crosses the cache line
+        cache.Exec(D(50, 2, 3, 0)); // lfd
+        CHECK(cache.s().pc == code + 4 && cache.s().fpr[2] == 1.5F);
+        cache.Dcbf(line);
+        cache.Dcbf(line + 32);
+        CHECK(cache.bus.Read64(line + 28) == std::bit_cast<u64>(1.5));
+        for (unsigned op : {46U, 47U, 48U, 50U, 52U, 54U}) {
+            cache.s().msr = 0x2400; // an alignment fault must suppress trace
+            cache.s().gpr[3] = line + 1;
+            cache.Exec(D(op, 4, 3, 0));
+            CHECK(cache.s().pc == 0x600 && cache.s().srr0 == code);
+        }
+    }
+    // Write-through aliases preserve modifications elsewhere in the block.
+    {
+        DataCacheFixture cache;
+        cache.Store(data, 0x11111111);
+        cache.s().hid0 |= kWimgW;
+        cache.Store(data + 4, 0x22222222);
+        cache.Dcbf(data);
+        CHECK(cache.bus.Read32(data) == 0x11111111);
+        CHECK(cache.bus.Read32(data + 4) == 0x22222222);
+    }
+    // M controls the requesting transaction, never the remote tag lookup.
+    {
+        DualCacheFixture dual;
+        dual.slave.MutableState().hid0 = kHidDce;
+        DualCacheFixture::Store(dual.slave, dual.bus, data, 0x11223344);
+        CHECK(DualCacheFixture::Load(dual.master, dual.bus, data) == 0x11223344);
+        DualCacheFixture::Store(dual.slave, dual.bus, data + 4, 0x55667788);
+        dual.master.MutableState().hid0 |= kWimgI;
+        CHECK(DualCacheFixture::Load(dual.master, dual.bus, data + 4) == 0x55667788);
+        // The cache-inhibited snoop cleaned, but did not invalidate, the remote line.
+        dual.bus.Write32(data + 4, 0);
+        CHECK(DualCacheFixture::Load(dual.slave, dual.bus, data + 4) == 0x55667788);
+    }
+    // DMA range handling, disabled snooping and reset; large ranges stay bounded.
+    {
+        DataCacheFixture cache;
+        const u32 edge = mem::kSdramBase + mem::kSdram8MiB - 32;
+        for (u32 line : {data, data + 32, edge}) cache.Store(line, line);
+        const auto generation = cache.bus.WriteGeneration();
+        cache.bus.DmaWrite(data, 0);
+        cache.bus.DmaRead(data, 0);
+        CHECK(cache.bus.WriteGeneration() == generation && cache.bus.Read32(data) == 0);
+        cache.bus.DmaRead(data + 1, 32);
+        CHECK(cache.bus.Read32(data) == data && cache.bus.Read32(data + 32) == data + 32);
+        cache.bus.DmaWrite(edge + 31, 2); // partial overlap at end of installed RAM
+        CHECK(cache.bus.Read32(edge) == edge);
+        cache.Store(data, 0x55);
+        cache.bus.DmaWrite(0xFFFFFFF0U, 0xFFFFFFFFU); // no wrap to SDRAM
+        CHECK(cache.bus.Read32(data) == data);
+        cache.bus.DmaWrite(0, 0xFFFFFFFFU); // covers all RAM, not billions of tag probes
+        CHECK(cache.bus.Read32(data) == 0x55);
+        cache.Store(data, 0x66);
+        cache.s().hid0 = 0;
+        cache.bus.DmaWrite(data, 4);
+        CHECK(cache.bus.Read32(data) == 0x55);
+        cache.s().hid0 = kHidDce;
+        CHECK(cache.Load(data) == 0x66);
+        cache.cpu.Reset();
+        cache.s().msr = 0x2000;
+        cache.s().hid0 = kHidDce;
+        CHECK(cache.Load(data) == 0x55); // reset discarded dirty tags
+    }
+    // Fetch faults outrank IABR; debug exceptions save only MSR[16:31].
+    {
+        DataCacheFixture cache;
+        cache.s().iabr = code | 2U;
+        cache.s().msr = 0x2020;
+        cache.StepAt(code);
+        CHECK(cache.s().pc == 0x1000 && cache.s().srr0 == code);
+        cache.s().msr = 0x80A00000U;
+        cache.s().ibr = 0x12340000;
+        cache.StepAt(code);
+        CHECK(cache.s().pc == 0x12341300 && cache.s().srr1 == 0);
+        cache.s().iabr = 0;
+        cache.s().msr = 0x80A00400U;
+        cache.Exec(0x60000000);
+        CHECK(cache.s().pc == 0x12340D00 && cache.s().srr1 == 0x400);
+        for (u32 op : {D(32, 4, 3, 0), 0U}) {
+            cache.s().msr = 0x2410;
+            cache.s().gpr[3] = 0x90000000;
+            cache.Exec(op);
+            CHECK(cache.s().pc == (0x12340000U | (op == 0 ? 0x700U : 0x1100U)));
+            CHECK(cache.s().srr0 == code);
+        }
+    }
+    // TLB WIMG and dcbz priority: BAT failure/miss, alignment, TLB protection.
+    {
+        DataCacheFixture cache;
+        const u32 ea = 0x90001000;
+        cache.s().sr[9] = 1;
+        cache.s().gpr[6] = ea;
+        cache.s().mmu[6] = data | 3U | (kWimgI << 3U); // read-only, inhibited
+        cache.Exec(X(978, 0, 0, 6)); // tlbld
+        cache.s().msr = 0x2010;
+        cache.Dcbz(ea);
+        CHECK(cache.s().pc == 0x600 && cache.s().dar == ea);
+        cache.s().msr = 0x2000;
+        cache.s().mmu[6] = data | 3U; // cacheable, read-only
+        cache.Exec(X(978, 0, 0, 6));
+        cache.s().msr = 0x2010;
+        cache.Dcbz(ea);
+        CHECK(cache.s().pc == 0x300);
+        cache.s().msr = 0x2010;
+        cache.s().hid0 = 0;
+        cache.Dcbz(ea);
+        CHECK(cache.s().pc == 0x600);
+        cache.s().msr = 0x2010;
+        cache.Dcbz(ea + 0x1000);
+        CHECK(cache.s().pc == 0x1200); // translation miss outranks disabled cache
+        cache.s().msr = 0x2010;
+        cache.s().dbat[0] = 0x90000002;
+        cache.s().dbat[1] = mem::kSdramBase | 3U;
+        cache.Dcbz(ea);
+        CHECK(cache.s().pc == 0x300); // BAT protection outranks disabled cache
+    }
+    // Per-device snoop enable controls must gate cache visibility.
+    for (bool global : {false, true}) {
+        DataCacheFixture cache;
+        Cde cde;
+        cde.Reset();
+        cde.AttachBus(&cache.bus);
+        cache.Store(data, 0x12345678);
+        cde.Write32(0x1004, 0x20000000);
+        cde.Write32(0x1008, data);
+        cde.Write32(0x100c, 4);
+        cde.Write32(0x1000, 0x480U | (global ? 0x100U : 0U));
+        cde.AdvanceCycles(1);
+        CHECK(cache.bus.Read32(data) == (global ? 0x12345678U : 0U));
+
+        Dspp dsp(cache.bus);
+        dsp.Reset();
+        cache.Store(data + 32, 0x43210000);
+        dsp.Write32(0x6070, global ? 8U : 0U);
+        dsp.Write32(0x5000, data + 32);
+        dsp.Write32(0x5004, 1);
+        dsp.Write32(0x5200, 0x80000000);
+        dsp.Write32(0x6000, 1);
+        CHECK(dsp.Read32(0x1c10) == (global ? 0x4321U : 0U));
+
+        TriangleEngine te(cache.bus);
+        constexpr u32 list = data + 0x2000;
+        cache.bus.Write32(list, 0x10006440);
+        cache.bus.Write32(list + 4, 0);
+        cache.Store(list + 4, 0x1234);
+        te.Write32(0x28, global ? 1U : 0U);
+        te.Write32(8, list);
+        te.Write32(0x18, list + 8);
+        te.Write32(0xc, 0x21);
+        CHECK(te.Read32(0x6440) == (global ? 0x1234U : 0U));
+    }
+    // A remote coherent store cancels lwarx, even while its data stays dirty.
+    {
+        DualCacheFixture dual;
+        const auto exec = [&](Ppc602 &cpu, u32 op) {
+            WriteBe32(dual.bus.SdramPointer(code, 4), op);
+            cpu.MutableState().pc = code;
+            cpu.Step();
+        };
+        dual.master.MutableState().gpr[3] = data;
+        exec(dual.master, X(20, 4, 3, 0));
+        DualCacheFixture::Store(dual.slave, dual.bus, data, 0x1234);
+        exec(dual.master, X(150, 4, 3, 0, true));
+        CHECK((dual.master.State().cr & 0x20000000U) == 0);
+        exec(dual.master, X(20, 4, 3, 0));
+        CHECK(dual.master.State().gpr[4] == 0x1234);
+        dual.master.MutableState().gpr[4] = 0x5678;
+        exec(dual.master, X(150, 4, 3, 0, true));
+        CHECK((dual.master.State().cr & 0x20000000U) != 0);
+        CHECK(DualCacheFixture::Load(dual.slave, dual.bus, data) == 0x5678);
+    }
     return EXIT_SUCCESS;
 }

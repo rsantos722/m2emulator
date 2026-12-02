@@ -80,6 +80,9 @@ void Vdu::RenderFrame() {
         u32 line = 0;
         const u32 limit = arcade_high_resolution_ ? kArcadeLinesPerFrame :
             (pal_ ? kPalLinesPerField : kNtscLinesPerField);
+        // The VDU is a display reader, not a snooping PowerBus DMA master:
+        // the video drivers write back the display list and bitmap data before
+        // the field starts, and the CPU treats the framebuffer as write-only.
         // Bound even malformed, circular zero-line lists to one field.
         for (u32 entry = 0; entry < limit && line < limit; ++entry) {
             const u8* header = bus_.SdramPointer(list, 16);

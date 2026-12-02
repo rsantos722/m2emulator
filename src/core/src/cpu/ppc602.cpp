@@ -8,8 +8,18 @@
 #include <utility>
 
 namespace m2 {
-Ppc602::Ppc602(CpuId id, AddressBus &bus) : id_(id), bus_(bus) { Reset(); }
+Ppc602::Ppc602(CpuId id, AddressBus &bus) : id_(id), bus_(bus) {
+    bus_.AttachCacheSnooper(id_, this);
+    Reset();
+}
+Ppc602::~Ppc602() { bus_.DetachCacheSnooper(id_); }
 void Ppc602::Reset(bool preserve_instruction_cache) {
+    if (!preserve_instruction_cache) {
+        // A hard reset invalidates both caches. A soft reset (SRESET) leaves
+        // them intact on real 602 silicon; guest boot code strobes the cache
+        // flash-invalidate bits when it wants them cleared.
+        data_cache_ = {};
+    }
     state_ = {};
     temporary_gpr_ = {};
     itlb_ = {};
@@ -52,7 +62,8 @@ void Ppc602::WriteMsr(u32 value) {
 }
 void Ppc602::RaiseException(u32 vector, u32 cause, bool next_instruction) {
     state_.srr0 = state_.pc + (next_instruction ? 4U : 0U);
-    state_.srr1 = (state_.msr & 0x87C0FFFFU) | cause;
+    state_.srr1 = (state_.msr & ((vector == 0xD00U || vector == 0x1300U)
+                                  ? 0xFFFFU : 0x87C0FFFFU)) | cause;
     const u32 prefix = (state_.msr & 0x40U) != 0 ? 0xFFF00000U : state_.ibr & 0xFFFF0000U;
     u32 msr = state_.msr & ~0x00C6EF36U;
     msr = (msr & ~1U) | ((msr >> 16U) & 1U);
@@ -70,10 +81,14 @@ void Ppc602::SetCrField(unsigned field, u32 value) {
 void Ppc602::Record(u32 value) {
     SetCrField(0, (value == 0 ? 2U : (value & 0x80000000U) != 0 ? 8U : 4U) | (state_.xer >> 31U));
 }
-bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa, bool *cache_inhibited) {
+bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
+                       MemoryAttributes *attributes, bool raise_faults, bool cache_zero) {
+    // Real addressing mode (MSR[IR/DR] = 0) and the 602 protection-only mode
+    // take their WIMG attributes from HID0[WIMG].
+    const MemoryAttributes defaults = DecodeAttributes(state_.hid0 & 0xFU);
+    if (attributes)
+        *attributes = defaults;
     pa = ea;
-    if (cache_inhibited)
-        *cache_inhibited = (state_.hid0 & 4U) != 0;
     if ((state_.msr & (instruction ? 0x20U : 0x10U)) == 0)
         return true;
     const auto &bat = instruction ? state_.ibat : state_.dbat;
@@ -86,18 +101,22 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa, bool *cach
         const u32 pp = lower & 3U;
         if (pp != 0 && (!store || pp == 2)) {
             pa = (lower & 0xFFFE0000U & ~mask) | (ea & mask);
-            if (cache_inhibited)
-                *cache_inhibited = (lower & 0x20U) != 0;
+            if (attributes)
+                *attributes = DecodeAttributes((lower >> 3U) & 0xFU);
             return true;
         }
-        if (!instruction) {
-            state_.dar = ea;
-            state_.dsisr = 0x08000000U | (store ? 0x02000000U : 0U);
+        if (raise_faults) {
+            if (!instruction) {
+                state_.dar = ea;
+                state_.dsisr = 0x08000000U | (store ? 0x02000000U : 0U);
+            }
+            RaiseException(instruction ? 0x400U : 0x300U, instruction ? 0x08000000U : 0U);
         }
-        RaiseException(instruction ? 0x400U : 0x300U, instruction ? 0x08000000U : 0U);
         return false;
     }
     if ((state_.hid0 & 0x80U) != 0) {
+        // Protection-only mode: the software TLB entry carries the page-write
+        // bits; WIMG comes from HID0[WIMG].
         const auto &tlb = instruction ? itlb_ : dtlb_;
         for (const auto &entry : tlb) {
             if (!entry.valid || !entry.protection_only || entry.address != (ea & 0xFFFE0000U) ||
@@ -108,11 +127,19 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa, bool *cach
                 state_.sr[0] & ((state_.msr & 0x00804000U) != 0 ? 0x20000000U : 0x40000000U);
             if (key == 0 || (instruction ? !bit : !store || bit))
                 return true;
-            if (!instruction) {
-                state_.dar = ea;
-                state_.dsisr = 0x08000000U | (store ? 0x02000000U : 0U);
+            if (raise_faults) {
+                if (cache_zero && ((state_.hid0 & kDataCacheEnable) == 0 ||
+                                   defaults.write_through || !defaults.cacheable)) {
+                    state_.dar = ea;
+                    RaiseException(0x600);
+                    return false;
+                }
+                if (!instruction) {
+                    state_.dar = ea;
+                    state_.dsisr = 0x08000000U | (store ? 0x02000000U : 0U);
+                }
+                RaiseException(instruction ? 0x400U : 0x300U, instruction ? 0x08000000U : 0U);
             }
-            RaiseException(instruction ? 0x400U : 0x300U, instruction ? 0x08000000U : 0U);
             return false;
         }
     }
@@ -125,44 +152,39 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa, bool *cach
                 entry.vsid != (segment & 0xFFFFFFU))
                 continue;
             const u32 pp = entry.permissions & 3U;
+            if (attributes)
+                *attributes = DecodeAttributes((entry.permissions >> 3U) & 0xFU);
             const bool read_ok = !key || pp != 0;
             const bool write_ok = key ? pp == 2 : pp != 3;
             if (read_ok && (!store || write_ok) && (!instruction || (segment & 0x10000000U) == 0)) {
                 pa = (entry.permissions & 0xFFFFF000U) | (ea & 0xFFFU);
-                if (cache_inhibited)
-                    *cache_inhibited = (entry.permissions & 0x20U) != 0;
                 return true;
             }
-            if (!instruction) {
-                state_.dar = ea;
-                state_.dsisr = 0x08000000U | (store ? 0x02000000U : 0U);
+            if (raise_faults) {
+                if (cache_zero && ((state_.hid0 & kDataCacheEnable) == 0 ||
+                                   (entry.permissions & 0x60U) != 0)) {
+                    state_.dar = ea;
+                    RaiseException(0x600);
+                    return false;
+                }
+                if (!instruction) {
+                    state_.dar = ea;
+                    state_.dsisr = 0x08000000U | (store ? 0x02000000U : 0U);
+                }
+                RaiseException(instruction ? 0x400U : 0x300U, instruction ? 0x08000000U : 0U);
             }
-            RaiseException(instruction ? 0x400U : 0x300U, instruction ? 0x08000000U : 0U);
             return false;
         }
     }
     // The 602 uses software TLB reloads; never silently bypass a translation miss.
+    if (!raise_faults)
+        return false;
     state_.mmu[instruction ? 4U : 0U] = ea;
     state_.mmu[instruction ? 5U : 1U] = 0x80000000U | (state_.sr[0] & 0xFFFFFFU);
     RaiseException(instruction ? 0x1000U : store ? 0x1200U : 0x1100U);
     return false;
 }
-u64 Ppc602::Load(u32 ea, unsigned width) {
-    if (fault_)
-        return 0;
-    if ((ea & (width - 1U)) != 0) {
-        if (width <= 4) {
-            u64 value = 0;
-            for (unsigned i = 0; i < width && !fault_; ++i) value = (value << 8U) | Load(ea + i, 1);
-            return value;
-        }
-        state_.dar = ea;
-        RaiseException(0x600);
-        return 0;
-    }
-    u32 pa = 0;
-    if (!Translate(ea, false, false, pa))
-        return 0;
+u64 Ppc602::ReadBus(u32 pa, unsigned width) {
     switch (width) {
     case 1:
         return bus_.Read8(pa, id_);
@@ -174,22 +196,7 @@ u64 Ppc602::Load(u32 ea, unsigned width) {
         return bus_.Read64(pa, id_);
     }
 }
-void Ppc602::Store(u32 ea, u64 value, unsigned width) {
-    if (fault_)
-        return;
-    if ((ea & (width - 1U)) != 0) {
-        if (width <= 4) {
-            for (unsigned i = 0; i < width && !fault_; ++i) Store(ea + i, value >> ((width - 1U - i) * 8U), 1);
-            return;
-        }
-        state_.dar = ea;
-        RaiseException(0x600);
-        return;
-    }
-    u32 pa = 0;
-    if (!Translate(ea, false, true, pa))
-        return;
-    reservation_valid_ = false;
+void Ppc602::WriteBus(u32 pa, u64 value, unsigned width) {
     switch (width) {
     case 1:
         bus_.Write8(pa, static_cast<u8>(value), id_);
@@ -204,6 +211,97 @@ void Ppc602::Store(u32 ea, u64 value, unsigned width) {
         bus_.Write64(pa, value, id_);
         break;
     }
+}
+u64 Ppc602::Load(u32 ea, unsigned width) {
+    if (fault_)
+        return 0;
+    if (width == 8 && (ea & 7U) == 4U) {
+        const u64 high = Load(ea, 4);
+        return (high << 32U) | Load(ea + 4U, 4);
+    }
+    if ((ea & (width - 1U)) != 0) {
+        if (width <= 4) {
+            u64 value = 0;
+            for (unsigned i = 0; i < width && !fault_; ++i) value = (value << 8U) | Load(ea + i, 1);
+            return value;
+        }
+        state_.dar = ea;
+        RaiseException(0x600);
+        return 0;
+    }
+    u32 pa = 0;
+    MemoryAttributes attributes;
+    if (!Translate(ea, false, false, pa, &attributes))
+        return 0;
+    if (CheckDataBreakpoint(ea, false))
+        return 0;
+    if (!attributes.cacheable || (state_.hid0 & kDataCacheEnable) == 0) {
+        if (attributes.coherent)
+            bus_.SnoopCoherentRead(pa, width, id_);
+        return ReadBus(pa, width);
+    }
+    DataCacheLine *line = FindDataCacheLine(pa);
+    if (line == nullptr) {
+        if ((state_.hid0 & kDataCacheLock) != 0) {
+            if (attributes.coherent)
+                bus_.SnoopCoherentRead(pa, width, id_);
+            return ReadBus(pa, width);
+        }
+        line = &FillDataCacheLine(pa, attributes, true);
+    }
+    return ReadDataCacheLine(*line, static_cast<unsigned>(pa & (kCacheLineBytes - 1U)), width);
+}
+void Ppc602::Store(u32 ea, u64 value, unsigned width) {
+    if (fault_)
+        return;
+    if (width == 8 && (ea & 7U) == 4U) {
+        Store(ea, value >> 32U, 4);
+        Store(ea + 4U, value, 4);
+        return;
+    }
+    if ((ea & (width - 1U)) != 0) {
+        if (width <= 4) {
+            for (unsigned i = 0; i < width && !fault_; ++i)
+                Store(ea + i, value >> ((width - 1U - i) * 8U), 1);
+            return;
+        }
+        state_.dar = ea;
+        RaiseException(0x600);
+        return;
+    }
+    u32 pa = 0;
+    MemoryAttributes attributes;
+    if (!Translate(ea, false, true, pa, &attributes))
+        return;
+    if (CheckDataBreakpoint(ea, true))
+        return;
+    reservation_valid_ = false;
+    const u32 line_address = pa & ~(kCacheLineBytes - 1U);
+    if (attributes.coherent)
+        bus_.SnoopCoherentInvalidate(line_address, kCacheLineBytes, id_, true);
+    if (!attributes.cacheable || (state_.hid0 & kDataCacheEnable) == 0 ||
+        attributes.write_through) {
+        WriteBus(pa, value, width);
+        // Write-through misses do not allocate. An aliased write-back line
+        // must retain its dirty state (602 manual section 3.7.5).
+        if (attributes.cacheable && (state_.hid0 & kDataCacheEnable) != 0) {
+            if (DataCacheLine *line = FindDataCacheLine(pa)) {
+                WriteDataCacheLine(*line, static_cast<unsigned>(pa & (kCacheLineBytes - 1U)),
+                                   value, width);
+            }
+        }
+        return;
+    }
+    DataCacheLine *line = FindDataCacheLine(pa);
+    if (line == nullptr) {
+        if ((state_.hid0 & kDataCacheLock) != 0) {
+            WriteBus(pa, value, width);
+            return;
+        }
+        line = &FillDataCacheLine(pa, attributes, false);
+    }
+    WriteDataCacheLine(*line, static_cast<unsigned>(pa & (kCacheLineBytes - 1U)), value, width);
+    line->dirty = true;
 }
 u32 Ppc602::FetchInstruction(u32 pa, bool cache_inhibited) {
     if (cache_inhibited || (state_.hid0 & kInstructionCacheEnable) == 0)
@@ -257,13 +355,24 @@ CycleCount Ppc602::Step() {
         return 1;
     }
     u32 pa = 0;
-    bool cache_inhibited = false;
-    if (!Translate(state_.pc, true, false, pa, &cache_inhibited)) {
+    MemoryAttributes attributes;
+    if (!Translate(state_.pc, true, false, pa, &attributes)) {
         AdvanceTimersForStep();
         return 1;
     }
-    const u32 op = FetchInstruction(pa, cache_inhibited);
+    // Instruction Address Breakpoint: the 602 compares IABR[0:29] against the
+    // effective address of the next instruction to complete and takes the
+    // exception before that instruction executes. IABR[31] is ignored.
+    if ((state_.iabr & 0x2U) != 0 && ((state_.pc ^ state_.iabr) & 0xFFFFFFFCU) == 0) {
+        RaiseException(0x1300);
+        AdvanceTimersForStep();
+        return 1;
+    }
+    const u32 op = FetchInstruction(pa, !attributes.cacheable);
     const u32 pc = state_.pc;
+    // Trace state is sampled before execution: mtmsr takes effect for the
+    // following instruction, matching the 602's completion-time trace rule.
+    const u32 trace_msr = state_.msr;
     if (!ExecuteInteger(op) && !ExecuteMemory(op) && !ExecuteFloat(op) && !ExecuteSystem(op)) {
         std::ostringstream message;
         message << "Unimplemented opcode at PC 0x" << std::hex << std::setw(8) << std::setfill('0')
@@ -273,10 +382,16 @@ CycleCount Ppc602::Step() {
     }
     if (!fault_) {
         state_.pc += 4;
-        if ((state_.msr & 0x400U) != 0 ||
-            ((state_.msr & 0x200U) != 0 &&
-             ((op >> 26U) == 16 || (op >> 26U) == 18 ||
-              ((op >> 26U) == 19 && (((op >> 1U) & 1023U) == 16 || ((op >> 1U) & 1023U) == 528)))))
+        const unsigned primary = op >> 26U;
+        const unsigned extended = (op >> 1U) & 1023U;
+        const bool is_branch =
+            primary == 16U || primary == 18U ||
+            (primary == 19U && (extended == 16U || extended == 528U));
+        // The 602 deviates from the architecture by never tracing isync.
+        const bool is_isync = primary == 19U && extended == 150U;
+        if ((trace_msr & 0x400U) != 0 && !is_isync)
+            RaiseException(0xD00);
+        else if ((trace_msr & 0x200U) != 0 && is_branch)
             RaiseException(0xD00);
     }
     AdvanceTimersForStep();
