@@ -31,7 +31,7 @@ void PrintUsage() {
         << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
         << "  --dbinfo <path>                           Optional DebuggerInfo blob (e.g. dbinfo.flash)\n"
-        << "  --disc <path>                             Optional ISO-2048, BIN/CUE, or CHD disc image\n"
+        << "  --disc <path>                             Optional ISO-2048, BIN/CUE, CDRDAO TOC, or CHD disc image\n"
         << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
         << "  --mouse                                   Connect a Control Port mouse\n"
         << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"
@@ -55,6 +55,7 @@ void PrintUsage() {
         << "  --help                                    Show this help\n"
         << "\nHotkeys:\n"
         << "  Esc        Quit           F1         Pause / Resume\n"
+        << "  F7         Eject disc    F8         Insert configured --disc image\n"
         << "  F2         Step 1 frame   Tab        Toggle uncapped speed\n"
         << "  F5         Hard reset     F6         Soft reset\n"
         << "  Pad 0: Arrows=D-Pad, Z/X/C=A/B/C, Q or A=L, E or S=R\n"
@@ -279,6 +280,7 @@ int main(int argc, char* argv[]) {
         machine.LoadDebugInfo(dbinfo);
     }
 
+    std::shared_ptr<m2::DiscImage> inserted_disc;
     if (!disc_path.empty()) {
         auto disc = std::make_shared<m2::DiscImage>();
         std::string disc_err;
@@ -286,6 +288,7 @@ int main(int argc, char* argv[]) {
             std::cerr << disc_err << "\n";
             return EXIT_FAILURE;
         }
+        inserted_disc = disc;
         machine.MountDisc(std::move(disc));
     }
 
@@ -431,6 +434,10 @@ int main(int argc, char* argv[]) {
                     }
                 } else if (key == SDLK_F6) {
                     machine.SoftReset();
+                } else if (key == SDLK_F7) {
+                    machine.EjectDisc();
+                } else if (key == SDLK_F8) {
+                    if (inserted_disc) machine.InsertDisc(inserted_disc);
                 } else if (key == SDLK_TAB) {
                     uncapped = !uncapped;
                     SDL_SetRenderVSync(renderer, uncapped ? 0 : 1);

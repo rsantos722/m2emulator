@@ -40,6 +40,7 @@ void AtapiDrive::Reset() {
     cd_parameters_ = kDefaultCdParameters;
     audio_control_ = kDefaultAudioControl;
     raw_read_ = false;
+    unit_attention_ = false;
     StopAudio();
 }
 
@@ -47,6 +48,27 @@ void AtapiDrive::MountDisc(std::shared_ptr<const DiscImage> disc) {
     disc_ = std::move(disc);
     tray_open_ = false;
     Reset();
+}
+
+void AtapiDrive::EjectDisc() {
+    const bool active = accepting_packet_ || data_out_ || data_position_ < data_size_ || read_remaining_ != 0;
+    disc_.reset();
+    tray_open_ = true;
+    StopAudio();
+    read_remaining_ = 0;
+    data_position_ = data_size_ = phase_end_ = 0;
+    accepting_packet_ = data_out_ = false;
+    unit_attention_ = true;
+    sense_ = 6; additional_sense_ = 0x28; sense_qualifier_ = 0;
+    // An idle drive reports UNIT ATTENTION on the next packet command; it
+    // does not invent an unsolicited command-completion INTRQ. Abort an
+    // outstanding transfer through its normal error-completion interrupt.
+    if (active) Finish(6, 0x28);
+}
+void AtapiDrive::InsertDisc(std::shared_ptr<const DiscImage> disc) {
+    EjectDisc();
+    disc_ = std::move(disc);
+    tray_open_ = !disc_;
 }
 
 bool AtapiDrive::LoadFloppy(const std::filesystem::path& path, std::string& error) {
@@ -189,6 +211,11 @@ void AtapiDrive::ExecutePacket() {
         Finish(2, 0x3a);
         return false;
     };
+    if (unit_attention_ && packet_[0] != 0x03 && packet_[0] != 0x12) {
+        unit_attention_ = false;
+        Finish(6, 0x28);
+        return;
+    }
     switch (packet_[0]) {
         case 0x00: // TEST UNIT READY
             if (need_media()) Finish();
@@ -199,6 +226,7 @@ void AtapiDrive::ExecutePacket() {
             data_[7] = 10;
             data_[12] = additional_sense_;
             data_[13] = sense_qualifier_;
+            if (sense_ == 6) unit_attention_ = false;
             sense_ = additional_sense_ = sense_qualifier_ = 0;
             BeginData(std::min<std::size_t>(18, packet_[4]));
             break;
@@ -217,6 +245,7 @@ void AtapiDrive::ExecutePacket() {
             if (packet_[4] & 2U) {
                 const bool eject = !(packet_[4] & 1U);
                 if (eject && media_locked_) { Finish(5, 0x53); break; }
+                if (!IsSuperDisk() && tray_open_ != eject) unit_attention_ = true;
                 tray_open_ = eject;
                 if (eject) StopAudio();
             }

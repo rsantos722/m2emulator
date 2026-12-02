@@ -27,7 +27,14 @@ public:
     // Buttons use the low nibble in left, middle, right, shift order (MSB first).
     void UpdateMouse(i32 dx, i32 dy, u8 buttons) noexcept;
     // Last eight output bits shifted into each M2 pod (audio configuration).
-    [[nodiscard]] u8 PadOutput(u32 port) const { return port < 2 ? output_[port] : 0; }
+    [[nodiscard]] u8 PadOutput(u32 port) const { return port < output_.size() ? output_[port] : 0; }
+    // Additional pods follow the pad chain and precede the mouse.
+    void SetFlightstickConnected(bool connected) noexcept { stick_connected_ = connected; }
+    void SetFlightstickState(u16 x, u16 y, u16 z, u32 buttons) noexcept;
+    void SetLightgunConnected(bool connected) noexcept { gun_connected_ = connected; }
+    // Native lightgun reports beam clocks, not Cartesian coordinates. Hosts
+    // convert X/Y to the active video mode's beam timing before calling this.
+    void SetLightgunState(u32 beam_clock, u8 hit_count, u32 buttons) noexcept;
     void AdvanceCycles(CycleCount cycles, u32 scanline);
     [[nodiscard]] std::string_view Name() const noexcept override { return "BDA::ControlPort"; }
     u32 Read32(PhysAddr offset, CpuId requester = CpuId::Master) override;
@@ -38,12 +45,15 @@ private:
     AddressBus& bus_;
     std::function<void(bool)> interrupt_;
     std::array<u32, 8> regs_{};
-    std::array<bool, 2> connected_{true, false};
-    std::array<ControlPadButtons, 2> buttons_{};
-    std::array<u8, 2> output_{};
+    std::array<bool, 8> connected_{true, false};
+    std::array<ControlPadButtons, 8> buttons_{};
+    std::array<u8, 8> output_{};
     std::array<i64, 2> mouse_motion_{};
     u8 mouse_buttons_ = 0;
-    bool mouse_connected_ = false;
+    bool mouse_connected_ = false, stick_connected_ = false, gun_connected_ = false;
+    std::array<u16, 3> stick_axes_{512, 512, 512};
+    u32 stick_buttons_ = 0, gun_clock_ = 0, gun_buttons_ = 0;
+    u8 gun_hits_ = 0;
     CycleCount line_cycles_ = 4237;
     u32 normal_divider_ = 74;
     CycleCount remaining_ = 0;

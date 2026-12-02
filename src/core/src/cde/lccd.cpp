@@ -12,6 +12,44 @@ void Cde::MountDisc(std::shared_ptr<const DiscImage> disc) {
     if (disc_) bblock_ |= 0x88U;
     else bblock_ &= ~0x88U;
 }
+void Cde::EjectDisc() {
+    const bool was_closed = cd_state_ != 0;
+    disc_.reset();
+    cd_state_ = 0; // DRV_OPEN
+    cd_cycles_ = cd_status_cycles_ = 0;
+    cd_q_report_ = 0;
+    cd_command_.clear();
+    cd_packets_.clear(); cd_status_index_ = 0;
+    for (auto& dma : cd_dma_) dma = {};
+    int_status_ &= ~0x6c18U; // CD DMA/status only; preserve ARM_ABORT.
+    bblock_ |= 0x88U;
+    // Once SWREPORTEN is enabled, the driver owns drawer-open handling.
+    // Its close-limit falling edge takes the drive offline before Jump2Dipir.
+    // Raising MC first sets CD_DIPIRING and prevents the daemon from handling
+    // that edge, deadlocking the operator's duck callback against the daemon.
+    if (!cd_sw_report_) int_status_ |= 0x04000000U;
+    if (cd_cip_report_) CdPacket({0x1b, cd_state_});
+    if (cd_sw_report_ && was_closed) {
+        // Leave the close limit switch before reaching the open limit.
+        // HandleSwReport uses the close-switch falling edge to take the
+        // device offline and enter Jump2Dipir.
+        CdPacket({0x1d, 0, 2});
+        CdPacket({0x1d, 1, 1});
+    }
+}
+void Cde::InsertDisc(std::shared_ptr<const DiscImage> disc) {
+    if (!disc) { EjectDisc(); return; }
+    EjectDisc();
+    disc_ = std::move(disc);
+    cd_state_ = 2; // DRV_PAUSE
+    SignalMediaChange(0x88U);
+    cd_sector_ = 150; cd_q_point_ = 0;
+    if (cd_cip_report_) CdPacket({0x1b, cd_state_});
+    if (cd_sw_report_) {
+        CdPacket({0x1d, 0, 1});
+        CdPacket({0x1d, 2, 2});
+    }
+}
 void Cde::CdPacket(std::vector<u8> packet) {
     const bool empty = cd_packets_.empty();
     cd_packets_.push_back(std::move(packet));
@@ -79,6 +117,15 @@ void Cde::CdCommand(u32 value) {
         switch (cmd) {
             case 6: cd_format_ = arg; break;
             case 8:
+                if (arg == 0) {
+                    // CDROMCMD_OPEN_DRAWER / EjectDisk uses PPSO OPEN.
+                    EjectDisc();
+                    if (on_disc_eject_) on_disc_eject_();
+                    // Command acknowledgment precedes unsolicited reports.
+                    cd_packets_.push_front({cmd});
+                    int_status_ |= 0x18U;
+                    break;
+                }
                 cd_state_ = disc_ ? arg : 0U;
                 if (cd_cip_report_) CdPacket({0x1b, cd_state_});
                 break;
@@ -95,7 +142,10 @@ void Cde::CdCommand(u32 value) {
                 cd_q_report_ = arg >= 2 ? arg : 0U;
                 if (arg) CdQReport();
                 break;
-            case 0x0d: if (arg) CdPacket({0x1d, static_cast<u8>(cd_state_ ? 2 : 1), 0}); break;
+            case 0x0d:
+                cd_sw_report_ = arg >= 2 ? arg : 0;
+                if (arg) CdPacket({0x1d, static_cast<u8>(cd_state_ ? 2 : 1), 0});
+                break;
             default: break;
         }
     }

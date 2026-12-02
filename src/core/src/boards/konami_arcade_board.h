@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include "atapi_drive.h"
 #include "konami_nvram.h"
 #include "ymz280b.h"
@@ -15,9 +17,11 @@ public:
     [[nodiscard]] u32 SystemConfigStraps() const noexcept override { return 0x63659000U; }
     [[nodiscard]] u32 BioBusMediaBlock() const noexcept override { return 0x80; }
     [[nodiscard]] u32 CpuIdStraps() const noexcept override { return low_res_ ? 0x40000000U : 0; }
+    bool ChangeDisc(const std::shared_ptr<const DiscImage>& disc) override;
     bool MountDisc(const std::shared_ptr<const DiscImage>& disc) override;
     bool LoadArcadeMemory(ArcadeMemory type, std::span<const u8> bytes) override;
     [[nodiscard]] std::span<const u8> ArcadeMemoryImage(ArcadeMemory type) const override;
+    void SetArcadeSioPeer(std::function<u16(u16)> peer) override { sio_peer_ = std::move(peer); }
     void SetArcadeInputs(ArcadeInputs inputs) override { inputs_ = inputs; }
     void SetArcadePlayer(u32 port, u8 buttons) override;
     void SetArcadeGun(u32 port, ArcadeGun gun) override;
@@ -38,6 +42,7 @@ private:
     [[nodiscard]] u16 GunCoordinate(unsigned port, bool vertical) const;
     [[nodiscard]] u16 GunSwitches() const;
 
+    std::function<u16(u16)> sio_peer_;
     AtapiDrive drive_{AtapiDrive::Kind::ArcadeOptical};
     Ymz280b ymz_;
     Eeprom93C46 eeprom_;

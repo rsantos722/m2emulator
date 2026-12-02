@@ -61,6 +61,7 @@ void Cde::Reset(HardwareProfile profile, VideoStandard video_standard,
     cd_state_ = disc_ ? 2U : 0U; cd_format_ = 0x78; cd_cip_report_ = 0; cd_q_report_ = 0;
     unique_id_cycles_ = 0;
     cd_status_cycles_ = 0;
+    cd_sw_report_ = 0;
     cd_q_point_ = 0; cd_sector_ = 150; cd_cycles_ = 0;
     if (disc_) bblock_ |= 0x88U;
 }

@@ -174,6 +174,10 @@ int main() {
     packet({0x25}, 8);
     CHECK(bus.Read8(ide + 14) == (ready | err));
     packet({0x1b, 0, 0, 0, 3}, 0);
+    packet({0x00}, 0); // closing the optical tray reports medium changed once
+    CHECK(bus.Read8(ide + 14) == (ready | err) && bus.Read8(ide + 2) == 0x64);
+    packet({0x00}, 0);
+    CHECK(bus.Read8(ide + 14) == ready);
     packet({0x28, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 1}, 0x800);
     CHECK(bus.Read8(ide + 14) == (ready | err) && bus.Read8(ide + 2) == 0x54);
     machine.MountDisc(nullptr);

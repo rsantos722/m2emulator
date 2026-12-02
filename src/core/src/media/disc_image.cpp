@@ -126,6 +126,148 @@ bool DiscImage::LoadCue(const std::filesystem::path& path, std::string& error, M
     error.clear();
     return true;
 }
+bool DiscImage::LoadToc(const std::filesystem::path& path, std::string& error, Medium medium) {
+    std::ifstream toc(path);
+    if (!toc || medium == Medium::Dvd) {
+        error = "Cannot open TOC as a CD image: " + path.string();
+        return false;
+    }
+    DiscImage image;
+    u64 lba = 0, track_start = 0;
+    u32 line_no = 0;
+    bool header = false, in_track = false, have_data = false, have_start = false;
+    SectorLayout layout = SectorLayout::Mode1;
+    const auto invalid = [&] {
+        error = "Invalid or unsupported TOC at " + path.string() + ":" + std::to_string(line_no);
+        return false;
+    };
+    const auto frames = [](const std::string& token) -> std::optional<u32> {
+        if (token.find(':') != std::string::npos) return ParseMsf(token);
+        u64 value = 0;
+        if (token.empty()) return {};
+        for (char c : token) {
+            if (c < '0' || c > '9') return {};
+            value = value * 10U + static_cast<unsigned>(c - '0');
+            if (value > std::numeric_limits<u32>::max()) return {};
+        }
+        return static_cast<u32>(value);
+    };
+    std::string line;
+    while (std::getline(toc, line)) {
+        ++line_no;
+        // Strip comments outside quoted filenames.
+        bool quoted = false;
+        for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+            if (line[i] == '"') quoted = !quoted;
+            if (!quoted && line[i] == '/' && line[i + 1] == '/') { line.resize(i); break; }
+        }
+        std::istringstream fields(line);
+        std::string key;
+        if (!(fields >> key)) continue;
+        if (key == "CD_ROM" || key == "CD_DA" || key == "CD_ROM_XA") {
+            if (header || in_track) return invalid();
+            header = true;
+        } else if (key == "TRACK") {
+            std::string mode;
+            if (!header || (in_track && (!have_data || image.tracks_.back().index_lba >= lba)) || !(fields >> mode) || image.tracks_.size() >= 99)
+                return invalid();
+            if (mode == "MODE1") layout = SectorLayout::Mode1;
+            else if (mode == "MODE1_RAW") layout = SectorLayout::Mode1Raw;
+            else if (mode == "AUDIO") layout = SectorLayout::Audio;
+            else return invalid();
+            track_start = lba;
+            image.tracks_.push_back({static_cast<u8>(image.tracks_.size() + 1U),
+                layout == SectorLayout::Audio, static_cast<u32>(lba), static_cast<u32>(lba)});
+            in_track = true; have_data = have_start = false;
+        } else if (key == "START" || key == "PREGAP" || key == "SILENCE" || key == "ZERO") {
+            if (!in_track) return invalid();
+            std::string token;
+            fields >> token;
+            const auto length = token.empty() && key == "START" ?
+                std::optional<u32>{static_cast<u32>(lba - track_start)} : frames(token);
+            if (!length) return invalid();
+            if (key == "START") {
+                if (have_start || *length > lba - track_start) return invalid();
+                have_start = true;
+                image.tracks_.back().index_lba = static_cast<u32>(track_start + *length);
+            } else {
+                if (key == "PREGAP" && (have_data || lba != track_start || have_start)) return invalid();
+                if (key == "SILENCE" && layout != SectorLayout::Audio) return invalid();
+                if (lba + *length > std::numeric_limits<u32>::max() - 150U) return invalid();
+                if (*length) image.segments_.push_back({static_cast<u32>(lba), 0, 0, SectorLayout::Blank});
+                lba += *length;
+                if (*length && key != "PREGAP") have_data = true;
+                if (key == "PREGAP") {
+                    image.tracks_.back().index_lba = static_cast<u32>(lba);
+                    have_start = true;
+                }
+            }
+        } else if (key == "DATAFILE" || key == "FILE") {
+            if (!in_track) return invalid();
+            std::string filename, token;
+            if (!(fields >> std::quoted(filename))) return invalid();
+            auto source_path = path.parent_path() / filename;
+            std::error_code ec;
+            if (!std::filesystem::exists(source_path, ec)) {
+                source_path = path;
+                source_path.replace_extension(".bin");
+            }
+            std::ifstream source(source_path, std::ios::binary | std::ios::ate);
+            if (!source) { error = "Cannot open TOC data file: " + source_path.string(); return false; }
+            const auto size = source.tellg();
+            if (size <= 0) return invalid();
+            u64 offset = 0;
+            fields >> token;
+            if (token.starts_with('#')) {
+                const auto bytes = frames(token.substr(1));
+                if (!bytes) return invalid();
+                offset = *bytes;
+                token.clear(); fields >> token;
+            }
+            const u64 sector_size = layout == SectorLayout::Mode1 ? kSectorSize : kRawSectorSize;
+            if (key != "DATAFILE") {
+                const auto start = frames(token);
+                if (!start) return invalid();
+                offset += u64{*start} * sector_size;
+                token.clear(); fields >> token;
+            }
+            if (offset >= static_cast<u64>(size)) return invalid();
+            const auto length = token.empty() ? std::optional<u32>{} : frames(token);
+            if (!token.empty() && !length) return invalid();
+            const u64 available = static_cast<u64>(size) - offset;
+            const u64 count = length ? *length : available / sector_size;
+            if ((!length && available % sector_size) || !count || count > available / sector_size ||
+                lba + count > std::numeric_limits<u32>::max() - 150U) return invalid();
+            image.segments_.push_back({static_cast<u32>(lba), image.sources_.size(), 0, layout, offset});
+            image.sources_.push_back(std::move(source));
+            lba += count; have_data = true;
+        } else if (key != "NO" && key != "COPY" && key != "PRE_EMPHASIS" &&
+                   key != "TWO_CHANNEL_AUDIO" && key != "FOUR_CHANNEL_AUDIO") {
+            return invalid();
+        }
+    }
+    if (!toc.eof() || !in_track || !have_data || !lba || image.tracks_.back().index_lba >= lba) return invalid();
+    // LBA zero is INDEX 01 of track one, matching CUE/CHD loading.
+    const u32 skip = image.tracks_.front().index_lba;
+    if (skip) {
+        while (image.segments_.size() > 1 && image.segments_[1].lba <= skip)
+            image.segments_.erase(image.segments_.begin());
+        auto& first = image.segments_.front();
+        first.file_sector += skip - first.lba;
+        first.lba = skip;
+        for (auto& segment : image.segments_) segment.lba -= skip;
+        for (auto& track : image.tracks_) {
+            track.pregap_lba = track.pregap_lba < skip ? 0 : track.pregap_lba - skip;
+            track.index_lba -= skip;
+        }
+        lba -= skip;
+    }
+    image.sector_count_ = static_cast<u32>(lba);
+    image.medium_ = Medium::Cd;
+    *this = std::move(image);
+    error.clear();
+    return true;
+}
 bool DiscImage::Assign(std::span<const u8> bytes, Medium medium) {
     if (bytes.empty() || bytes.size() % kSectorSize != 0 || bytes.size() / kSectorSize > std::numeric_limits<u32>::max()) return false;
     chd_.reset();
@@ -142,6 +284,7 @@ bool DiscImage::Load(const std::filesystem::path& path, std::string& error, Medi
     auto extension = path.extension().string();
     for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (extension == ".chd") return LoadChd(path, error, medium);
+    if (extension == ".toc") return LoadToc(path, error, medium);
     if (extension == ".cue") return LoadCue(path, error, medium);
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) { error = "Failed to open disc image: " + path.string(); return false; }
@@ -170,6 +313,10 @@ bool DiscImage::ReadSector(u32 lba, std::span<u8> destination) const noexcept {
             if (TrackAt(lba)->audio) return false;
             std::ranges::fill(destination, 0);
             return true;
+        }
+        if (!chd_ && segment.layout == SectorLayout::Mode1) {
+            return ReadAt(sources_[segment.source], segment.byte_offset +
+                (u64{segment.file_sector} + lba - segment.lba) * kSectorSize, destination);
         }
         if (chd_) {
             const auto frame = ChdFrame(segment.file_sector + (lba - segment.lba));
@@ -209,7 +356,16 @@ bool DiscImage::ReadRawSector(u32 lba, std::span<u8> destination) const noexcept
         return true;
     }
     const u64 file_sector = u64{segment.file_sector} + lba - segment.lba;
-    if (!chd_) return ReadAt(sources_[segment.source], file_sector * kRawSectorSize, destination);
+    if (!chd_) {
+        if (segment.layout == SectorLayout::Mode1) {
+            std::ranges::fill(destination, 0);
+            if (!ReadAt(sources_[segment.source], segment.byte_offset + file_sector * kSectorSize,
+                        destination.subspan(16, kSectorSize))) return false;
+            EncodeMode1(lba, destination);
+            return true;
+        }
+        return ReadAt(sources_[segment.source], segment.byte_offset + file_sector * kRawSectorSize, destination);
+    }
     const auto frame = ChdFrame(static_cast<u32>(file_sector));
     if (frame.empty()) return false;
     if (segment.layout == SectorLayout::Mode1) {

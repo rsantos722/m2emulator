@@ -34,6 +34,8 @@ public:
 
     void Reset();
     void SoftReset();
+    void EjectDisc();
+    void InsertDisc(std::shared_ptr<const DiscImage> disc);
     void MountDisc(std::shared_ptr<const DiscImage> disc);
     bool LoadHardDisk(const std::filesystem::path& path, std::string& error);
     bool LoadFloppy(const std::filesystem::path& path, std::string& error);

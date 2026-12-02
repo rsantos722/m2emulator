@@ -68,6 +68,11 @@ public:
         drive_.MountDisc(disc);
         return true;
     }
+    bool ChangeDisc(const std::shared_ptr<const DiscImage>& disc) override {
+        if (!HasAtapi()) return false;
+        if (disc) drive_.InsertDisc(disc); else drive_.EjectDisc();
+        return true;
+    }
     bool LoadHardDisk(const std::filesystem::path& path, std::string& error) override {
         if (!HasAtapi()) return BoardExpansion::LoadHardDisk(path, error);
         if (floppy_.HasFloppyDrive()) {

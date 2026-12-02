@@ -26,6 +26,9 @@ public:
 
     void AttachBus(class AddressBus* bus) noexcept { bus_ = bus; }
     void MountDisc(std::shared_ptr<const DiscImage> disc);
+    void EjectDisc();
+    void InsertDisc(std::shared_ptr<const DiscImage> disc);
+    void SignalMediaChange(u32 block_bits) noexcept { bblock_ |= block_bits; int_status_ |= 0x04000000U; }
     void AdvanceCycles(CycleCount cycles);
 
     void Reset(HardwareProfile profile = HardwareProfile::ConsumerFZ35S,
@@ -35,6 +38,7 @@ public:
     void SetGpio1Input(bool high) noexcept;
     void ClearBlockEnableForSoftReset() noexcept { bblock_en_ &= ~1U; }
 
+    void SetDiscEjectCallback(std::function<void()> cb) { on_disc_eject_ = std::move(cb); }
     void SetConsoleCallback(ConsoleCallback cb) { on_console_ = std::move(cb); }
     void SetResetCallbacks(ResetCallback on_soft_reset, ResetCallback on_hard_reset) {
         on_soft_reset_ = std::move(on_soft_reset);
@@ -65,6 +69,7 @@ private:
     std::deque<std::vector<u8>> cd_packets_;
     std::size_t cd_status_index_ = 0;
     u8 cd_state_ = 0, cd_format_ = 0x78, cd_cip_report_ = 0, cd_q_report_ = 0, cd_q_point_ = 0;
+    u8 cd_sw_report_ = 0;
     u32 cd_sector_ = 150;
     CycleCount cd_cycles_ = 0;
     CycleCount cd_status_cycles_ = 0;
@@ -98,6 +103,7 @@ private:
     bool diag_port_connected_ = false;
     bool gpio1_input_ = false;
 
+    std::function<void()> on_disc_eject_;
     ConsoleCallback on_console_;
     ResetCallback on_soft_reset_;
     ResetCallback on_hard_reset_;

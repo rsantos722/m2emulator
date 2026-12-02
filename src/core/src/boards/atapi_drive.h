@@ -19,6 +19,8 @@ public:
     explicit AtapiDrive(Kind kind = Kind::Optical) : kind_(kind) {}
     void Reset();
     void MountDisc(std::shared_ptr<const DiscImage> disc);
+    void EjectDisc();
+    void InsertDisc(std::shared_ptr<const DiscImage> disc);
     bool LoadFloppy(const std::filesystem::path& path, std::string& error);
     [[nodiscard]] bool HasFloppyDrive() const noexcept { return floppy_.is_open(); }
     [[nodiscard]] bool HasMedia() const noexcept { return (disc_ || HasFloppyDrive()) && !tray_open_; }
@@ -74,7 +76,7 @@ private:
     u8 device_ = 0, control_ = 0, features_ = 0;
     u8 sense_ = 0, additional_sense_ = 0, sense_qualifier_ = 0;
     bool accepting_packet_ = false, data_out_ = false, interrupt_ = false;
-    bool tray_open_ = false, media_locked_ = false;
+    bool tray_open_ = false, media_locked_ = false, unit_attention_ = false;
 };
 
 }  // namespace m2

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <span>
 #include <memory>
 #include <string>
@@ -35,6 +36,7 @@ public:
     virtual void Reset() = 0;
     [[nodiscard]] virtual HardwareProfile Profile() const noexcept = 0;
     virtual bool MountDisc(const std::shared_ptr<const DiscImage>&) { return false; }
+    virtual bool ChangeDisc(const std::shared_ptr<const DiscImage>&) { return false; }
     virtual bool LoadHardDisk(const std::filesystem::path&, std::string& error) {
         error = "IDE hard disks require the Panasonic FZ-35S board";
         return false;
@@ -47,6 +49,9 @@ public:
     [[nodiscard]] virtual std::span<const u8> SramDiskImage() const { return {}; }
     virtual void AdvanceCycles(CycleCount, u32) {}
     virtual void MixAudio(i16&, i16&) {}
+    // Synchronous link endpoint for the Konami SIO data latch. Returns the
+    // received word; without a peer the board retains its local latch behavior.
+    virtual void SetArcadeSioPeer(std::function<u16(u16)>) {}
     virtual void SetArcadeInputs(ArcadeInputs) {}
     virtual void SetArcadePlayer(u32, u8) {}
     virtual void SetArcadeGun(u32, ArcadeGun) {}

@@ -26,6 +26,20 @@ ctest --preset debug
 ./build/debug/src/cli/m2emu-cli --profile consumer --frames 1
 ```
 
+## Media and controllers
+
+`--disc` accepts ISO-2048, BIN/CUE, CHD, and CDRDAO TOC images. TOC files with
+missing internal filenames can use a sibling `.bin` with the TOC's basename.
+
+The headless runner accepts repeatable `--eject-disc <frame>` and
+`--swap-disc <frame>:<path>` events. Frames start at zero; events at the same
+frame execute in argument order. SDL's F7 key ejects the disc; F8
+inserts the configured `--disc` image.
+
+Use `--pads <1-8>`, `--flightstick`, and `--lightgun` in the headless runner to
+connect consumer Control Port pods. The core accepts three 10-bit flightstick
+axes and native lightgun beam-clock/hit-count reports through `ControlPort`.
+
 ## License
 
 `m2emulator` is licensed under the **GNU General Public License v2.0 or later** (`GPL-2.0-or-later`). See [LICENSE](LICENSE) for the full text.

@@ -29,6 +29,15 @@ void ControlPort::UpdateMouse(i32 dx, i32 dy, u8 buttons) noexcept {
     mouse_motion_[1] += dy;
     mouse_buttons_ = buttons & 15U;
 }
+void ControlPort::SetFlightstickState(u16 x, u16 y, u16 z, u32 buttons) noexcept {
+    stick_axes_ = {std::min<u16>(x, 1023), std::min<u16>(y, 1023), std::min<u16>(z, 1023)};
+    stick_buttons_ = buttons;
+}
+void ControlPort::SetLightgunState(u32 beam_clock, u8 hit_count, u32 buttons) noexcept {
+    gun_clock_ = beam_clock & 0xfffffU;
+    gun_hits_ = hit_count & 31U;
+    gun_buttons_ = buttons & 0xf8000000U;
+}
 void ControlPort::UpdateInterrupt() {
     if (interrupt_) interrupt_((regs_[0] & regs_[1] & 7U) != 0);
 }
@@ -72,7 +81,7 @@ void ControlPort::Transfer() {
         // Portfolio uses CPCFG2 = 0 (snooping disabled) and maintains its buffers.
         std::fill_n(in, count, static_cast<u8>(0xff));
         u32 index = 0;
-        for (u32 port = 0; port < 2; ++port) {
+        for (u32 port = 0; port < connected_.size(); ++port) {
             if (!connected_[port]) continue;
             const u32 b = static_cast<u32>(buttons_[port]);
             // ControlPadDriver.c: 101 DURLABC DEF SXRL, then capability bits,
@@ -85,6 +94,24 @@ void ControlPort::Transfer() {
             // of the last big-endian word, then works backwards through DMA.
             const u32 ordinal = index / 8U;
             output_[port] = ordinal <= count ? out[count - ordinal] : 0;
+        }
+        const auto append = [&](auto pod) {
+            for (u8 byte : pod) { if (index < count) in[index] = byte; ++index; }
+        };
+        if (stick_connected_) {
+            const auto [x, y, z] = stick_axes_;
+            // Extended ID 0x01: 9 input bytes (extended length), 8 output bits.
+            append(std::array<u8, 9>{1, 0x73, 8, static_cast<u8>(x >> 2U),
+                static_cast<u8>((x << 6U) | (y >> 4U)),
+                static_cast<u8>((y << 4U) | (z >> 6U)),
+                static_cast<u8>((z << 2U) | ((stick_buttons_ >> 18U) & 3U)),
+                static_cast<u8>(stick_buttons_ >> 24U), static_cast<u8>(stick_buttons_ >> 16U & 0xf0U)});
+        }
+        if (gun_connected_) {
+            append(std::array<u8, 5>{0x4d,
+                static_cast<u8>((gun_buttons_ >> 24U) | (gun_clock_ >> 19U)),
+                static_cast<u8>(gun_clock_ >> 11U), static_cast<u8>(gun_clock_ >> 3U),
+                static_cast<u8>((gun_clock_ << 5U) | gun_hits_)});
         }
         if (mouse_connected_ && index < count) {
             // MouseDriver.c decodes the pod as four button bits and signed

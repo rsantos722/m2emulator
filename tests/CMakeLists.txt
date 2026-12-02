@@ -58,3 +58,6 @@ m2_add_unit_test(test_ymz280b test_ymz280b.cpp)
 
 m2_add_unit_test(test_chd test_chd.cpp)
 target_include_directories(test_chd SYSTEM PRIVATE "${libchdr_SOURCE_DIR}/deps/miniz-3.1.1")
+
+m2_add_unit_test(test_media_peripherals test_media_peripherals.cpp)
+m2_add_unit_test(test_cdrdao_toc test_cdrdao_toc.cpp)

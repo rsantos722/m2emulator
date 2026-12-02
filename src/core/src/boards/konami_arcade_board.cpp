@@ -19,6 +19,11 @@ void KonamiArcadeBoard::Reset() {
     atapi_control_ = 0x8000;
 }
 
+bool KonamiArcadeBoard::ChangeDisc(const std::shared_ptr<const DiscImage>& disc) {
+    if (disc) drive_.InsertDisc(disc); else drive_.EjectDisc();
+    return true;
+}
+
 bool KonamiArcadeBoard::MountDisc(const std::shared_ptr<const DiscImage>& disc) {
     drive_.MountDisc(disc);
     return true;
@@ -170,7 +175,11 @@ void KonamiArcadeBoard::WriteMasked(PhysAddr offset, u16 value, u16 mask) {
         if ((atapi_control_ & 0x8000U) && !(next & 0x8000U)) drive_.Reset();
         atapi_control_ = next;
     } else if (offset == kSio + 14U) {
-        sio_ = static_cast<u16>((sio_ & ~mask) | (value & mask));
+        // MAME documents only register 7 (0x37C0001E) as a data latch.
+        // Preserve its partial-write semantics and offer a peer exchange
+        // without inventing status/control bits for undocumented registers.
+        const auto tx = static_cast<u16>((sio_ & ~mask) | (value & mask));
+        sio_ = sio_peer_ ? sio_peer_(tx) : tx;
     }
 }
 

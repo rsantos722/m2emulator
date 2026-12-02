@@ -42,6 +42,10 @@ Machine::Machine(const MachineConfig& config)
     master_cpu_.SetExecutionMode(config_.cpu_mode);
     slave_cpu_.SetExecutionMode(config_.cpu_mode);
 
+    cde_.SetDiscEjectCallback([this]() {
+        bridgit_.MountDisc(nullptr);
+        board_->ChangeDisc(nullptr);
+    });
     cde_.SetResetCallbacks(
         [this]() { pending_soft_reset_ = true; },
         [this]() { pending_hard_reset_ = true; });
@@ -122,6 +126,31 @@ void Machine::MountDisc(std::shared_ptr<const DiscImage> disc) {
         cde_.MountDisc(std::move(disc));
     }
     if (board_media) cde_.SetMediaBlock(board_->BioBusMediaBlock());
+}
+
+void Machine::EjectDisc() {
+    bridgit_.MountDisc(nullptr);
+    if (board_->ChangeDisc(nullptr)) {
+        // The ATAPI device remains on BioBus when its medium is removed.
+        // DEV5_DIPIR means device/socket removal, not an IDE tray event.
+        // Its INTRQ and UNIT ATTENTION carry optical media changes instead.
+        cde_.MountDisc(nullptr);
+    } else {
+        cde_.EjectDisc();
+    }
+}
+
+void Machine::InsertDisc(std::shared_ptr<const DiscImage> disc) {
+    if (!disc) { EjectDisc(); return; }
+    bridgit_.MountDisc(disc);
+    if (board_->ChangeDisc(disc)) {
+        cde_.MountDisc(nullptr);
+    } else if (!disc->IsDvd()) {
+        cde_.InsertDisc(std::move(disc));
+    } else {
+        // LCCD is CD-only. A DVD cannot become readable through this bridge.
+        cde_.EjectDisc();
+    }
 }
 
 bool Machine::LoadHardDisk(const std::filesystem::path& path, std::string& error) {

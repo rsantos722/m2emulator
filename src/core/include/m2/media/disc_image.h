@@ -46,8 +46,10 @@ private:
         std::size_t source;
         u32 file_sector;
         SectorLayout layout;
+        u64 byte_offset = 0;
     };
     [[nodiscard]] const Segment& SegmentAt(u32 lba) const noexcept;
+    bool LoadToc(const std::filesystem::path& path, std::string& error, Medium medium);
     bool LoadCue(const std::filesystem::path& path, std::string& error, Medium medium);
     bool LoadChd(const std::filesystem::path& path, std::string& error, Medium medium);
     [[nodiscard]] std::span<const u8> ChdFrame(u32 frame) const noexcept;

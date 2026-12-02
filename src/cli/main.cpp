@@ -26,7 +26,7 @@ void PrintUsage() {
         << "  --profile <consumer|devkit|konami|kiosk>  Hardware profile (default: consumer)\n"
         << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
         << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
-        << "  --disc <path>                             ISO-2048, BIN/CUE, or CHD disc image\n"
+        << "  --disc <path>                             ISO-2048, BIN/CUE, CDRDAO TOC, or CHD disc image\n"
         << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
         << "  --floppy <path>                           Writable FZ-35S SuperDisk floppy image (1440 KiB)\n"
         << "  --sram-disk <path>                        Persistent 128 KiB FZ-35S SRAM disk\n"
@@ -48,8 +48,13 @@ void PrintUsage() {
         << "      Konami gun pulse, player 1 or 2, action 0 (aim), 1 (shoot), or reload.\n"
         << "      Zero-based frames, default duration 1. Use 640x240 or 512x384 beam pixels.\n"
         << "      Negative coordinates aim off-screen, and the last active pulse wins.\n"
+        << "  --pads <1-8>                             Number of daisy-chained Control Pads\n"
+        << "  --flightstick                             Connect a centered consumer flightstick\n"
+        << "  --lightgun                                Connect a consumer lightgun (no beam hit)\n"
         << "  --mouse                                   Connect a Control Port mouse\n"
         << "  --mouse-input <frame>:<dx>:<dy>:<buttons>  Move and set buttons (8 left, 4 middle, 2 right, 0 released)\n"
+        << "  --eject-disc <frame>                      Eject at a zero-based frame (repeatable)\n"
+        << "  --swap-disc <frame>:<path>                Insert a disc at a frame (repeatable)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
         << "  --dump-audio <path.wav>                    Write 44.1 kHz stereo PCM audio\n"
         << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
@@ -187,6 +192,10 @@ int main(int argc, char** argv) {
     std::vector<InputPulse> inputs;
     std::vector<MouseInput> mouse_inputs;
     std::vector<GunPulse> gun_pulses;
+    struct MediaEvent { m2::u64 frame; std::filesystem::path path; std::shared_ptr<m2::DiscImage> disc; };
+    std::vector<MediaEvent> media_events;
+    unsigned pad_count = 1;
+    bool flightstick = false, lightgun = false;
     bool mouse_connected = false;
     m2::u64 frames_to_run = 1;
     m2::u64 steps_to_run = 0;
@@ -244,6 +253,30 @@ int main(int argc, char** argv) {
         if (arg == "--timekeeper" && (i + 1) < argc) { persistent_memory.timekeeper_path = argv[++i]; continue; }
         if (arg == "--ymz-rom" && (i + 1) < argc) { ymz_rom_path = argv[++i]; continue; }
         if (arg == "--nvram" && (i + 1) < argc) { persistent_memory.nvram_path = argv[++i]; continue; }
+        if ((arg == "--eject-disc" || arg == "--swap-disc") && i + 1 < argc) {
+            const std::string_view value(argv[++i]);
+            const auto colon = value.find(':');
+            const auto frame_text = arg == "--swap-disc" ? value.substr(0, colon) : value;
+            m2::u64 frame = 0;
+            const auto result = std::from_chars(frame_text.data(), frame_text.data() + frame_text.size(), frame);
+            if (result.ec != std::errc{} || result.ptr != frame_text.data() + frame_text.size() ||
+                (arg == "--swap-disc" && (colon == std::string_view::npos || colon + 1 == value.size()))) {
+                std::cerr << "Invalid media event: " << value << "\n"; return EXIT_FAILURE;
+            }
+            media_events.push_back({frame, arg == "--swap-disc" ? std::filesystem::path(value.substr(colon + 1)) :
+                std::filesystem::path{}, {}});
+            continue;
+        }
+        if (arg == "--flightstick") { flightstick = true; continue; }
+        if (arg == "--lightgun") { lightgun = true; continue; }
+        if (arg == "--pads" && i + 1 < argc) {
+            const std::string_view value(argv[++i]);
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), pad_count);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || pad_count < 1 || pad_count > 8) {
+                std::cerr << "--pads requires 1 through 8\n"; return EXIT_FAILURE;
+            }
+            continue;
+        }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--hard-disk" && (i + 1) < argc) { hard_disk_path = argv[++i]; continue; }
         if (arg == "--floppy" && (i + 1) < argc) { floppy_path = argv[++i]; continue; }
@@ -296,8 +329,8 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    if (use_steps && (!inputs.empty() || !mouse_inputs.empty() || !gun_pulses.empty())) {
-        std::cerr << "--input, --mouse-input and --gun require frame execution\n";
+    if (use_steps && (!inputs.empty() || !mouse_inputs.empty() || !gun_pulses.empty() || !media_events.empty())) {
+        std::cerr << "--input, --mouse-input, --gun and media events require frame execution\n";
         return EXIT_FAILURE;
     }
     if (!gun_pulses.empty() && config.profile != m2::HardwareProfile::KonamiArcade) {
@@ -332,6 +365,9 @@ int main(int argc, char** argv) {
             return EXIT_FAILURE;
         }
     }
+    for (unsigned port = 0; port < 8; ++port) machine.SetControlPadConnected(port, port < pad_count);
+    machine.Bulldog().ControllerPort().SetFlightstickConnected(flightstick);
+    machine.Bulldog().ControllerPort().SetLightgunConnected(lightgun);
     machine.SetConsoleCallback([](std::string_view text) {
         for (char c : text) {
             std::cout.put(c == '\r' ? '\n' : c);
@@ -360,6 +396,14 @@ int main(int argc, char** argv) {
         machine.LoadDebugInfo(dbinfo);
     }
 
+    // Resolve every replacement before execution; an invalid path cannot leave
+    // a running guest with its original disc unexpectedly ejected.
+    for (auto& event : media_events) {
+        if (event.path.empty()) continue;
+        event.disc = std::make_shared<m2::DiscImage>();
+        std::string error;
+        if (!event.disc->Load(event.path, error)) { std::cerr << error << "\n"; return EXIT_FAILURE; }
+    }
     if (!disc_path.empty()) {
         auto disc = std::make_shared<m2::DiscImage>();
         std::string error;
@@ -413,6 +457,11 @@ int main(int argc, char** argv) {
         }
     } else {
         for (m2::u64 f = 0; f < frames_to_run; ++f) {
+            for (const auto& event : media_events) {
+                if (event.frame != f) continue;
+                if (event.disc) machine.InsertDisc(event.disc); else machine.EjectDisc();
+                std::cout << "Media " << (event.disc ? "insert" : "eject") << " at frame " << f << "\n";
+            }
             auto buttons = m2::ControlPadButtons::None;
             bool start2 = false;
             m2::ArcadeInputs arcade;
