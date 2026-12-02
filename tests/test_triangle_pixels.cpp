@@ -50,6 +50,7 @@ int main() {
         te.Write32(8, list);
         te.Write32(0x18, ptr);
         te.Write32(0xc, 0x21);
+        te.AdvanceCycles(100000);
     };
     // The SDK's F2_Point packet covers exactly one integer sample.
     reset();
@@ -86,6 +87,7 @@ int main() {
         te.Write32(8, list);
         te.Write32(0x18, ptr);
         te.Write32(0xc, 0x21);
+        te.AdvanceCycles(100000);
     };
     // Continuation replacement mode can change without resetting the three
     // vertex slots. Both transitions must cover the rest of this rectangle.

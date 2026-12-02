@@ -17,6 +17,60 @@ int main() {
     auto& bda = machine.Bulldog();
     auto& te = bda.GraphicsEngine();
     constexpr u32 list = 0x40001000, fb = 0x40010000, zbuf = 0x40020000;
+    bda.Write32(0x10040, 0x70000000);
+    // One CLT fetch per bus clock (two CPU clocks); no synchronous IWP work.
+    bus.Write32(list, 0x10000014U);
+    bus.Write32(list + 4, 16U); // PAUSE, complete immediate instruction
+    te.Write32(8, list);
+    te.Write32(0x18, list + 8);
+    te.Write32(0xc, 0x21);
+    CHECK(te.Read32(0x1c) == 0x1000 && (te.Read32(0x24) & 0x600U) == 0);
+    te.AdvanceCycles(0);
+    te.AdvanceCycles(1);
+    CHECK(te.Read32(0x1c) == 0x1000 && !bda.HasPendingInterrupt());
+    te.AdvanceCycles(1);
+    CHECK(te.Read32(0x1c) == 0x1004 && (te.Read32(0x24) & 0x200U) == 0);
+    te.AdvanceCycles(1);
+    CHECK((te.Read32(0x24) & 0x200U) == 0);
+    te.AdvanceCycles(1);
+    CHECK(te.Read32(0x1c) == 0x1000 && (te.Read32(0x24) & 0x600U) == 0x600U);
+    CHECK(bda.HasPendingInterrupt());
+    te.Reset();
+    // Texture traffic must drain before a following SYNC/PAUSE completes.
+    te.Write32(0x6404, 0x100);
+    te.Write32(0x6424, list + 256);
+    te.Write32(0x6428, 16);
+    bus.Write32(list + 256, 0x12345678);
+    bus.Write32(list, 0x10000014U);
+    te.Write32(0x10, 0x5a);
+    bus.Write32(list + 4, 0x39U); // TLOD | INT | PAUSE | SYNC
+    te.Write32(8, list);
+    te.Write32(0x18, list + 8);
+    te.Write32(0xc, 0x21);
+    te.AdvanceCycles(27); // 4 fetch + 16 setup + 8 transfer CPU clocks
+    CHECK((te.Read32(0x24) & 0x600U) == 0 && !bda.HasPendingInterrupt());
+    te.Write32(0x10, 0xa5); // Must not replace the in-flight INT vector.
+    te.AdvanceCycles(1);
+    CHECK((te.Read32(0x24) & 0x600U) == 0x600U && bda.HasPendingInterrupt());
+    CHECK((te.Read32(0x24) & 0x1ffU) == 0x15a);
+    CHECK(te.ReadTram(0) == 0x12345678);
+    te.Reset();
+    // Nine words + three vertex setups + one triangle + 36 covered pixels:
+    // 18 + 48 + 64 + 72 = 202 CPU clocks, including the final PAUSE.
+    te.Write32(0x8004, 1); te.Write32(0x8018, 0x00080008);
+    te.Write32(0x8008, 15); te.Write32(0x8024, 1);
+    te.Write32(0x8028, fb); te.Write32(0x802c, 8);
+    bus.Write32(list, 0x20080002U);
+    constexpr float coordinates[]{0, 0, 8, 0, 0, 8};
+    for (u32 i = 0; i < 6; ++i) bus.Write32(list + 4U + i * 4U, std::bit_cast<u32>(coordinates[i]));
+    bus.Write32(list + 28, 0x10000014U); bus.Write32(list + 32, 16);
+    te.Write32(8, list); te.Write32(0x18, list + 36); te.Write32(0xc, 0x21);
+    te.AdvanceCycles(201);
+    CHECK((te.Read32(0x24) & 0x200U) == 0 && !bda.HasPendingInterrupt());
+    te.AdvanceCycles(1);
+    CHECK((te.Read32(0x24) & 0x200U) != 0 && bda.HasPendingInterrupt());
+    te.Reset();
+    for (u32 i = 0; i < 64; ++i) bus.Write32(fb + i * 4U, 0);
     u32 ptr = list;
     auto word = [&](u32 v) {
         bus.Write32(ptr, v);
@@ -30,6 +84,7 @@ int main() {
         te.Write32(8, list);
         te.Write32(0x18, ptr);
         te.Write32(0xc, 0x21);
+        te.AdvanceCycles(100000);
     };
     reg(0x6440, 0x1234);
     reg(0x7440, 0x8000);
@@ -52,7 +107,9 @@ int main() {
     te.Write32(0x1c, list + 128);
     CHECK(te.Read32(0x1c) == 0x1080);
     te.Write32(0x18, ptr);
+    te.AdvanceCycles(100000);
     te.Write32(0xc, 0x11);
+    te.AdvanceCycles(100000);
     CHECK(te.Read32(0x6440) == 0xabcdef);
     CHECK((te.Read32(0x24) & 0x2000U) == 0);
     // Low-latency producers may publish a prefix of a multiword packet.
@@ -63,10 +120,12 @@ int main() {
     te.Write32(8, list);
     te.Write32(0x18, list + 8);
     te.Write32(0xc, 0x21);
+    te.AdvanceCycles(100000);
     CHECK(te.Read32(0x1c) == 0x1008 && (te.Read32(0x24) & 0x300U) == 0);
     te.AdvanceCycles(64);
     CHECK(te.Read32(0x1c) == 0x1008);
     te.Write32(0x18, list + 12);
+    te.AdvanceCycles(100000);
     CHECK(te.Read32(0x1c) == 0x100c && (te.Read32(0x24) & 0x1ffU) == 0x15a);
     // Explicit stop-at-list-end completes its immediate command and waits for
     // a continue, unlike ordinary producer backpressure.
@@ -77,11 +136,14 @@ int main() {
     te.Write32(8, list);
     te.Write32(0x18, list + 8);
     te.Write32(0xc, 0x25);
+    te.AdvanceCycles(100000);
     CHECK(te.Read32(0x6440) == 0x11 && (te.Read32(0x24) & 0x200U) != 0);
     te.Write32(0x18, ptr);
+    te.AdvanceCycles(100000);
     te.AdvanceCycles(64);
     CHECK(te.Read32(0x6440) == 0x11);
     te.Write32(0xc, 0x11);
+    te.AdvanceCycles(100000);
     CHECK(te.Read32(0x6440) == 0x22);
     // Absolute and relative jumps skip deliberately invalid opcodes.
     te.Reset();
@@ -140,13 +202,17 @@ int main() {
     reg(0x14, 16);
     te.Write32(8, list);
     te.Write32(0x18, list + 12);
+    te.AdvanceCycles(100000);
     te.Write32(0xc, 0x21);
+    te.AdvanceCycles(100000);
     CHECK(te.Read32(0x1c) == 0x100c && (te.Read32(0x24) & 0x200U) == 0);
     CHECK(bus.Read32(fb + 36) == 0);
     te.Write32(0x18, list + 72); // midway through the third vertex
+    te.AdvanceCycles(100000);
     CHECK(te.Read32(0x1c) == 0x1048 && (te.Read32(0x24) & 0x200U) == 0);
     CHECK(bus.Read32(fb + 36) == 0);
     te.Write32(0x18, ptr);
+    te.AdvanceCycles(100000);
     CHECK((bus.Read32(fb + 36) & 0xffffffU) == 0xff0000U);
     CHECK((te.Read32(0x24) & 0x200U) != 0);
     te.Reset();
@@ -236,6 +302,7 @@ int main() {
     run();
     CHECK(te.InstructionReadPointer() == list);
     te.Write32(0xc, 0x11);
+    te.AdvanceCycles(100000);
     CHECK(te.Read32(0x6440) == 0xabcdef);
     // Source-copy DMA honors the SDK first-silicon +16 MiB alias and signed Y offset.
     te.Write32(0x8008, 0x6f);
@@ -295,6 +362,7 @@ int main() {
     // Invalid guest pointers produce a TE fault without accessing host memory.
     te.Write32(8, 0xffffffff);
     te.Write32(0xc, 0x21);
+    te.AdvanceCycles(100000);
     CHECK((te.Read32(0x24) & 0x2000) != 0);
     return EXIT_SUCCESS;
 }

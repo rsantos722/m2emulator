@@ -1226,6 +1226,7 @@ int main() {
         te.Write32(8, list);
         te.Write32(0x18, list + 8);
         te.Write32(0xc, 0x21);
+        te.AdvanceCycles(4);
         CHECK(te.Read32(0x6440) == (global ? 0x1234U : 0U));
     }
     // A remote coherent store cancels lwarx, even while its data stays dirty.

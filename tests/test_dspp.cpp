@@ -107,6 +107,84 @@ int main() {
     CHECK(dsp.DrainStereoSamples().empty());
     dsp.Reset(); for (u32 i = 0; i < 1000; ++i) dsp.AdvanceCycles(66666, 66666667);
     dsp.AdvanceCycles(667, 66666667); CHECK(dsp.Read32(0x6044) == 44100);
+    // Sample edges are ceil(N * cpu_clock / sample_rate), even across
+    // irregular advances, and draining output does not reset clock phase.
+    dsp.Reset();
+    constexpr u64 clock = 66666667U;
+    u64 elapsed = 0;
+    for (u64 sample = 1; sample <= 10000; ++sample) {
+        const u64 edge = (sample * clock + Dspp::kSampleRateHz - 1U) / Dspp::kSampleRateHz;
+        dsp.AdvanceCycles(edge - elapsed - 1U, static_cast<u32>(clock));
+        CHECK(dsp.Read32(0x6044) == sample - 1U);
+        dsp.AdvanceCpuCycle(static_cast<u32>(clock));
+        CHECK(dsp.Read32(0x6044) == sample);
+        elapsed = edge;
+        if (sample % 71U == 0) (void)dsp.DrainStereoSamples();
+    }
+    dsp.Reset();
+    for (u32 second = 0; second < 60; ++second) {
+        dsp.AdvanceCycles(clock, static_cast<u32>(clock));
+        CHECK(dsp.Read32(0x6044) == (second + 1U) * Dspp::kSampleRateHz);
+        CHECK(dsp.DrainStereoSamples().size() == 88200);
+    }
+    // Frame counter wrap and timer acknowledgement retain fractional phase.
+    dsp.Reset();
+    dsp.Write32(0x6044, 0xffffffffU);
+    dsp.Write32(0x6040, 0);
+    dsp.Write32(0x4008, 0x100);
+    dsp.AdvanceCycles(1511, static_cast<u32>(clock));
+    CHECK(dsp.Read32(0x6044) == 0xffffffffU && dsp.Read32(0x4000) == 0);
+    dsp.AdvanceCpuCycle(static_cast<u32>(clock));
+    CHECK(dsp.Read32(0x6044) == 0 && dsp.Read32(0x4000) == 0x100);
+    dsp.Write32(0x4004, 0x100);
+    CHECK(dsp.Read32(0x4000) == 0);
+    // Integration: a CPU knob write immediately after the first sample edge
+    // must not be applied to the sample already emitted earlier in the slice.
+    machine.Reset();
+    auto& cpu = machine.MasterCpu().MutableState();
+    cpu.pc = 0x40001000;
+    cpu.msr = 0;
+    bus.Write32(cpu.pc, 0x48000000U); // b .
+    constexpr u16 read_knob[]{0x9820, 0x8010, 0x8380};
+    for (u32 i = 0; i < 3; ++i) dsp.Write32(i * 4U, read_knob[i]);
+    data(0x10, 0x1234);
+    dsp.Write32(0x6070, 1);
+    dsp.Write32(0x6040, 0);
+    dsp.Write32(0x4008, 0x100);
+    machine.RunCycles(1511);
+    CHECK(dsp.Read32(0x6044) == 0 && dsp.Read32(0x4000) == 0);
+    machine.RunCycles(1);
+    CHECK(dsp.Read32(0x6044) == 1 && dsp.Read32(0x1080) == 0x1234);
+    CHECK(dsp.Read32(0x4000) == 0x100);
+    CHECK((machine.Bulldog().Read32(0x10050) & 0x02000000U) != 0);
+    cpu.pc = 0x40001004;
+    cpu.gpr[3] = 0x5678;
+    cpu.gpr[4] = 0x00061040;
+    bus.Write32(cpu.pc, 0x90640000U); // stw r3,0(r4): DSP DMEM knob
+    bus.Write32(cpu.pc + 4U, 0x48000000U);
+    machine.RunCycles(1);
+    CHECK(dsp.Read32(0x1040) == 0x5678 && dsp.Read32(0x1080) == 0x1234);
+    // Patch the sleeping head to read the knob and a CPU-fed FIFO next frame.
+    dsp.Write32(8, 0x9820); dsp.Write32(12, 0x8010);
+    dsp.Write32(16, 0x9821); dsp.Write32(20, 0x8304); dsp.Write32(24, 0x8380);
+    data(0x304, 0x4321);
+    machine.RunCycles(1510);
+    CHECK(dsp.Read32(0x6044) == 1 && dsp.Read32(0x1080) == 0x1234);
+    machine.RunCycles(1);
+    CHECK(dsp.Read32(0x6044) == 2 && dsp.Read32(0x1080) == 0x5678);
+    CHECK(dsp.Read32(0x1084) == 0x4321);
+    machine.Reset();
+    cpu.pc = 0x40001000;
+    cpu.msr = 0;
+    bus.Write32(cpu.pc, 0x48000000U);
+    for (u32 i = 0; i < 3; ++i) dsp.Write32(i * 4U, read_knob[i]);
+    data(0x10, 1); dsp.Write32(0x6070, 1);
+    machine.RunCycles(1511);
+    cpu.pc = 0x40001004;
+    cpu.gpr[3] = 2; cpu.gpr[4] = 0x00061040;
+    bus.Write32(cpu.pc, 0x90640000U);
+    machine.RunCycles(1);
+    CHECK(dsp.Read32(0x6044) == 1 && dsp.Read32(0x1080) == 2);
     std::cout << "DSPP tests passed\n";
     return EXIT_SUCCESS;
 }

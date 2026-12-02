@@ -19,6 +19,9 @@ TriangleEngine::TriangleEngine(AddressBus& bus) : bus_(bus) {
 void TriangleEngine::Reset() {
     irp_ = iwp_ = packet_ = resume_ = retained_count_ = 0;
     running_ = executing_ = paused_ = false;
+    work_cycles_ = 0;
+    pending_control_ = pending_control_data_ = 0;
+    fetch_cycles_ = kFetchCycles;
     active_header_ = remaining_ = register_offset_ = vertex_words_ = buffered_words_ = 0;
     vertex_buffer_.fill(0);
     registers_.fill(0);
@@ -72,11 +75,14 @@ void TriangleEngine::Write32(PhysAddr offset, u32 value, CpuId) {
         irp_ = Physical(reg);
         resume_ = irp_;
         remaining_ = buffered_words_ = 0;
+        work_cycles_ = 0;
+        pending_control_ = 0;
+        fetch_cycles_ = kFetchCycles;
     }
     if (offset == 0x18) {
         iwp_ = Physical(value);
-        if (running_ && !executing_)
-            Execute();
+        if (running_ && irp_ != iwp_)
+            Reg(0x24) &= ~0x400U;
     }
     if (offset == 0x0c) {
         if ((value & 0x20U) != 0) {
@@ -84,6 +90,9 @@ void TriangleEngine::Write32(PhysAddr offset, u32 value, CpuId) {
             retained_count_ = 0;
             remaining_ = buffered_words_ = 0;
             paused_ = false;
+            work_cycles_ = 0;
+            pending_control_ = 0;
+            fetch_cycles_ = kFetchCycles;
         }
         if ((value & 0x10U) != 0 && paused_) {
             irp_ = resume_;
@@ -91,25 +100,31 @@ void TriangleEngine::Write32(PhysAddr offset, u32 value, CpuId) {
         }
         if ((value & 0x30U) != 0) {
             running_ = true;
-            if (!executing_)
-                Execute();
+            Reg(0x24) &= ~0x400U;
         }
         if ((value & 8U) != 0)
             running_ = false;
     }
     if (offset == 0x14)
-        Control(value);
+        Control(value, Reg(0x10));
     UpdateInterrupts();
 }
-void TriangleEngine::Control(u32 value) {
-    if ((value & 1U) != 0)
+void TriangleEngine::Control(u32 value, u32 data) {
+    if ((value & 1U) != 0) {
         LoadTexture();
+        if (executing_ && work_cycles_ != 0) {
+            // A combined TLOD/SYNC/INT/PAUSE waits for the transfer too.
+            pending_control_ = value & ~1U;
+            pending_control_data_ = data;
+            return;
+        }
+    }
     if ((value & 2U) != 0)
-        irp_ = Physical(Reg(0x10));
+        irp_ = Physical(data);
     if ((value & 4U) != 0)
-        irp_ = Physical(packet_ + Reg(0x10));
+        irp_ = Physical(packet_ + data);
     if ((value & 8U) != 0)
-        Reg(0x24) = (Reg(0x24) & ~255U) | 0x100U | (Reg(0x10) & 255U);
+        Reg(0x24) = (Reg(0x24) & ~255U) | 0x100U | (data & 255U);
     if ((value & 16U) != 0) {
         resume_ = irp_;
         irp_ = packet_;
@@ -122,14 +137,53 @@ void TriangleEngine::Control(u32 value) {
     UpdateInterrupts();
 }
 void TriangleEngine::AdvanceCycles(CycleCount cycles) {
-    if (cycles != 0 && running_ && !executing_ && irp_ != iwp_)
+    if (executing_ || (!running_ && work_cycles_ == 0)) return;
+    while (cycles != 0) {
+        // Drain the pipeline before fetching another word, so SYNC, INT and
+        // PAUSE cannot overtake texture/raster work. No idle credit is banked.
+        if (work_cycles_ != 0) {
+            const auto elapsed = std::min(cycles, work_cycles_);
+            work_cycles_ -= elapsed;
+            cycles -= elapsed;
+            if (work_cycles_ != 0) return;
+            const u32 control = pending_control_;
+            pending_control_ = 0;
+            if (control != 0) Control(control, pending_control_data_);
+            FinishInstruction();
+        }
+        if (!running_ || irp_ == iwp_) {
+            FinishInstruction();
+            return;
+        }
+        const auto elapsed = std::min(cycles, fetch_cycles_);
+        fetch_cycles_ -= elapsed;
+        cycles -= elapsed;
+        if (fetch_cycles_ != 0) return;
+        fetch_cycles_ = kFetchCycles;
         Execute();
+        if (work_cycles_ == 0) FinishInstruction();
+    }
+}
+void TriangleEngine::FinishInstruction() {
+    if (running_ && remaining_ == 0 && (Reg(0xc) & 2U) != 0) {
+        running_ = false;
+        if ((Reg(0xc) & 1U) != 0) Reg(0x24) |= 0x200U;
+    }
+    if (running_ && irp_ == iwp_) {
+        Reg(0x24) |= 0x400U;
+        // Producer backpressure does not complete an IOReq without STOP_LISTEND.
+        if ((Reg(0xc) & 4U) != 0) {
+            running_ = false;
+            if ((Reg(0xc) & 1U) != 0) Reg(0x24) |= 0x200U;
+        }
+    }
+    UpdateInterrupts();
 }
 void TriangleEngine::Execute() {
     executing_ = true;
     // Fetch words only as far as IWP. A low-latency producer may stop inside
     // a vertex or register packet, so retain parser state across DMA stalls.
-    u32 budget = 4096;
+    u32 budget = 1;
     while (running_ && irp_ != iwp_ && budget-- != 0) {
         if ((irp_ & 3U) != 0 || !bus_.SdramPointer(irp_, 4)) {
             Reg(0x24) |= 0x2000U;
@@ -173,6 +227,8 @@ void TriangleEngine::Execute() {
             vertex_buffer_[buffered_words_++] = word;
             if (buffered_words_ < vertex_words_)
                 continue;
+            // Vertex setup: 8 Bulldog clocks, independent of host raster cost.
+            work_cycles_ += 16;
             u32 index = 0;
             auto next = [&]() { return std::bit_cast<float>(vertex_buffer_[index++]); };
             Vertex v;
@@ -210,21 +266,6 @@ void TriangleEngine::Execute() {
         }
         if (running_ && remaining_ == 0 && irp_ == packet_)
             break;
-        if (remaining_ == 0 && (Reg(0xc) & 2U) != 0) {
-            running_ = false;
-            if ((Reg(0xc) & 1U) != 0)
-                Reg(0x24) |= 0x200U;
-        }
-    }
-    if (running_ && irp_ == iwp_) {
-        Reg(0x24) |= 0x400U;
-        // IWP backpressure alone must not complete the outstanding IOReq.
-        // Only an explicit stop-at-list-end immediate command requests that.
-        if ((Reg(0xc) & 4U) != 0) {
-            running_ = false;
-            if ((Reg(0xc) & 1U) != 0)
-                Reg(0x24) |= 0x200U;
-        }
     }
     executing_ = false;
     UpdateInterrupts();
@@ -232,8 +273,17 @@ void TriangleEngine::Execute() {
 void TriangleEngine::LoadTexture() {
     const u32 mode = (Reg(0x6404) >> 8U) & 3U;
     const u32 dst = Reg(0x6414), src = Physical(Reg(0x6424)), count = Reg(0x6428) & 0xffffffU;
+    if (executing_) work_cycles_ += 16; // Eight bus clocks of texture-loader setup.
+    u64 timed_word = u64{1} << 32U;
     u64 snooped_line = u64{1} << 32U;
     const auto snoop = [&](u32 address) {
+        // Count coalesced source-word fetches, including compressed DCI and
+        // strided bitmaps, rather than charging each reference-renderer bit read.
+        const u32 word = address & ~3U;
+        if (executing_ && word != timed_word) {
+            work_cycles_ += 2;
+            timed_word = word;
+        }
         const u32 line = address & ~31U;
         if ((Reg(0x6400) & 0x20U) != 0 && line != snooped_line) {
             bus_.DmaRead(line, 32);

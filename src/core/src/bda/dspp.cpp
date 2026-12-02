@@ -37,7 +37,7 @@ void Dspp::UpdateInterrupt() {
 void Dspp::AdvanceCycles(CycleCount cycles, u32 cpu_clock_hz) {
     if (cpu_clock_hz == 0) return;
     // Reduce in bounded chunks so the rational accumulator never overflows.
-    while (cycles != 0) {
+    do {
         const auto chunk = std::min<CycleCount>(cycles, 1000000U);
         cycle_remainder_ += chunk * kSampleRateHz;
         cycles -= chunk;
@@ -47,7 +47,7 @@ void Dspp::AdvanceCycles(CycleCount cycles, u32 cpu_clock_hz) {
             if (output_mixer_) output_mixer_(left, right);
             samples_.push_back(left); samples_.push_back(right);
         }
-    }
+    } while (cycles != 0);
 }
 std::vector<i16> Dspp::DrainStereoSamples() {
     std::vector<i16> result; result.swap(samples_); return result;

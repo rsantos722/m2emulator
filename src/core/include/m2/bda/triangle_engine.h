@@ -13,6 +13,7 @@ class TriangleEngine final : public MmioDevice {
     static constexpr std::size_t kPipEntries = 256;
     explicit TriangleEngine(AddressBus& bus);
     void Reset();
+    /// Advance by CPU clocks (Bulldog/PowerBus runs at half this rate).
     void AdvanceCycles(CycleCount cycles);
     void SetInterruptCallback(std::function<void(u32, u32)> callback) {
         interrupt_ = std::move(callback);
@@ -33,7 +34,8 @@ class TriangleEngine final : public MmioDevice {
     u32& Reg(u32 offset) { return registers_[(offset & 0xfffcU) / 4U]; }
     void UpdateInterrupts();
     void Execute();
-    void Control(u32 value);
+    void FinishInstruction();
+    void Control(u32 value, u32 data);
     void LoadTexture();
     void DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, bool perspective);
     Color Texture(float u, float v, float footprint) const;
@@ -41,6 +43,10 @@ class TriangleEngine final : public MmioDevice {
     std::function<void(u32, u32)> interrupt_;
     u32 irp_ = 0, iwp_ = 0, packet_ = 0, resume_ = 0;
     bool running_ = false, executing_ = false, paused_ = false;
+    // All timing is expressed in CPU clocks: two CPU clocks per Bulldog bus clock.
+    static constexpr CycleCount kFetchCycles = 2;
+    CycleCount work_cycles_ = 0, fetch_cycles_ = kFetchCycles;
+    u32 pending_control_ = 0, pending_control_data_ = 0;
     std::array<u32, 16384> registers_{};
     std::array<u8, kTramSizeBytes> tram_{};
     std::array<Vertex, 3> retained_{};

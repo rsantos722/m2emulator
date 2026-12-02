@@ -121,6 +121,7 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint)
     return filtered(nearest, filter == 2U);
 }
 void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, bool perspective) {
+    work_cycles_ += 64; // 32 bus clocks of triangle setup (~1M triangles/s).
     if ((Reg(0x8004) & 1U) == 0)
         return;
     for (const auto& v : {a, b, c})
@@ -181,6 +182,10 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             if (ea < 0 || eb < 0 || ec < 0 || (ea == 0 && !top(b, c)) || (eb == 0 && !top(c, a)) ||
                 (ec == 0 && !top(a, b)))
                 continue;
+            // One covered sample per Bulldog clock. Rendering remains an
+            // atomic deterministic operation; its pipeline latency gates the
+            // next CLT word and all subsequent completion interrupts.
+            work_cycles_ += 2;
             const bool inside = x >= static_cast<int>((Reg(0x801c) >> 16U) & 2047U) &&
                                 x < static_cast<int>(Reg(0x801c) & 2047U) &&
                                 y >= static_cast<int>((Reg(0x8020) >> 16U) & 2047U) &&

@@ -35,7 +35,15 @@ public:
     void RenderStereoFrames(std::span<i16> interleaved_out);
 
     void SetOutputMixer(std::function<void(i16&, i16&)> mixer) { output_mixer_ = std::move(mixer); }
+    /// CPU writes at cycle N precede the sample edge at the end of cycle N.
     void AdvanceCycles(CycleCount cycles, u32 cpu_clock_hz);
+    /// Hot path for Machine's single architectural CPU tick. Most ticks do
+    /// only an integer addition; the sample interpreter runs at the edge.
+    void AdvanceCpuCycle(u32 cpu_clock_hz) {
+        if (cpu_clock_hz == 0) return;
+        cycle_remainder_ += kSampleRateHz;
+        if (cycle_remainder_ >= cpu_clock_hz) AdvanceCycles(0, cpu_clock_hz);
+    }
     std::vector<i16> DrainStereoSamples();
     void SetInterruptCallback(std::function<void(bool)> callback) { interrupt_callback_ = std::move(callback); }
 

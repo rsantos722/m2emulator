@@ -201,6 +201,11 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
                 slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
                 slave_cpu_.Step();
             }
+            // Step these at each architectural CPU tick: a write in the last
+            // tick before a sample edge must affect that edge, never the
+            // previous sample in this 64-cycle peripheral slice.
+            bda_.GraphicsEngine().AdvanceCycles(1);
+            bda_.AudioDsp().AdvanceCpuCycle(spec_.cpu_clock_hz);
             if (pending_hard_reset_ || pending_soft_reset_) {
                 ProcessPendingResets();
             }
@@ -211,9 +216,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
         cde_.BatteryClock().AdvanceCycles(slice, spec_.cpu_clock_hz);
         bda_.VideoUnit().AdvanceCycles(slice);
         bda_.ControllerPort().AdvanceCycles(slice, bda_.VideoUnit().CurrentLine());
-        bda_.GraphicsEngine().AdvanceCycles(slice);
         bda_.Mpeg().AdvanceCycles(slice);
-        bda_.AudioDsp().AdvanceCycles(slice, spec_.cpu_clock_hz);
         scheduler_.AdvanceBy(slice);
         remaining -= slice;
     }
