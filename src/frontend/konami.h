@@ -9,8 +9,14 @@
 
 namespace m2::frontend {
 
-inline bool LoadYmzRom(Machine& machine, const std::filesystem::path& path) {
-    if (path.empty()) return true;
+inline bool LoadYmzRom(Machine& machine, const std::filesystem::path& path,
+                       const std::vector<u8>& extracted = {}) {
+    if (path.empty()) {
+        if (extracted.empty() || machine.Board().Profile() != HardwareProfile::KonamiArcade) return true;
+        if (machine.LoadYmzRom(extracted)) return true;
+        std::cerr << "Cannot load ZIP YMZ280B ROM\n";
+        return false;
+    }
     if (machine.Board().Profile() != HardwareProfile::KonamiArcade) {
         std::cerr << "--ymz-rom requires --profile konami\n";
         return false;

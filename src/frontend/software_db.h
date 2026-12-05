@@ -1,0 +1,27 @@
+#pragma once
+#include "library.h"
+namespace m2::frontend {
+struct SoftwareEntry {
+    // Exact fingerprint matches independently; otherwise volume_labels and arcade_sets are ANDed (alternatives within one key are OR).
+    std::vector<std::string> volume_labels, arcade_sets, fingerprints;
+    std::string title, region, notes, arcade_rom_set, boot_rom_set, required_media;
+    LaunchConfigOverrides recommended;
+};
+class SoftwareDatabase {
+public:
+    // Missing files successfully produce an empty database, without an error.
+    bool Load(const std::filesystem::path&, std::string& error);
+    const SoftwareEntry* Match(const MediaFingerprint&) const;
+    std::size_t Size() const { return entries_.size(); }
+private:
+    std::vector<SoftwareEntry> entries_;
+};
+SoftwareDatabase LoadSoftwareDatabase(const std::filesystem::path& config_dir = {},
+                                    const std::filesystem::path& executable_dir = {});
+// Search the configured Konami ROM folder, the media location, and library folders for a
+// complete boot ROM. A donor set is accepted when a title-specific set is incomplete.
+std::filesystem::path FindKonamiBootRom(const GlobalSettings&, const MediaFingerprint&,
+                                        const std::string& set, const std::string& donor = {});
+LaunchConfig ResolveMediaLaunchConfig(const GlobalSettings&, const MediaFingerprint&,
+                                      const SoftwareEntry*, const LaunchConfigOverrides& user = {});
+}

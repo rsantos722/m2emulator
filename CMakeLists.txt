@@ -36,28 +36,27 @@ target_compile_definitions(m2_project_options INTERFACE
 )
 
 option(M2_BUILD_CLI "Build the headless CLI runner" ON)
-option(M2_BUILD_SDL "Build the SDL3 live window frontend when SDL3 is available" ON)
-option(M2_REQUIRE_SDL "Fail configure if M2_BUILD_SDL=ON and SDL3 cannot be found" OFF)
+option(M2_BUILD_GUI "Build the Qt 6 desktop frontend when dependencies are available" ON)
+option(M2_REQUIRE_GUI "Fail configure if M2_BUILD_GUI=ON and GUI dependencies are missing" OFF)
 option(M2_BUILD_TESTS "Build the unit tests" ON)
 
 include(LibChdr)
 add_subdirectory(src/core)
+add_subdirectory(src/frontend)
 
 if(M2_BUILD_CLI)
   add_subdirectory(src/cli)
 endif()
 
-if(M2_BUILD_SDL)
-  find_package(SDL3 3.2.0 CONFIG QUIET)
-  if(TARGET SDL3::SDL3)
-    message(STATUS "SDL3 found (${SDL3_VERSION}): building m2emu SDL3 frontend")
-    add_subdirectory(src/sdl)
-  elseif(M2_REQUIRE_SDL)
-    message(FATAL_ERROR
-      "SDL3 (>= 3.2.0) was requested (M2_REQUIRE_SDL=ON) but not found. "
-      "Install SDL3 or configure with -DM2_BUILD_SDL=OFF.")
+if(M2_BUILD_GUI)
+  find_package(Qt6 6.5 CONFIG QUIET COMPONENTS Widgets OpenGLWidgets)
+  find_package(SDL3 3.2 CONFIG QUIET)
+  if(TARGET Qt6::Widgets AND TARGET Qt6::OpenGLWidgets AND TARGET SDL3::SDL3)
+    add_subdirectory(src/qt)
+  elseif(M2_REQUIRE_GUI)
+    message(FATAL_ERROR "m2emu requires Qt >= 6.5 (Widgets, OpenGLWidgets) and SDL >= 3.2 (audio, gamepads)")
   else()
-    message(STATUS "SDL3 not found: skipping m2emu SDL3 frontend")
+    message(STATUS "Qt 6 Widgets/OpenGLWidgets or SDL3 missing: skipping m2emu desktop frontend")
   endif()
 endif()
 

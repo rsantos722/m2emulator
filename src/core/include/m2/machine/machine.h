@@ -18,7 +18,7 @@
 namespace m2 {
 
 struct MachineConfig {
-    HardwareProfile profile = HardwareProfile::ConsumerFZ35S;
+    HardwareProfile profile = HardwareProfile::FZ35S;
     CpuExecutionMode cpu_mode = CpuExecutionMode::Interpreter;
     u32 override_ram_bytes = 0;  // 0 = use profile default
 };

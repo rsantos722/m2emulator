@@ -35,7 +35,7 @@ int main() {
     bus.Write8(board + 9U, 0);
     CHECK(bus.Read8(board + 9U) == 0x20);
     {
-        Machine expanded({HardwareProfile::ConsumerFZ35S, CpuExecutionMode::Interpreter, mem::kSdram16MiB});
+        Machine expanded({HardwareProfile::FZ35S, CpuExecutionMode::Interpreter, mem::kSdram16MiB});
         CHECK(expanded.Bus().Read32(mem::kBdaMctlBase) == 0xb400);
     }
     constexpr u32 gpio = 0x3e800000;
@@ -259,7 +259,7 @@ int main() {
 
     // Both physical ROM sizes share the vector alias. Only the 1 MiB
     // device mirrors at the upper half of the 2 MiB BioBus ROM window.
-    for (const auto profile : {HardwareProfile::ConsumerFZ35S, HardwareProfile::KioskM2X}) {
+    for (const auto profile : {HardwareProfile::FZ35S, HardwareProfile::KioskM2X}) {
         Machine retail({profile});
         const bool kiosk = profile == HardwareProfile::KioskM2X;
         std::vector<u8> rom(kiosk ? 0x200000 : 0x100000);

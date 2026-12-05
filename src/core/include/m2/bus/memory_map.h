@@ -42,7 +42,7 @@ constexpr PhysAddr kBioBusExpansionEnd = 0x3FFFFFFFU;
 constexpr PhysAddr kBattClockBase = 0x3d000000U;  // Splitter Jr., BioBus slot 7
 constexpr PhysAddr kBattClockSize = 4U;
 
-// Unified Main SDRAM (8 MiB on consumer/arcade, 16 MiB on devkits/kiosks)
+// Unified Main SDRAM (8 MiB on FZ-35S/arcade, 16 MiB on devkits/kiosks)
 constexpr PhysAddr kSdramBase = 0x40000000U;
 constexpr u32 kSdram8MiB = 8U * 1024U * 1024U;
 constexpr u32 kSdram16MiB = 16U * 1024U * 1024U;

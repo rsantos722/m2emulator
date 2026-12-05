@@ -9,7 +9,7 @@ namespace m2 {
 
 /// Supported 3DO M2 / M2X hardware platform variants.
 enum class HardwareProfile : u8 {
-    ConsumerFZ35S = 0,  // Panasonic FZ-35S interactive player (ATAPI, 8 MiB default)
+    FZ35S = 0,  // Panasonic FZ-35S interactive player (ATAPI, 8 MiB default)
     DevKit16MB,         // M2 Developer Kit / Accelerator (16 MiB SDRAM, debug serial)
     KonamiArcade,       // Konami M2 Arcade (FZ-20B1AK + PWB403045B: JAMMA, 93C46, CR-583 ATAPI)
     KioskM2X,           // Panasonic FZ-21S profile (LCCD, 16 MiB default)
@@ -21,8 +21,8 @@ enum class VideoStandard : u8 {
 };
 
 struct MachineProfileSpec {
-    HardwareProfile profile = HardwareProfile::ConsumerFZ35S;
-    std::string_view name = "ConsumerFZ35S";
+    HardwareProfile profile = HardwareProfile::FZ35S;
+    std::string_view name = "FZ35S";
     u32 cpu_clock_hz = 66666667U;
     u32 bus_clock_hz = 33333333U;
     u32 sdram_bytes = mem::kSdram8MiB;
@@ -33,10 +33,10 @@ struct MachineProfileSpec {
 
 constexpr MachineProfileSpec GetProfileSpec(HardwareProfile profile) noexcept {
     switch (profile) {
-        case HardwareProfile::ConsumerFZ35S:
+        case HardwareProfile::FZ35S:
             return MachineProfileSpec{
-                HardwareProfile::ConsumerFZ35S,
-                "Consumer FZ-35S",
+                HardwareProfile::FZ35S,
+                "FZ-35S",
                 66666667U,
                 33333333U,
                 mem::kSdram8MiB,

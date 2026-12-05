@@ -68,3 +68,13 @@ file(SIZE "${eeprom}" rejected_size)
 if(NOT rejected_size EQUAL 129)
   message(FATAL_ERROR "m2emu overwrote a malformed serial EEPROM image")
 endif()
+
+# Shared profiles are expanded before explicit flags, regardless of argument order.
+# Full profiles include irrelevant hardware defaults such as arcade_dips=255.
+set(profile "${TEST_DIR}/fz35s.m2profile.json")
+file(WRITE "${profile}" "{\"preset\":\"FZ35S\",\"boot_rom\":\"deliberately-missing.rom\",\"arcade_dips\":255,\"pad_count\":8,\"control_port_mode\":\"Flightstick\",\"arcade_lightgun_crosshair\":true}")
+run_emulator(0 "" --config "${profile}" --lightgun --crosshair --sram "${TEST_DIR}/sram")
+file(SIZE "${TEST_DIR}/sram" sram_size)
+if(NOT sram_size EQUAL 131072)
+  message(FATAL_ERROR "m2emu created an invalid SRAM backing")
+endif()

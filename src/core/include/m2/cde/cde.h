@@ -31,7 +31,7 @@ public:
     void SignalMediaChange(u32 block_bits) noexcept { bblock_ |= block_bits; int_status_ |= 0x04000000U; }
     void AdvanceCycles(CycleCount cycles);
 
-    void Reset(HardwareProfile profile = HardwareProfile::ConsumerFZ35S,
+    void Reset(HardwareProfile profile = HardwareProfile::FZ35S,
                VideoStandard video_standard = VideoStandard::Ntsc,
                u32 board_straps = 0, u32 device_detect = 0, u32 media_block = 0);
     void SetMediaBlock(u32 bits) noexcept { bblock_ |= bits; }

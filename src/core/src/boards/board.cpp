@@ -12,14 +12,14 @@ namespace m2 {
 
 namespace {
 
-class ConsumerBoard final : public BoardExpansion {
+class SimpleBoard final : public BoardExpansion {
 public:
-    explicit ConsumerBoard(HardwareProfile profile) : profile_(profile) {}
+    explicit SimpleBoard(HardwareProfile profile) : profile_(profile) {}
 
     void Reset() override {}
     [[nodiscard]] HardwareProfile Profile() const noexcept override { return profile_; }
     [[nodiscard]] std::string_view Name() const noexcept override {
-        return (profile_ == HardwareProfile::DevKit16MB) ? "Board::DevKit" : "Board::ConsumerFZ35S";
+        return (profile_ == HardwareProfile::DevKit16MB) ? "Board::DevKit" : "Board::FZ35S";
     }
     u32 Read32(PhysAddr, CpuId) override { return 0; }
     void Write32(PhysAddr, u32, CpuId) override {}
@@ -48,7 +48,7 @@ public:
     }
     [[nodiscard]] HardwareProfile Profile() const noexcept override { return profile_; }
     [[nodiscard]] std::string_view Name() const noexcept override {
-        return HasAtapi() ? "Board::ConsumerFZ35S" : "Board::KioskM2X";
+        return HasAtapi() ? "Board::FZ35S" : "Board::KioskM2X";
     }
     [[nodiscard]] u32 SystemConfigStraps() const noexcept override {
         if (!HasAtapi()) return 0;
@@ -218,7 +218,7 @@ private:
     [[nodiscard]] bool MapsSram(PhysAddr offset, u32 width) const noexcept {
         return offset >= kSramBase && offset - kSramBase + width <= sram_.size();
     }
-    [[nodiscard]] bool HasAtapi() const noexcept { return profile_ == HardwareProfile::ConsumerFZ35S; }
+    [[nodiscard]] bool HasAtapi() const noexcept { return profile_ == HardwareProfile::FZ35S; }
     [[nodiscard]] bool IdeInterruptPending() const noexcept {
         return drive_.InterruptPending() || (disk_.Present() && disk_.InterruptPending()) ||
                (floppy_.HasFloppyDrive() && floppy_.InterruptPending());
@@ -254,14 +254,14 @@ private:
 std::unique_ptr<BoardExpansion> CreateBoardExpansion(HardwareProfile profile) {
     switch (profile) {
         case HardwareProfile::DevKit16MB:
-            return std::make_unique<ConsumerBoard>(profile);
+            return std::make_unique<SimpleBoard>(profile);
         case HardwareProfile::KonamiArcade:
             return std::make_unique<KonamiArcadeBoard>();
-        case HardwareProfile::ConsumerFZ35S:
+        case HardwareProfile::FZ35S:
         case HardwareProfile::KioskM2X:
             return std::make_unique<PanasonicBoard>(profile);
     }
-    return std::make_unique<PanasonicBoard>(HardwareProfile::ConsumerFZ35S);
+    return std::make_unique<PanasonicBoard>(HardwareProfile::FZ35S);
 }
 
 }  // namespace m2

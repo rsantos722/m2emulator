@@ -12,7 +12,7 @@ u32 BuildRawSysConf(HardwareProfile profile, VideoStandard video_standard, u32 b
     // Audio: BG_AUDIO_CONFIG_ASAHI (0 << 29), Language: US English (0), Encoder: 3DO DENC (0).
     u32 decoded = 0;
     switch (profile) {
-        case HardwareProfile::ConsumerFZ35S:
+        case HardwareProfile::FZ35S:
             decoded |= (0U << 15U);  // SYSINFO_SYSTYPE_PLAYER
             break;
         case HardwareProfile::DevKit16MB:

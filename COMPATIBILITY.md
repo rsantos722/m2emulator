@@ -19,17 +19,17 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Title | Profile | Status | Notes |
 | --- | --- | --- | --- |
-| Portfolio OS SDK Debug Flash Boot ROM (`ROM.m2.flash.debug`) | `ConsumerFZ35S` / `DevKit16MB` | `Boots` | |
-| Panasonic FZ-35S Boot ROM | `ConsumerFZ35S` | `Boots` | |
+| Portfolio OS SDK Debug Flash Boot ROM (`ROM.m2.flash.debug`) | `FZ35S` / `DevKit16MB` | `Boots` | |
+| Panasonic FZ-35S Boot ROM | `FZ35S` | `Boots` | |
 | Panasonic FZ-21S / FZ-21S1 Boot ROM | `KioskM2X` | `Boots` | |
 | Konami M2 Boot ROMs (`BOOTROM.8Q`) | `KonamiArcade` | `Boots` | |
-| Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `ConsumerFZ35S` | `Boots` | |
-| Portfolio OS (other v2.7 / v3.0 / v3.1 builds) — Kernel & Shell | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | |
-| Portfolio OS — Storage Manager (`StorageManager`) | `ConsumerFZ35S` | `Playable` | |
-| Portfolio OS — Eject Disk (`EjectDisk`) | `ConsumerFZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
-| Portfolio OS — pForth (`pforth`) | `ConsumerFZ35S` | `Playable` | |
-| Portfolio OS — BattClock (`clock`) | `ConsumerFZ35S` | `Playable` | |
-| Portfolio OS — Storage Card (`storagecard.driver`) | `ConsumerFZ35S` | `Playable` | |
+| Portfolio OS SDK test disc (`test.cdrom.image`, kernel V33.9) | `FZ35S` | `Boots` | |
+| Portfolio OS (v3.0 / v3.1 builds) — Kernel & Shell | `FZ35S` / `DevKit16MB` | `Nothing` | |
+| Portfolio OS — Storage Manager (`StorageManager`) | `FZ35S` | `Playable` | |
+| Portfolio OS — Eject Disk (`EjectDisk`) | `FZ35S` / `DevKit16MB` | `Nothing` | Built-in ROM app |
+| Portfolio OS — pForth (`pforth`) | `FZ35S` | `Playable` | |
+| Portfolio OS — BattClock (`clock`) | `FZ35S` | `Playable` | |
+| Portfolio OS — Storage Card (`storagecard.driver`) | `FZ35S` | `Playable` | |
 
 ---
 
@@ -48,10 +48,9 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Tobe! Polystars | `ver JAA` (`623JAA02`) | 1997 | `KonamiArcade` | `In-Game` | |
 | Total Vice | `ver EBA` (`639EBA01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun |
 | Total Vice | `ver EAC` (`639EAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, EAC EEPROM |
-| Total Vice | `ver EAD` (`639EAD01`) | 1997 | `KonamiArcade` | `Nothing` | Lightgun |
 | Total Vice | `ver JAD` (`639JAD01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video, JAD EEPROM |
 | Total Vice | `ver AAB` (`639AAB01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, AAB EEPROM |
-| Total Vice | `ver AAC` (`639AAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, AAB EEPROM |
+| Total Vice | `ver AAC` (`639AAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, AAC EEPROM |
 | Total Vice | `ver UAC` (`639UAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, UAC EEPROM |
 
 ---
@@ -60,14 +59,14 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Title | Build / Notes | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
-| IMSA presents World Championship Racing | Prototype (`v2.21`) | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | Requires 16 MiB SDRAM for multiprocessor racing |
+| IMSA presents World Championship Racing | Prototype (`v2.21`) | `FZ35S` / `DevKit16MB` | `In-Game` | Requires 16 MiB SDRAM for multiprocessor racing |
 | Tobe! Polystars | `poly-wip4` | `DevKit16MB` | `Boots` | SDK flash ROM loader ABI mismatch with OS 32.3 |
-| Tobe! Polystars | `poly-wip4` | `ConsumerFZ35S` | `In-Game` | Silent audio (disc sound module has playback stubs) |
-| Battle Tryst (FZ-35S) | `btltryst_fz35_01` | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM |
-| shooter2d | Companion 2D shooter demo | `ConsumerFZ35S` / `DevKit16MB` | `In-Game` | |
-| Ironblood | `IB_RUNTIME.ISO` | `ConsumerFZ35S` | `In-Game` | |
-| Ironblood | `IB_JOHN_RUNTIME2.ISO` | `ConsumerFZ35S` | `In-Game` | |
-| M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `ConsumerFZ35S` | `In-Game` | Guest bug (not emulator): OS 32.3 TE driver frees task-owned timers on demo exit while keeping dangling pointers, corrupting the guest heap after *Mirror Car* causing a freeze |
+| Tobe! Polystars | `poly-wip4` | `FZ35S` | `In-Game` | Silent audio (disc sound module has playback stubs) |
+| Battle Tryst (FZ-35S) | `btltryst_fz35_01` | `FZ35S` | `In-Game` | Requires 16 MiB SDRAM |
+| shooter2d | Companion 2D shooter demo | `FZ35S` / `DevKit16MB` | `In-Game` | |
+| Ironblood | `IB_RUNTIME.ISO` | `FZ35S` | `In-Game` | |
+| Ironblood | `IB_JOHN_RUNTIME2.ISO` | `FZ35S` | `In-Game` | |
+| M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `FZ35S` | `In-Game` | Guest bug (not emulator): OS 32.3 TE driver frees task-owned timers on demo exit while keeping dangling pointers, corrupting the guest heap after *Mirror Car* causing a freeze |
 
 ---
 
@@ -75,15 +74,12 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 | Title | Version / Discs | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
-| Pon Pon Land M2 Vol. 1 | 1 disc | `ConsumerFZ35S` / `KioskM2X` | `In-Game` | |
-| vizHouse | v1.01 (2002-03-25) | `ConsumerFZ35S` / `KioskM2X` | `In-Game` | 16 MiB SDRAM. Floppy plans require FZ-35S SRAM and SuperDisk. |
-| General Motors — Cadillac | `v1.0`, `v2003.5` | `KioskM2X` | `Nothing` | Dealership kiosk |
-| General Motors — Chevrolet Truck | `v2.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
-| General Motors — GMC | `v1.0`, `v2003.5` (Discs 1 & 2) | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM and an IDE hard disk |
-| General Motors — Pontiac | `v2002.12` (Discs 1 & 2) | `ConsumerFZ35S` | `In-Game` | Requires 16 MiB SDRAM and an IDE hard disk |
-| General Motors — OnStar | `v1.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
-| General Motors — Service Tips | `v1.0` | `KioskM2X` | `Nothing` | Dealership kiosk |
-| IBC Reformatting Disk | Utility disc | `KioskM2X` | `Nothing` | Kiosk formatting utility |
+| Pon Pon Land M2 Vol. 1 | 1 disc | `FZ35S` / `KioskM2X` | `In-Game` | |
+| vizHouse | v1.01 (2002-03-25) | `FZ35S` / `KioskM2X` | `In-Game` | 16 MiB SDRAM. Floppy plans require FZ-35S SRAM and SuperDisk. |
+| General Motors — Cadillac | `v2003.5` | `FZ35S` | `Nothing` | Dealership kiosk |
+| General Motors — Chevrolet Truck | `v2.0` | `FZ35S` | `Nothing` | Dealership kiosk |
+| General Motors — GMC | `v2003.5` (Discs 1 & 2) | `FZ35S` | `In-Game` | Requires 16 MiB SDRAM and an IDE hard disk |
+| General Motors — Pontiac | `v2002.12` (Discs 1 & 2) | `FZ35S` | `In-Game` | Requires 16 MiB SDRAM and an IDE hard disk |
 
 ---
 

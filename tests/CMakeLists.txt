@@ -41,14 +41,14 @@ m2_add_unit_test(test_batt_storage test_batt_storage.cpp)
 m2_add_unit_test(test_persistent_memory test_persistent_memory.cpp)
 
 if(TARGET m2emu AND NOT CMAKE_CROSSCOMPILING)
-  add_test(NAME test_sdl_persistence
+  add_test(NAME test_gui_persistence
     COMMAND ${CMAKE_COMMAND}
       -DEMU=$<TARGET_FILE:m2emu>
-      -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/sdl-persistence
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/test_sdl_persistence.cmake
+      -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/gui-persistence
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/test_gui_persistence.cmake
   )
-  set_tests_properties(test_sdl_persistence PROPERTIES
-    ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
+  set_tests_properties(test_gui_persistence PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy"
   )
 endif()
 
@@ -61,3 +61,17 @@ target_include_directories(test_chd SYSTEM PRIVATE "${libchdr_SOURCE_DIR}/deps/m
 
 m2_add_unit_test(test_media_peripherals test_media_peripherals.cpp)
 m2_add_unit_test(test_cdrdao_toc test_cdrdao_toc.cpp)
+
+function(m2_add_frontend_test name source)
+  add_executable(${name} ${source})
+  target_link_libraries(${name} PRIVATE m2frontend m2_project_options)
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+m2_add_frontend_test(test_frontend_config test_frontend_config.cpp)
+
+m2_add_frontend_test(test_frontend_library test_frontend_library.cpp)
+
+m2_add_frontend_test(test_frontend_db_and_zip test_frontend_db_and_zip.cpp)
+target_compile_definitions(test_frontend_db_and_zip PRIVATE M2_TEST_SOFTWARE_DB="${PROJECT_SOURCE_DIR}/data/software_db.json")
+
+m2_add_frontend_test(test_frontend_input_console test_frontend_input_console.cpp)

@@ -13,8 +13,9 @@
 #include <vector>
 
 #include "m2/machine/machine.h"
-#include "m2/media/boot_rom.h"
+#include "zip_rom.h"
 #include "../frontend/konami.h"
+#include "../frontend/config.h"
 #include "../frontend/persistent_memory.h"
 
 namespace {
@@ -23,9 +24,10 @@ void PrintUsage() {
     std::cout
         << "m2emu-cli " << M2EMU_VERSION << " (headless 3DO M2/M2X emulator runner)\n"
         << "Usage: m2emu-cli [options]\n"
-        << "  --profile <consumer|devkit|konami|kiosk>  Hardware profile (default: consumer)\n"
+        << "  --config <path.json>                      Load shared launch profile (CLI flags override)\n"
+        << "  --profile <fz35s|devkit|konami|kiosk>  Hardware profile (default: fz35s)\n"
         << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
-        << "  --rom <path>                              Path to Boot ROM image (1-2 MiB)\n"
+        << "  --rom <path>                              Boot ROM image or MAME ZIP set\n"
         << "  --disc <path>                             ISO-2048, BIN/CUE, CDRDAO TOC, or CHD disc image\n"
         << "  --hard-disk <path>                        Writable FZ-35S IDE disk image\n"
         << "  --floppy <path>                           Writable FZ-35S SuperDisk floppy image (1440 KiB)\n"
@@ -49,8 +51,8 @@ void PrintUsage() {
         << "      Zero-based frames, default duration 1. Use 640x240 or 512x384 beam pixels.\n"
         << "      Negative coordinates aim off-screen, and the last active pulse wins.\n"
         << "  --pads <1-8>                             Number of daisy-chained Control Pads\n"
-        << "  --flightstick                             Connect a centered consumer flightstick\n"
-        << "  --lightgun                                Connect a consumer lightgun (no beam hit)\n"
+        << "  --flightstick                             Connect a centered flightstick\n"
+        << "  --lightgun                                Connect a lightgun (no beam hit)\n"
         << "  --mouse                                   Connect a Control Port mouse\n"
         << "  --mouse-input <frame>:<dx>:<dy>:<buttons>  Move and set buttons (8 left, 4 middle, 2 right, 0 released)\n"
         << "  --eject-disc <frame>                      Eject at a zero-based frame (repeatable)\n"
@@ -67,7 +69,7 @@ void PrintUsage() {
 
 bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {
     if (text == "consumer" || text == "fz35s") {
-        out = m2::HardwareProfile::ConsumerFZ35S;
+        out = m2::HardwareProfile::FZ35S;
         return true;
     }
     if (text == "devkit") {
@@ -78,7 +80,7 @@ bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {
         out = m2::HardwareProfile::KonamiArcade;
         return true;
     }
-    if (text == "kiosk" || text == "m2x") {
+    if (text == "kiosk" || text == "m2x" || text == "fz21s") {
         out = m2::HardwareProfile::KioskM2X;
         return true;
     }
@@ -176,6 +178,15 @@ bool ParseInput(std::string_view text, InputPulse& out) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    m2::frontend::GlobalSettings global_settings;
+    std::vector<std::string> expanded_arguments;
+    std::string config_error;
+    if (!m2::frontend::ExpandConfigArguments(argc, argv, global_settings, expanded_arguments, config_error)) {
+        std::cerr << config_error << '\n'; return EXIT_FAILURE;
+    }
+    std::vector<char*> expanded_argv;
+    for (auto& arg : expanded_arguments) expanded_argv.push_back(arg.data());
+    argc = static_cast<int>(expanded_argv.size()); argv = expanded_argv.data();
     m2::MachineConfig config{};
     bool arcade_hires = false, arcade_dips_set = false;
     unsigned arcade_dips = 0xff;
@@ -268,7 +279,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (arg == "--flightstick") { flightstick = true; continue; }
-        if (arg == "--lightgun") { lightgun = true; continue; }
+        if (arg == "--lightgun" || arg == "--consumer-lightgun") { lightgun = true; continue; }
         if (arg == "--pads" && i + 1 < argc) {
             const std::string_view value(argv[++i]);
             const auto result = std::from_chars(value.data(), value.data() + value.size(), pad_count);
@@ -279,8 +290,8 @@ int main(int argc, char** argv) {
         }
         if (arg == "--disc" && (i + 1) < argc) { disc_path = argv[++i]; continue; }
         if (arg == "--hard-disk" && (i + 1) < argc) { hard_disk_path = argv[++i]; continue; }
-        if (arg == "--floppy" && (i + 1) < argc) { floppy_path = argv[++i]; continue; }
-        if (arg == "--sram-disk" && (i + 1) < argc) { persistent_memory.sram_disk_path = argv[++i]; continue; }
+        if ((arg == "--floppy" || arg == "--superdisk") && (i + 1) < argc) { floppy_path = argv[++i]; continue; }
+        if ((arg == "--sram-disk" || arg == "--sram") && (i + 1) < argc) { persistent_memory.sram_disk_path = argv[++i]; continue; }
         if (arg == "--dbinfo" && (i + 1) < argc) {
             dbinfo_path = argv[++i];
             continue;
@@ -348,6 +359,10 @@ int main(int argc, char** argv) {
         std::cerr << "Arcade DIP options require --profile konami\n";
         return EXIT_FAILURE;
     }
+    if (config.profile == m2::HardwareProfile::KonamiArcade && rom_path.empty() && !disc_path.empty()) {
+        std::cerr << "Konami disc boot requires a boot ROM; pass --rom or configure a ROM folder\n";
+        return EXIT_FAILURE;
+    }
     m2::Machine machine(config);
     if (arcade_hires || arcade_dips_set)
         machine.SetArcadeDips(static_cast<m2::u8>(arcade_dips), !arcade_hires);
@@ -378,13 +393,13 @@ int main(int argc, char** argv) {
         machine.SystemCde().SetDiagPortConnected(true);
     }
 
+    std::vector<m2::u8> extracted_ymz;
     if (!rom_path.empty()) {
-        const auto rom = m2::LoadBootRomFile(rom_path);
-        if (!rom.ok) {
-            std::cerr << rom.error << "\n";
-            return EXIT_FAILURE;
+        std::vector<m2::u8> boot; std::string error;
+        if (!m2::frontend::LoadBootRomAsset(rom_path,boot,extracted_ymz,error)) {
+            std::cerr << error << "\n"; return EXIT_FAILURE;
         }
-        machine.LoadBootRom(rom.bytes);
+        machine.LoadBootRom(boot);
     }
 
     if (!dbinfo_path.empty()) {
@@ -419,7 +434,7 @@ int main(int argc, char** argv) {
         machine.SetHostFsRoot(remote_path);
     }
     if (!persistent_memory.Load(machine)) return EXIT_FAILURE;
-    if (!m2::frontend::LoadYmzRom(machine, ymz_rom_path)) return EXIT_FAILURE;
+    if (!m2::frontend::LoadYmzRom(machine, ymz_rom_path, extracted_ymz)) return EXIT_FAILURE;
     for (auto& command : commands) machine.QueueConsoleCommand(std::move(command));
     if (trace_mmio) {
         machine.Bus().SetMmioTraceCallback(

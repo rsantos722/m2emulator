@@ -15,11 +15,11 @@
     } while (0)
 
 int main() {
-    // Consumer FZ-35S profile (8 MiB, Dual CPU)
+    // FZ-35S profile (8 MiB, Dual CPU)
     {
-        m2::Machine machine(m2::MachineConfig{m2::HardwareProfile::ConsumerFZ35S});
+        m2::Machine machine(m2::MachineConfig{m2::HardwareProfile::FZ35S});
         CHECK(machine.Bus().Sdram().size() == m2::mem::kSdram8MiB);
-        CHECK(machine.Board().Name() == "Board::ConsumerFZ35S");
+        CHECK(machine.Board().Name() == "Board::FZ35S");
 
         // Big-endian SDRAM read/write
         machine.Bus().Write32(m2::mem::kSdramBase + 0x100U, 0xCAFEBABEU);
