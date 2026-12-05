@@ -147,10 +147,12 @@ const Controller* InputManager::Pad(unsigned port) const {
     return it == devices_.end() ? nullptr : &*it;
 }
 
-void InputManager::BeginCapture(BindingCell cell, bool append) {
+void InputManager::BeginCapture(BindingCell cell, CaptureKind kind, bool append) {
     capture_ = cell;
+    capture_kind_ = kind;
     append_ = append;
     axis_start_.clear();
+    if (kind == CaptureKind::Keyboard) return;
     for (const auto& device : devices_) {
         AxisStart axes{Instance(device), {}};
         const int count = device.gamepad ? SDL_GAMEPAD_AXIS_COUNT : SDL_GetNumJoystickAxes(device.joystick);
@@ -179,15 +181,15 @@ void InputManager::Captured(BindingCell cell, bool keyboard, const std::string& 
 bool InputManager::ProcessEvent(const SDL_Event& event) {
     if (!open || !capture_) return false;
     const auto cell = *capture_;
-    const bool analog = IsAxis(cell.group, cell.row);
+    const auto kind = capture_kind_;
     if (event.type == SDL_EVENT_KEY_DOWN) {
         if (event.key.scancode == SDL_SCANCODE_ESCAPE) CancelCapture();
-        // Analog controls (aim, flightstick axes) only take controller axes or the mouse.
-        else if (!analog && !event.key.repeat && event.key.scancode != SDL_SCANCODE_UNKNOWN)
+        else if (kind == CaptureKind::Keyboard && !event.key.repeat && event.key.scancode != SDL_SCANCODE_UNKNOWN)
             Captured(cell, true, SDL_GetScancodeName(event.key.scancode));
         return true;
     }
     if (event.type == SDL_EVENT_KEY_UP) return true;
+    if (kind == CaptureKind::Keyboard) return false;
 
     const bool mapped = event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION || event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
     SDL_JoystickID id;
@@ -216,7 +218,7 @@ bool InputManager::ProcessEvent(const SDL_Event& event) {
         } else {
             Captured(cell, false, std::string("Raw axis:") + direction + std::to_string(axis));
         }
-    } else if (!analog) {
+    } else if (kind == CaptureKind::Controller) {
         if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             if (const auto* name = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(event.gbutton.button)))
                 Captured(cell, false, name);

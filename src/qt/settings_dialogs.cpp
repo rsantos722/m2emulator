@@ -1,30 +1,49 @@
 #include "shell.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStyle>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <filesystem>
 #include <sstream>
 
 namespace m2::qt {
 namespace {
+const QString rom_filter = "ROM images (*.bin *.rom *.flash *.zip);;All files (*)";
+const QString disc_filter = "Disc images (*.iso *.cue *.toc *.chd);;All files (*)";
+const QString disk_filter = "Disk images (*.img *.hdd *.fdd *.raw);;All files (*)";
+
+struct PathOptions {
+    bool folder = false;
+    bool save = false;
+    bool validate_exists = false;
+    QString filter;
+    QString placeholder;
+    std::function<void()> create;
+};
+
 class Form {
 public:
     explicit Form(QFormLayout* layout) : layout_(layout) {}
 
-    void Text(QString label, std::string& value) {
+    QWidget* Text(const QString& label, std::string& value) {
         auto* edit = new QLineEdit;
         layout_->addRow(label, edit);
         QObject::connect(edit, &QLineEdit::textChanged, edit, [&value](const QString& text) {
@@ -34,41 +53,64 @@ public:
             const QSignalBlocker blocker(edit);
             edit->setText(QString::fromStdString(value));
         });
+        return edit;
     }
 
-    void Path(const QString& label, std::string& value, bool folder = false, bool save = false,
-              std::function<void()> create = {}) {
+    QWidget* Path(const QString& label, std::string& value, PathOptions opts = {}) {
         auto* row = new QWidget;
         auto* layout = new QHBoxLayout(row);
         layout->setContentsMargins(0, 0, 0, 0);
         auto* edit = new QLineEdit;
+        edit->setClearButtonEnabled(true);
+        if (!opts.placeholder.isEmpty()) edit->setPlaceholderText(opts.placeholder);
         auto* browse = new QPushButton("Browse…");
         layout->addWidget(edit, 1);
         layout->addWidget(browse);
-        if (create) {
+
+        QAction* warn = nullptr;
+        if (opts.validate_exists) {
+            warn = edit->addAction(edit->style()->standardIcon(QStyle::SP_MessageBoxWarning), QLineEdit::TrailingPosition);
+            warn->setToolTip("Not found");
+            warn->setVisible(false);
+        }
+        const auto sync_warn = [warn, folder = opts.folder](const std::string& path) {
+            if (!warn) return;
+            if (path.empty()) { warn->setVisible(false); return; }
+            std::error_code ec;
+            const bool ok = folder ? std::filesystem::is_directory(path, ec) : std::filesystem::is_regular_file(path, ec);
+            warn->setVisible(!ok);
+        };
+
+        if (opts.create) {
             auto* blank = new QPushButton("Create…");
             layout->addWidget(blank);
-            QObject::connect(blank, &QPushButton::clicked, blank, [this, create] { create(); Refresh(); });
+            QObject::connect(blank, &QPushButton::clicked, blank, [this, create = std::move(opts.create)] {
+                create();
+                Refresh();
+            });
         }
         layout_->addRow(label, row);
-        QObject::connect(edit, &QLineEdit::textChanged, row, [&value](const QString& text) {
+        QObject::connect(edit, &QLineEdit::textChanged, row, [&value, sync_warn](const QString& text) {
             value = text.toStdString();
+            sync_warn(value);
         });
-        QObject::connect(browse, &QPushButton::clicked, row, [=] {
+        QObject::connect(browse, &QPushButton::clicked, row, [row, edit, label, folder = opts.folder, save = opts.save, filter = opts.filter] {
             const auto start = edit->text();
             QString path;
             if (folder) path = QFileDialog::getExistingDirectory(row, label, start);
-            else if (save) path = QFileDialog::getSaveFileName(row, label, start);
-            else path = QFileDialog::getOpenFileName(row, label, start);
+            else if (save) path = QFileDialog::getSaveFileName(row, label, start, filter);
+            else path = QFileDialog::getOpenFileName(row, label, start, filter);
             if (!path.isEmpty()) edit->setText(path);
         });
-        refresh_.push_back([edit, &value] {
+        refresh_.push_back([edit, &value, sync_warn] {
             const QSignalBlocker blocker(edit);
             edit->setText(QString::fromStdString(value));
+            sync_warn(value);
         });
+        return row;
     }
 
-    void Check(const QString& label, bool& value) {
+    QWidget* Check(const QString& label, bool& value) {
         auto* box = new QCheckBox(label);
         layout_->addRow(box);
         QObject::connect(box, &QCheckBox::toggled, box, [&value](bool checked) { value = checked; });
@@ -76,9 +118,10 @@ public:
             const QSignalBlocker blocker(box);
             box->setChecked(value);
         });
+        return box;
     }
 
-    void Number(const QString& label, int& value, int min, int max, bool hex = false) {
+    QWidget* Number(const QString& label, int& value, int min, int max, bool hex = false) {
         auto* spin = new QSpinBox;
         spin->setRange(min, max);
         if (hex) { spin->setDisplayIntegerBase(16); spin->setPrefix("0x"); }
@@ -88,21 +131,23 @@ public:
             const QSignalBlocker blocker(spin);
             spin->setValue(value);
         });
+        return spin;
     }
 
-    void Choice(const QString& label, const QStringList& items,
-                std::function<int()> selection, std::function<void(int)> change) {
+    QWidget* Choice(const QString& label, const QStringList& items,
+                    std::function<int()> selection, std::function<void(int)> change) {
         auto* box = new QComboBox;
         box->addItems(items);
         layout_->addRow(label, box);
         QObject::connect(box, &QComboBox::currentIndexChanged, box, std::move(change));
-        refresh_.push_back([box, selection] {
+        refresh_.push_back([box, selection = std::move(selection)] {
             const QSignalBlocker blocker(box);
             box->setCurrentIndex(selection());
         });
+        return box;
     }
 
-    void Commands(std::vector<std::string>& commands) {
+    QWidget* Commands(std::vector<std::string>& commands) {
         auto* edit = new QPlainTextEdit;
         edit->setMaximumHeight(92);
         layout_->addRow("Startup commands", edit);
@@ -117,6 +162,11 @@ public:
             const QSignalBlocker blocker(edit);
             edit->setPlainText(lines.join('\n'));
         });
+        return edit;
+    }
+
+    void SetRowVisible(QWidget* field, bool visible) {
+        layout_->setRowVisible(field, visible);
     }
 
     void Refresh() const {
@@ -135,48 +185,79 @@ QFormLayout* Tab(QTabWidget* tabs, const QString& label) {
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     return form;
 }
+
+QString MeaningfulNote(const frontend::SoftwareEntry* advisory) {
+    if (!advisory) return {};
+    const auto trimmed = QString::fromStdString(advisory->notes).trimmed();
+    if (trimmed.isEmpty() || trimmed == ".") return {};
+    return trimmed;
+}
 }
 
-bool EditGlobalSettings(QWidget* parent, frontend::GlobalSettings& global) {
+bool EditGlobalSettings(QWidget* parent, frontend::GlobalSettings& global, int initial_tab) {
     auto draft = global;
     QDialog dialog(parent);
     dialog.setWindowTitle("Settings");
-    dialog.resize(640, 400);
+    dialog.resize(620, 380);
     auto* layout = new QVBoxLayout(&dialog);
     auto* tabs = new QTabWidget;
     layout->addWidget(tabs);
-    Form firmware(Tab(tabs, "Firmware"));
-    firmware.Path("FZ-35S", draft.fz35s_rom);
-    firmware.Path("FZ-21S", draft.fz21s_rom);
-    firmware.Path("DevKit ROM", draft.devkit_rom);
-    firmware.Path("DebuggerInfo", draft.devkit_dbinfo);
-    firmware.Path("Konami ROMs folder", draft.konami_roms_dir, true);
 
-    auto* library = Tab(tabs, "Game List");
+    Form firmware(Tab(tabs, "Firmware"));
+    firmware.Path("FZ-35S Boot ROM", draft.fz35s_rom, {.validate_exists = true, .filter = rom_filter});
+    firmware.Path("FZ-21S Boot ROM", draft.fz21s_rom, {.validate_exists = true, .filter = rom_filter});
+    firmware.Path("DevKit Boot ROM", draft.devkit_rom, {.validate_exists = true, .filter = rom_filter});
+    firmware.Path("DevKit DebuggerInfo", draft.devkit_dbinfo, {.validate_exists = true});
+    firmware.Path("Konami ROMs Folder", draft.konami_roms_dir, {.folder = true, .validate_exists = true});
+
+    auto* folders_page = new QWidget;
+    tabs->addTab(folders_page, "Folders");
+    auto* folders_layout = new QVBoxLayout(folders_page);
     auto* folders = new QListWidget;
     for (const auto& dir : draft.library_dirs) folders->addItem(QString::fromStdString(dir));
-    library->addRow("Game folders", folders);
-    auto* add = new QPushButton("Add Folder…");
-    auto* remove = new QPushButton("Remove Folder");
-    library->addRow(add, remove);
+    folders_layout->addWidget(folders, 1);
+    auto* folder_buttons = new QHBoxLayout;
+    auto* add = new QPushButton("Add…");
+    auto* remove = new QPushButton("Remove");
+    remove->setEnabled(false);
+    folder_buttons->addWidget(add);
+    folder_buttons->addWidget(remove);
+    folder_buttons->addStretch();
+    folders_layout->addLayout(folder_buttons);
+    const auto remove_selected = [folders] {
+        delete folders->takeItem(folders->currentRow());
+    };
+    QObject::connect(folders, &QListWidget::currentRowChanged, remove, [remove](int row) {
+        remove->setEnabled(row >= 0);
+    });
     QObject::connect(add, &QPushButton::clicked, &dialog, [&] {
         const auto path = QFileDialog::getExistingDirectory(&dialog, "Add Game Folder");
         if (!path.isEmpty() && folders->findItems(path, Qt::MatchExactly).isEmpty()) folders->addItem(path);
     });
-    QObject::connect(remove, &QPushButton::clicked, &dialog, [folders] { delete folders->takeItem(folders->currentRow()); });
-    Form storage(Tab(tabs, "Saves"));
-    storage.Path("Saves folder", draft.saves_dir, true);
-    storage.Check("Separate saves for each title", draft.isolate_saves_per_title);
-    Form display(Tab(tabs, "Interface"));
-    display.Check("Hide menu and toolbar in fullscreen", draft.auto_hide_menu_in_fullscreen);
+    QObject::connect(remove, &QPushButton::clicked, &dialog, remove_selected);
+    auto* del_shortcut = new QShortcut(QKeySequence::Delete, folders);
+    QObject::connect(del_shortcut, &QShortcut::activated, &dialog, remove_selected);
+    auto* bs_shortcut = new QShortcut(QKeySequence(Qt::Key_Backspace), folders);
+    QObject::connect(bs_shortcut, &QShortcut::activated, &dialog, remove_selected);
+
+    Form general(Tab(tabs, "General"));
+    general.Path("Saves Folder", draft.saves_dir, {.folder = true, .placeholder = "Default"});
+    general.Check("Separate saves per game", draft.isolate_saves_per_title);
+    general.Choice("Window Scale", {"1×", "2×", "3×", "4×"},
+        [&] { return std::clamp(draft.scale, 1, 4) - 1; },
+        [&](int index) { draft.scale = index + 1; });
+    general.Check("Keep aspect ratio", draft.keep_aspect);
+    general.Check("Integer scaling", draft.integer_scale);
+    general.Check("Hide interface in fullscreen", draft.auto_hide_menu_in_fullscreen);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
     layout->addWidget(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
     firmware.Refresh();
-    storage.Refresh();
-    display.Refresh();
+    general.Refresh();
+    tabs->setCurrentIndex(std::clamp(initial_tab, 0, tabs->count() - 1));
     if (dialog.exec() != QDialog::Accepted) return false;
     draft.library_dirs.clear();
     for (int i = 0; i < folders->count(); ++i) draft.library_dirs.push_back(folders->item(i)->text().toStdString());
@@ -186,78 +267,148 @@ bool EditGlobalSettings(QWidget* parent, frontend::GlobalSettings& global) {
 
 MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::string* profileName,
                         const frontend::GlobalSettings& global, const frontend::SoftwareEntry* advisory,
-                        const frontend::LaunchConfig& recommended, bool stopped) {
+                        const frontend::LaunchConfig& recommended, bool stopped, int initial_tab) {
     using namespace frontend;
     auto draft = launch;
     auto name = profileName ? *profileName : std::string{};
     QDialog dialog(parent);
     dialog.setWindowTitle(profileName ? QString("Custom System")
-        : advisory ? QString("Game Configuration · %1").arg(QString::fromStdString(advisory->title)) : QString("Game Configuration"));
-    dialog.resize(680, 430);
+        : advisory ? QString::fromUtf8("Properties — %1").arg(QString::fromStdString(advisory->title))
+                   : QString("Properties"));
+    dialog.resize(640, 420);
     auto* layout = new QVBoxLayout(&dialog);
-    if (advisory && !advisory->notes.empty()) {
-        auto* notes = new QLabel(QString::fromStdString(advisory->notes));
-        notes->setWordWrap(true);
-        notes->setTextFormat(Qt::PlainText);
-        layout->addWidget(notes);
+
+    if (const auto note = MeaningfulNote(advisory); !note.isEmpty()) {
+        auto* label = new QLabel(note);
+        label->setWordWrap(true);
+        label->setTextFormat(Qt::PlainText);
+        layout->addWidget(label);
     }
+
     auto* tabs = new QTabWidget;
     layout->addWidget(tabs);
     Form system(Tab(tabs, "System"));
     Form media(Tab(tabs, "Media"));
-    Form files(Tab(tabs, "Saves"));
-    Form arcade(Tab(tabs, "Konami"));
-    const auto refresh = [&] { system.Refresh(); media.Refresh(); files.Refresh(); arcade.Refresh(); };
+    Form saves(Tab(tabs, "Saves"));
+
+    QWidget* dbinfo_row = nullptr;
+    QWidget* diag_row = nullptr;
+    QWidget* cmds_row = nullptr;
+    QWidget* ymz_row = nullptr;
+    QWidget* dips_row = nullptr;
+    QWidget* hires_row = nullptr;
+    QWidget* hdd_row = nullptr;
+    QWidget* superdisk_row = nullptr;
+    QWidget* remote_row = nullptr;
+    QWidget* nvram_row = nullptr;
+    QWidget* sram_row = nullptr;
+    QWidget* card_row = nullptr;
+    QWidget* card_rom_row = nullptr;
+    QWidget* eeprom_row = nullptr;
+    QWidget* timekeeper_row = nullptr;
+
+    const auto sync_visibility = [&] {
+        const bool konami = draft.preset == HardwarePreset::KonamiArcade;
+        const bool fz35s = draft.preset == HardwarePreset::FZ35S;
+        system.SetRowVisible(dbinfo_row, !konami);
+        system.SetRowVisible(diag_row, !konami);
+        system.SetRowVisible(cmds_row, !konami);
+        system.SetRowVisible(ymz_row, konami);
+        system.SetRowVisible(dips_row, konami);
+        system.SetRowVisible(hires_row, konami);
+        media.SetRowVisible(hdd_row, !konami);
+        media.SetRowVisible(superdisk_row, !konami);
+        media.SetRowVisible(remote_row, !konami);
+        saves.SetRowVisible(nvram_row, !konami);
+        saves.SetRowVisible(sram_row, fz35s);
+        saves.SetRowVisible(card_row, !konami);
+        saves.SetRowVisible(card_rom_row, !konami);
+        saves.SetRowVisible(eeprom_row, konami);
+        saves.SetRowVisible(timekeeper_row, konami);
+    };
+    const auto refresh = [&] {
+        system.Refresh();
+        media.Refresh();
+        saves.Refresh();
+        sync_visibility();
+    };
+
+    const auto resolve_default_rom = [&](const LaunchConfig& cfg) -> std::string {
+        auto def = ResolveLaunchConfig(global, cfg.preset).boot_rom;
+        if (cfg.preset == HardwarePreset::KonamiArcade && def.empty() && !cfg.disc_path.empty()) {
+            MediaFingerprint mf;
+            mf.path = cfg.disc_path;
+            const auto set = advisory && !advisory->arcade_rom_set.empty()
+                ? advisory->arcade_rom_set : mf.path.stem().string();
+            def = FindKonamiBootRom(global, mf, set, advisory ? advisory->boot_rom_set : std::string{}).string();
+        }
+        return def;
+    };
 
     if (profileName) system.Text("Name", name);
-    system.Choice("Hardware preset", {"FZ-35S", "FZ-21S", "DevKit 16 MB", "Konami"},
+    system.Choice("System", {"FZ-35S", "FZ-21S", "DevKit 16 MB", "Konami"},
         [&] { return static_cast<int>(draft.preset); }, [&](int i) {
-            const auto defaults = ResolveLaunchConfig(global, static_cast<HardwarePreset>(i));
+            const auto preset = static_cast<HardwarePreset>(i);
+            const auto defaults = ResolveLaunchConfig(global, preset);
             draft.preset = defaults.preset;
             draft.profile = defaults.profile;
-            draft.boot_rom = defaults.boot_rom;
+            draft.boot_rom = resolve_default_rom(draft);
             draft.dbinfo = defaults.dbinfo;
             draft.ram_mib = 0;
-            system.Refresh();
+            refresh();
         });
-    system.Path("Boot ROM", draft.boot_rom);
-    system.Path("DebuggerInfo", draft.dbinfo);
-    system.Choice("RAM", {"Preset default", "8 MiB", "16 MiB"},
+    system.Path("Boot ROM", draft.boot_rom, {.validate_exists = true, .filter = rom_filter, .placeholder = "Default"});
+    system.Choice("RAM", {"Default", "8 MiB", "16 MiB"},
         [&] { return draft.ram_mib / 8; }, [&](int i) { draft.ram_mib = i * 8; });
-    system.Check("Diagnostic terminal", draft.diag_port);
-    system.Commands(draft.startup_commands);
+    dbinfo_row = system.Path("DebuggerInfo", draft.dbinfo, {.validate_exists = true});
+    diag_row = system.Check("Diagnostic terminal", draft.diag_port);
+    cmds_row = system.Commands(draft.startup_commands);
+    ymz_row = system.Path("YMZ280B ROM", draft.ymz_rom_path, {.validate_exists = true, .filter = rom_filter});
+    dips_row = system.Number("JAMMA DIPs", draft.arcade_dips, 0, 255, true);
+    hires_row = system.Check("512×384 hi-res", draft.arcade_hires);
 
-    media.Path("Disc", draft.disc_path);
-    media.Path("IDE HDD", draft.hard_disk_path, false, false, [&] {
+    media.Path("Disc", draft.disc_path, {.validate_exists = true, .filter = disc_filter});
+    hdd_row = media.Path("IDE HDD", draft.hard_disk_path, {.validate_exists = true, .filter = disk_filter, .create = [&] {
         CreateBlankMedia(&dialog, false, draft.hard_disk_path);
-    });
-    media.Path("SuperDisk", draft.superdisk_path, false, false, [&] {
+    }});
+    superdisk_row = media.Path("SuperDisk", draft.superdisk_path, {.validate_exists = true, .filter = disk_filter, .create = [&] {
         CreateBlankMedia(&dialog, true, draft.superdisk_path);
-    });
-    media.Path("/remote folder", draft.remote_dir, true);
-    arcade.Number("JAMMA DIP byte", draft.arcade_dips, 0, 255, true);
-    arcade.Check("512 × 384 high resolution", draft.arcade_hires);
-    arcade.Path("YMZ280B ROM", draft.ymz_rom_path);
+    }});
+    remote_row = media.Path("/remote", draft.remote_dir, {.folder = true, .validate_exists = true});
 
-    files.Path("BattMem", draft.nvram_path, false, true);
-    files.Path("Storage card", draft.storage_card_path, false, true);
-    files.Path("Storage card ROM", draft.storage_card_rom_path);
-    files.Path("Board SRAM", draft.sram_path, false, true);
-    files.Path("93C46 EEPROM", draft.eeprom_path, false, true);
-    files.Path("Timekeeper", draft.timekeeper_path, false, true);
-    auto* saves_hint = new QLabel("Leave a field empty to keep it in the saves folder automatically.");
-    saves_hint->setWordWrap(true);
-    saves_hint->setEnabled(false);
-    static_cast<QFormLayout*>(tabs->widget(2)->layout())->insertRow(0, saves_hint);
+    nvram_row = saves.Path("BattMem", draft.nvram_path, {.save = true, .placeholder = "Automatic"});
+    sram_row = saves.Path("Board SRAM", draft.sram_path, {.save = true, .placeholder = "Automatic"});
+    card_row = saves.Path("Storage Card", draft.storage_card_path, {.save = true, .placeholder = "Automatic"});
+    card_rom_row = saves.Path("Storage Card ROM", draft.storage_card_rom_path, {.validate_exists = true, .filter = rom_filter});
+    eeprom_row = saves.Path("93C46 EEPROM", draft.eeprom_path, {.save = true, .placeholder = "Automatic"});
+    timekeeper_row = saves.Path("Timekeeper", draft.timekeeper_path, {.save = true, .placeholder = "Automatic"});
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    auto* reset = buttons->addButton(advisory ? "Reset to Recommended" : "Reset to Preset Defaults", QDialogButtonBox::ResetRole);
+    auto* reset = buttons->addButton("Reset", QDialogButtonBox::ResetRole);
     auto* boot = buttons->addButton(stopped ? "Save && Play" : "Save && Restart", QDialogButtonBox::ActionRole);
-    boot->setToolTip(stopped ? "Save these settings and start the title" : "Save these settings and hard reset the running title");
     layout->addWidget(buttons);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+
+    const auto validate = [&]() -> bool {
+        if (profileName && QString::fromStdString(name).trimmed().isEmpty()) {
+            tabs->setCurrentIndex(0);
+            QMessageBox::warning(&dialog, dialog.windowTitle(), "Enter a system name.");
+            return false;
+        }
+        if (draft.preset != HardwarePreset::KonamiArcade && !draft.hard_disk_path.empty() && !draft.superdisk_path.empty()) {
+            tabs->setCurrentIndex(1);
+            QMessageBox::warning(&dialog, dialog.windowTitle(), "IDE HDD and SuperDisk share one slot. Clear one to continue.");
+            return false;
+        }
+        return true;
+    };
+
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        if (validate()) dialog.accept();
+    });
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(boot, &QPushButton::clicked, &dialog, [&] { dialog.done(2); });
+    QObject::connect(boot, &QPushButton::clicked, &dialog, [&] {
+        if (validate()) dialog.done(2);
+    });
     QObject::connect(reset, &QPushButton::clicked, &dialog, [&] {
         if (advisory) draft = recommended;
         else {
@@ -269,11 +420,14 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
         }
         refresh();
     });
+
     refresh();
+    tabs->setCurrentIndex(std::clamp(initial_tab, 0, tabs->count() - 1));
     const int result = dialog.exec();
     if (result == QDialog::Rejected) return MachineEdit::Cancel;
+    if (draft.boot_rom.empty()) draft.boot_rom = resolve_default_rom(draft);
     launch = std::move(draft);
-    if (profileName) *profileName = std::move(name);
+    if (profileName) *profileName = QString::fromStdString(name).trimmed().toStdString();
     return result == 2 ? MachineEdit::Boot : MachineEdit::Save;
 }
 
@@ -286,7 +440,7 @@ bool CreateBlankMedia(QWidget* parent, bool superdisk, std::string& destination)
     auto* fields = new QFormLayout;
     layout->addLayout(fields);
     Form form(fields);
-    form.Path("Destination", path, false, true);
+    form.Path("File", path, {.save = true, .filter = disk_filter});
     if (!superdisk) form.Number("Size (MiB)", size, 1, 131072);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto* create = buttons->addButton("Create", QDialogButtonBox::AcceptRole);

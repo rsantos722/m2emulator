@@ -6,9 +6,12 @@
 #include <QMainWindow>
 
 class QAction;
+class QComboBox;
 class QDialog;
 class QLabel;
 class QLineEdit;
+class QPushButton;
+class QShortcut;
 class QStackedWidget;
 class QTableWidget;
 class QToolBar;
@@ -17,7 +20,7 @@ namespace m2::qt {
 
 class ImGuiPanel;
 class ControlsDialog;
-enum class Action { Stop, Boot, ApplyLive, HardReset, SoftReset, Step, Eject, Reinsert, Insert };
+enum class Action { Stop, Boot, ApplyLive, PauseChanged, HardReset, SoftReset, Step, Eject, Reinsert, Insert };
 enum class MachineEdit { Cancel, Save, Boot };
 
 class Shell : public QMainWindow {
@@ -36,12 +39,16 @@ public:
     std::function<bool(Action)> dispatch;
 
     void Toast(const std::string& text);
+    void ShowError(const std::string& text);
+    std::string ActiveTitle() const;
     void SetAdvisory(const frontend::MediaFingerprint&, bool restore_bindings = false);
     bool PrepareBoot();
     void MachineBooted();
     void MachineStopped();
     void SyncActions();
-    void OpenControls();
+    void TogglePause();
+    void ToggleUncapped();
+    void OpenControls(bool prefer_title_scope = false);
     void ToggleConsole();
     void ToggleFullscreen();
     void ToggleMenu();
@@ -56,6 +63,7 @@ protected:
     void keyPressEvent(QKeyEvent*) override;
     void dragEnterEvent(QDragEnterEvent*) override;
     void dropEvent(QDropEvent*) override;
+    bool eventFilter(QObject*, QEvent*) override;
 
 private:
     struct LibraryRow {
@@ -64,6 +72,7 @@ private:
         std::string region;
         std::optional<frontend::HardwarePreset> preset;
         std::string firmware_issue;
+        bool has_overrides = false;
     };
 
     QAction* AddAction(QMenu*, const QString&, std::function<void()>);
@@ -73,31 +82,38 @@ private:
     QWidget* BuildEmptyLibrary();
     void UpdateEmptyLibrary();
     const LibraryRow* SelectedRow() const;
-    void Play();
-    void GameConfig();
+    std::string RowKey(const LibraryRow&) const;
+    bool CloseControlsIfOpen();
+    void ClearSession();
+    bool LoadRowContext(const LibraryRow&);
+    bool EnsureFirmwareReady(const std::optional<frontend::MediaFingerprint>& media,
+                             const std::optional<frontend::CustomProfile>& profile);
+    void PlayOrPause();
+    void GameProperties();
     void SwapDisc();
     void ShowShortcuts();
     void ShowAbout();
     void Rescan();
-    void PopulateLibrary();
+    void PopulateLibrary(const std::string& select_key = {});
     void ChooseFolder();
     void ChooseMedia();
     void ResetLibraryRow();
     void OpenLibraryRow(bool properties);
+    void OpenRowControls();
     void OpenMedia(const std::filesystem::path&, bool properties = false);
     void NewProfile();
     void LoadProfileFile();
     void SaveProfileFile();
-    void GlobalSetup();
-    void ConfigureMachine();
+    void GlobalSetup(int initial_tab = 0);
+    void ConfigureMachine(int initial_tab = 0);
     void CreateMedia(bool superdisk);
-    void SaveGlobal();
+    void SaveGlobal(bool quiet = false);
     frontend::InputBindings InheritedInputBindings() const;
     bool SaveTitle();
     frontend::LaunchConfigOverrides StoredOverrides(bool sparse = true) const;
 
     std::vector<std::string> generated_paths_;
-    std::string title_id_, profile_name_, profile_id_;
+    std::string title_id_, profile_name_, profile_id_, media_display_name_;
     bool custom_ = false;
     bool confirm_close_ = false;
     std::optional<frontend::SoftwareEntry> advisory_;
@@ -110,25 +126,29 @@ private:
     QWidget* library_ = nullptr;
     QWidget* library_list_ = nullptr;
     QWidget* library_empty_ = nullptr;
-    QLabel* firmware_status_ = nullptr;
+    QLabel* empty_label_ = nullptr;
+    QPushButton* empty_secondary_ = nullptr;
     QToolBar* toolbar_ = nullptr;
-    QAction* play_action_ = nullptr;
-    QAction* game_config_action_ = nullptr;
+    QAction* play_pause_action_ = nullptr;
+    QAction* properties_action_ = nullptr;
+    QAction* save_profile_action_ = nullptr;
+    QAction* refresh_action_ = nullptr;
+    QShortcut* find_shortcut_ = nullptr;
     QLineEdit* search_ = nullptr;
+    QComboBox* system_filter_ = nullptr;
     QTableWidget* table_ = nullptr;
     ControlsDialog* controls_ = nullptr;
     QDialog* console_ = nullptr;
     ImGuiPanel* console_panel_ = nullptr;
-    QAction* pause_action_ = nullptr;
     QAction* step_action_ = nullptr;
     QAction* uncapped_action_ = nullptr;
     std::vector<QAction*> running_actions_;
 };
 
-bool EditGlobalSettings(QWidget*, frontend::GlobalSettings&);
+bool EditGlobalSettings(QWidget*, frontend::GlobalSettings&, int initial_tab = 0);
 MachineEdit EditMachine(QWidget*, frontend::LaunchConfig&, std::string* profileName,
                         const frontend::GlobalSettings&, const frontend::SoftwareEntry*,
-                        const frontend::LaunchConfig& recommended, bool stopped);
+                        const frontend::LaunchConfig& recommended, bool stopped, int initial_tab = 0);
 bool CreateBlankMedia(QWidget*, bool superdisk, std::string& destination);
 
 }

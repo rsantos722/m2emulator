@@ -18,6 +18,7 @@ struct Controller {
 
 class InputManager {
 public:
+    enum class CaptureKind { Keyboard, Controller, Axis };
     bool open = false;
     frontend::InputBindings shared_bindings;
     frontend::BindingOverrides profile_bindings;
@@ -45,12 +46,11 @@ private:
         std::vector<Sint16> values;
     };
 
-    // Listen for the next key or controller input for a control. The handler
-    // chooses the slot: keyboard or controller, replacing or added alongside.
-    void BeginCapture(BindingCell, bool append = false);
+    void BeginCapture(BindingCell, CaptureKind, bool append = false);
     void Captured(BindingCell, bool keyboard, const std::string& source);
     void SetBinding(BindingCell, const std::string&);
     std::function<void(BindingCell, bool keyboard, bool append, const std::string&)> on_capture_;
+    CaptureKind capture_kind_ = CaptureKind::Keyboard;
     bool append_ = false;
 
     std::vector<Controller> devices_;

@@ -71,7 +71,7 @@ void PrintUsage() {
         << "  --version                                 Print version and exit\n"
         << "  --help                                    Show this help\n"
         << "\nHotkeys:\n"
-        << "  Esc        Quit           F1         Pause / Resume\n"
+        << "  Esc        Exit fullscreen  F1         Pause / Resume\n"
         << "  F7         Eject disc    F8         Insert configured --disc image\n"
         << "  F2         Step 1 frame   Tab        Toggle uncapped speed\n"
         << "  F5         Hard reset     F6         Soft reset\n"
@@ -125,13 +125,12 @@ bool SaveFramebufferPpm(const m2::FramebufferView& fb, const std::filesystem::pa
     return static_cast<bool>(out);
 }
 
-std::string FormatTitle(std::string_view profile_name, double fps, m2::u64 frames, bool paused,
-                        bool uncapped) {
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), "m2emu %s — %.*s | %.1f fps | frame %llu%s%s",
-                  M2EMU_VERSION, static_cast<int>(profile_name.size()), profile_name.data(), fps,
-                  static_cast<unsigned long long>(frames), paused ? " [PAUSED]" : "",
-                  uncapped ? " [UNCAPPED]" : "");
+std::string FormatTitle(std::string_view title, double fps, bool paused, bool uncapped) {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "%.*s — m2emu | %.1f fps%s%s",
+                  static_cast<int>(title.size()), title.data(), fps,
+                  paused ? " [Paused]" : "",
+                  uncapped ? " [Uncapped]" : "");
     return std::string(buf);
 }
 
@@ -459,35 +458,35 @@ int main(int argc, char* argv[]) {
         if (!shell.PrepareBoot()) return false;
         // Stage an entire new machine. Failed loads leave the running machine intact.
         m2::MachineConfig next_config{};
-        if (!ParseProfile(launch.profile, next_config.profile)) { shell.Toast("Unknown hardware profile"); return false; }
+        if (!ParseProfile(launch.profile, next_config.profile)) { shell.ShowError("Unknown hardware profile"); return false; }
         if (launch.ram_mib) next_config.override_ram_bytes = static_cast<m2::u32>(launch.ram_mib)*1024U*1024U;
         if (!launch.hard_disk_path.empty() && !launch.superdisk_path.empty()) {
-            shell.Toast("IDE HDD and SuperDisk share the secondary IDE position; choose one"); return false;
+            shell.ShowError("IDE HDD and SuperDisk share one slot. Clear one to continue."); return false;
         }
         auto next = std::make_unique<m2::Machine>(next_config);
         std::string error;
         std::vector<m2::u8> boot, zip_ymz;
         if (launch.boot_rom.empty()) {
-            shell.Toast("Boot ROM not configured; set it in Settings → Firmware");
+            shell.ShowError("Boot ROM is not configured.");
             return false;
         }
-        if (!m2::frontend::LoadBootRomAsset(launch.boot_rom,boot,zip_ymz,error)) { shell.Toast(error); return false; }
+        if (!m2::frontend::LoadBootRomAsset(launch.boot_rom,boot,zip_ymz,error)) { shell.ShowError(error); return false; }
         next->LoadBootRom(boot);
         if (!launch.dbinfo.empty()) {
             std::vector<m2::u8> info;
-            if (!m2::frontend::LoadSmallFile(launch.dbinfo, info)) { shell.Toast("Cannot load dbinfo"); return false; }
+            if (!m2::frontend::LoadSmallFile(launch.dbinfo, info)) { shell.ShowError("Cannot load DebuggerInfo"); return false; }
             next->LoadDebugInfo(info);
         }
         auto disc = std::make_shared<m2::DiscImage>();
         if (!launch.disc_path.empty()) {
-            if (!disc->Load(launch.disc_path, error)) { shell.Toast(error); return false; }
+            if (!disc->Load(launch.disc_path, error)) { shell.ShowError(error); return false; }
             next->MountDisc(disc);
         }
-        if (!launch.hard_disk_path.empty() && !next->LoadHardDisk(launch.hard_disk_path,error)) { shell.Toast(error); return false; }
-        if (!launch.superdisk_path.empty() && !next->LoadFloppy(launch.superdisk_path,error)) { shell.Toast(error); return false; }
+        if (!launch.hard_disk_path.empty() && !next->LoadHardDisk(launch.hard_disk_path,error)) { shell.ShowError(error); return false; }
+        if (!launch.superdisk_path.empty() && !next->LoadFloppy(launch.superdisk_path,error)) { shell.ShowError(error); return false; }
         if (!launch.remote_dir.empty()) {
             std::error_code ec;
-            if (!std::filesystem::is_directory(launch.remote_dir, ec)) { shell.Toast("Invalid /remote folder"); return false; }
+            if (!std::filesystem::is_directory(launch.remote_dir, ec)) { shell.ShowError("Invalid /remote folder"); return false; }
             next->SetHostFsRoot(launch.remote_dir);
         }
         m2::frontend::PersistentMemory persistence;
@@ -495,8 +494,8 @@ int main(int argc, char* argv[]) {
         persistence.storage_rom_path = launch.storage_card_rom_path; persistence.sram_disk_path = launch.sram_path;
         persistence.eeprom_path = launch.eeprom_path; persistence.timekeeper_path = launch.timekeeper_path;
         // Flush before opening the replacement backing to retain current writes.
-        if (machine_started && !persistent_memory.Save(*machine)) { shell.Toast("Cannot save current persistent memory"); return false; }
-        if (!persistence.Load(*next) || !m2::frontend::LoadYmzRom(*next, launch.ymz_rom_path, zip_ymz)) { shell.Toast("Cannot load persistent memory or YMZ ROM"); return false; }
+        if (machine_started && !persistent_memory.Save(*machine)) { shell.ShowError("Cannot save persistent memory"); return false; }
+        if (!persistence.Load(*next) || !m2::frontend::LoadYmzRom(*next, launch.ymz_rom_path, zip_ymz)) { shell.ShowError("Cannot load persistent memory or YMZ ROM"); return false; }
         next->SystemCde().SetDiagPortConnected(launch.diag_port);
         if (next_config.profile == m2::HardwareProfile::KonamiArcade) next->SetArcadeDips(static_cast<m2::u8>(launch.arcade_dips), !launch.arcade_hires);
         next->SetConsoleCallback(console_callback);
@@ -510,20 +509,31 @@ int main(int argc, char* argv[]) {
     };
     bool step_one = false;
     const auto sync_title = [&] {
-        if (!shell.stopped) shell.setWindowTitle(QString::fromStdString(
-            FormatTitle(machine->ProfileSpec().name, measured_fps, machine->FrameCount(), paused, shell.uncapped)));
+        if (!shell.stopped) {
+            const auto active = shell.ActiveTitle();
+            const std::string_view label = active.empty() ? std::string_view(machine->ProfileSpec().name) : std::string_view(active);
+            shell.setWindowTitle(QString::fromStdString(FormatTitle(label, measured_fps, paused, shell.uncapped)));
+        }
     };
     shell.dispatch = [&](Action action) {
         if (shell.stopped && action != Action::Boot && action != Action::ApplyLive) return false;
         switch (action) {
         case Action::Stop:
-            if (!persistent_memory.Save(*machine)) { shell.Toast("Cannot save persistent memory"); return false; }
+            if (!persistent_memory.Save(*machine)) { shell.ShowError("Cannot save persistent memory"); return false; }
             shell.MachineStopped();
             if (audio_stream) SDL_ClearAudioStream(audio_stream);
             machine_started = false;
             break;
-        case Action::Boot: return boot();
+        case Action::Boot: {
+            const bool ok = boot();
+            if (ok) sync_title();
+            return ok;
+        }
         case Action::ApplyLive: apply_live(); break;
+        case Action::PauseChanged:
+            if (paused && audio_stream) SDL_ClearAudioStream(audio_stream);
+            sync_title();
+            break;
         case Action::HardReset:
             machine->Reset();
             for (const auto& cmd : commands) machine->QueueConsoleCommand(cmd);
@@ -543,7 +553,7 @@ int main(int argc, char* argv[]) {
         case Action::Insert: {
             auto disc = std::make_shared<m2::DiscImage>();
             std::string error;
-            if (!disc->Load(launch.disc_path, error)) { shell.Toast(error); return false; }
+            if (!disc->Load(launch.disc_path, error)) { shell.ShowError(error); return false; }
             machine->InsertDisc(disc);
             inserted_disc = std::move(disc);
             shell.Toast("Inserted " + std::filesystem::path(launch.disc_path).filename().string());
@@ -556,10 +566,7 @@ int main(int argc, char* argv[]) {
     video->shortcut = [&](QKeyEvent& event) {
         switch (event.key()) {
         case Qt::Key_F1:
-            paused = !paused;
-            if (paused && audio_stream) SDL_ClearAudioStream(audio_stream);
-            shell.SyncActions();
-            sync_title();
+            shell.TogglePause();
             return true;
         case Qt::Key_F2: shell.dispatch(Action::Step); return true;
         case Qt::Key_F5: shell.dispatch(Action::HardReset); return true;
@@ -567,9 +574,7 @@ int main(int argc, char* argv[]) {
         case Qt::Key_F7: shell.dispatch(Action::Eject); return true;
         case Qt::Key_F8: shell.dispatch(Action::Reinsert); return true;
         case Qt::Key_Tab:
-            shell.uncapped = !shell.uncapped;
-            shell.SyncActions();
-            sync_title();
+            shell.ToggleUncapped();
             return true;
         case Qt::Key_Escape:
             // Esc only leaves fullscreen; otherwise it reaches the guest.

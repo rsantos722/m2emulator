@@ -5,11 +5,9 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QCloseEvent>
-#include <QDesktopServices>
-#include <QStyle>
-#include <QToolBar>
-#include <QUrl>
+#include <QComboBox>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QFileDialog>
 #include <QHeaderView>
@@ -18,13 +16,16 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
-#include <QMimeData>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPushButton>
+#include <QShortcut>
 #include <QStackedWidget>
 #include <QStatusBar>
-#include <QShortcut>
+#include <QStyle>
 #include <QTableWidget>
+#include <QToolBar>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -33,15 +34,19 @@ using namespace frontend;
 namespace {
 const QString media_filter = "M2 media (*.iso *.cue *.toc *.chd *.zip);;All files (*)";
 const QString disc_filter = "Disc images (*.iso *.cue *.toc *.chd);;All files (*)";
+const QString profile_filter = "M2 profiles (*.m2profile.json);;JSON files (*.json)";
 
-// Empty when the resolved configuration can boot; otherwise a short reason.
 std::string FirmwareIssue(const LaunchConfig& config) {
-    if (config.boot_rom.empty()) return std::string("No ") + PresetName(config.preset) + " boot ROM configured";
+    if (config.boot_rom.empty()) {
+        if (config.preset == HardwarePreset::KonamiArcade)
+            return "Konami boot ROM not found.";
+        return std::string(PresetName(config.preset)) + " boot ROM is not configured.";
+    }
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(config.boot_rom, ec)) return "Boot ROM not found: " + config.boot_rom;
+    if (!std::filesystem::is_regular_file(config.boot_rom, ec))
+        return "Boot ROM not found: " + config.boot_rom;
     return {};
 }
-const QString profile_filter = "M2 profiles (*.m2profile.json);;JSON files (*.json)";
 
 ImGuiPanel* AddPanel(QDialog* dialog, const QString& title, QSize size) {
     dialog->setWindowTitle(title);
@@ -68,6 +73,7 @@ Shell::Shell(std::filesystem::path settings, GlobalSettings defaults, bool welco
     statusBar()->setSizeGripEnabled(false);
     pages_->setCurrentWidget(stopped ? library_ : video);
     if (stopped) {
+        ClearSession();
         resize(900, 540);
         Rescan();
     } else {
@@ -92,10 +98,13 @@ void Shell::BuildMenus() {
     auto* file = menuBar()->addMenu("&File");
     auto* open = AddAction(file, "Open…", [this] { ChooseMedia(); });
     open->setShortcut(QKeySequence::Open);
-    AddAction(file, "Add Game Folder…", [this] { ChooseFolder(); });
-    AddAction(file, "Refresh Game List", [this] { Rescan(); });
+    AddAction(file, "Add Folder…", [this] { ChooseFolder(); });
+    refresh_action_ = AddAction(file, "Refresh", [this] { Rescan(); });
+    refresh_action_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
     file->addSeparator();
     AddAction(file, "New Custom System…", [this] { NewProfile(); });
+    AddAction(file, "Load Profile…", [this] { LoadProfileFile(); });
+    save_profile_action_ = AddAction(file, "Save Profile As…", [this] { SaveProfileFile(); });
     file->addSeparator();
     auto* settings = AddAction(file, "Settings…", [this] { GlobalSetup(); });
     settings->setShortcut(QKeySequence::Preferences);
@@ -106,109 +115,119 @@ void Shell::BuildMenus() {
     quit->setMenuRole(QAction::QuitRole);
 
     auto* emulation = menuBar()->addMenu("&Emulation");
-    play_action_ = AddAction(emulation, "Play", [this] { Play(); });
-    pause_action_ = AddAction(emulation, "Pause\tF1", [this] { paused = !paused; SyncActions(); });
-    running_actions_.push_back(pause_action_);
-    running_actions_.push_back(AddAction(emulation, "Stop", [this] { dispatch(Action::Stop); }));
+    play_pause_action_ = AddAction(emulation, "Play", [this] { PlayOrPause(); });
+    running_actions_.push_back(AddAction(emulation, "Stop", [this] { if (CloseControlsIfOpen()) dispatch(Action::Stop); }));
+    step_action_ = AddAction(emulation, "Step Frame\tF2", [this] { dispatch(Action::Step); });
     emulation->addSeparator();
     running_actions_.push_back(AddAction(emulation, "Hard Reset\tF5", [this] { dispatch(Action::HardReset); }));
     running_actions_.push_back(AddAction(emulation, "Soft Reset\tF6", [this] { dispatch(Action::SoftReset); }));
     emulation->addSeparator();
-    uncapped_action_ = AddAction(emulation, "Unlimited Speed\tTab", [this] { uncapped = !uncapped; SyncActions(); });
+    uncapped_action_ = AddAction(emulation, "Unlimited Speed\tTab", [this] { ToggleUncapped(); });
     uncapped_action_->setCheckable(true);
+    running_actions_.push_back(uncapped_action_);
     emulation->addSeparator();
-    game_config_action_ = AddAction(emulation, "Game Configuration…", [this] { GameConfig(); });
-
-    auto* media = menuBar()->addMenu("&Media");
-    running_actions_.push_back(AddAction(media, "Swap Disc…", [this] { SwapDisc(); }));
-    running_actions_.push_back(AddAction(media, "Eject Disc\tF7", [this] { dispatch(Action::Eject); }));
-    running_actions_.push_back(AddAction(media, "Reinsert Disc\tF8", [this] { dispatch(Action::Reinsert); }));
-    media->addSeparator();
-    AddAction(media, "Create Blank IDE HDD…", [this] { CreateMedia(false); });
-    AddAction(media, "Create Blank SuperDisk…", [this] { CreateMedia(true); });
+    running_actions_.push_back(AddAction(emulation, "Swap Disc…", [this] { SwapDisc(); }));
+    running_actions_.push_back(AddAction(emulation, "Eject Disc\tF7", [this] { dispatch(Action::Eject); }));
+    running_actions_.push_back(AddAction(emulation, "Reinsert Disc\tF8", [this] { dispatch(Action::Reinsert); }));
+    emulation->addSeparator();
+    properties_action_ = AddAction(emulation, "Properties…", [this] { GameProperties(); });
 
     auto* controls = menuBar()->addMenu("&Controls");
-    auto* configure_controls = AddAction(controls, "Configure Controllers…", [this] { OpenControls(); });
+    auto* configure_controls = AddAction(controls, "Configure…", [this] { OpenControls(); });
     configure_controls->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_I));
     addAction(configure_controls);
     controls->addSeparator();
-    // Quick picks edit the same live values as Controllers → Peripherals.
-    auto* port_group = new QActionGroup(this);
-    std::vector<std::pair<QAction*, std::pair<ControlPortMode, int>>> port_actions;
+
+    auto* pads_group = new QActionGroup(this);
     auto* pads = controls->addMenu("Control Pads");
+    std::vector<QAction*> pad_actions;
     for (int n = 1; n <= 8; ++n) {
         auto* action = AddAction(pads, n == 1 ? QString("1 Pad") : QString("%1 Pads").arg(n), [this, n] {
-            launch.control_port_mode = ControlPortMode::Pads;
             launch.pad_count = n;
             dispatch(Action::ApplyLive);
         });
         action->setCheckable(true);
-        port_group->addAction(action);
-        port_actions.push_back({action, {ControlPortMode::Pads, n}});
+        pads_group->addAction(action);
+        pad_actions.push_back(action);
     }
-    const QStringList modes{"Mouse", "Flightstick", "Lightgun"};
+
+    auto* extra_group = new QActionGroup(this);
+    auto* extra = controls->addMenu("Plugged-in Peripheral");
+    std::vector<QAction*> extra_actions;
+    const QStringList modes{"None", "Mouse", "Flightstick", "Lightgun"};
     for (int n = 0; n < modes.size(); ++n) {
-        const auto mode = static_cast<ControlPortMode>(n + 1);
-        auto* action = AddAction(controls, modes[n], [this, mode] {
+        const auto mode = static_cast<ControlPortMode>(n);
+        auto* action = AddAction(extra, modes[n], [this, mode] {
             launch.control_port_mode = mode;
             dispatch(Action::ApplyLive);
         });
         action->setCheckable(true);
-        port_group->addAction(action);
-        port_actions.push_back({action, {mode, 0}});
+        extra_group->addAction(action);
+        extra_actions.push_back(action);
     }
+
     controls->addSeparator();
     auto* crosshair = AddAction(controls, "Lightgun Crosshair", [this] {
         launch.arcade_lightgun_crosshair = !launch.arcade_lightgun_crosshair;
         dispatch(Action::ApplyLive);
     });
     crosshair->setCheckable(true);
-    connect(controls, &QMenu::aboutToShow, this, [this, crosshair, port_actions] {
+    connect(controls, &QMenu::aboutToShow, this, [this, pads, extra, crosshair, pad_actions, extra_actions] {
+        pads->setEnabled(!stopped);
+        extra->setEnabled(!stopped);
+        crosshair->setEnabled(!stopped);
         crosshair->setChecked(launch.arcade_lightgun_crosshair);
-        for (const auto& [action, port] : port_actions)
-            action->setChecked(launch.control_port_mode == port.first &&
-                               (port.first != ControlPortMode::Pads || launch.pad_count == port.second));
+        for (int i = 0; i < static_cast<int>(pad_actions.size()); ++i)
+            pad_actions[static_cast<std::size_t>(i)]->setChecked(launch.pad_count == i + 1);
+        for (int i = 0; i < static_cast<int>(extra_actions.size()); ++i)
+            extra_actions[static_cast<std::size_t>(i)]->setChecked(static_cast<int>(launch.control_port_mode) == i);
     });
 
     auto* view = menuBar()->addMenu("&View");
-    auto* scale = view->addMenu("Window Scale");
+    auto* scale = view->addMenu("Scale");
     for (int n = 1; n <= 4; ++n) {
-        auto* entry = AddAction(scale, QString("%1×").arg(n), [this, n] { ResizeVideo(n); SaveGlobal(); });
+        auto* entry = AddAction(scale, QString("%1×").arg(n), [this, n] { ResizeVideo(n); SaveGlobal(true); });
         entry->setCheckable(true);
         connect(scale, &QMenu::aboutToShow, this, [this, n, entry] { entry->setChecked(global.scale == n); });
     }
-    auto* integer = AddAction(view, "Integer Scaling", [this] { global.integer_scale = !global.integer_scale; SaveGlobal(); });
-    integer->setCheckable(true);
-    auto* aspect = AddAction(view, "Preserve Aspect Ratio", [this] { global.keep_aspect = !global.keep_aspect; SaveGlobal(); });
+    auto* aspect = AddAction(view, "Keep Aspect Ratio", [this] { global.keep_aspect = !global.keep_aspect; SaveGlobal(true); });
     aspect->setCheckable(true);
-    connect(view, &QMenu::aboutToShow, this, [this, integer, aspect] {
+    auto* integer = AddAction(view, "Integer Scaling", [this] { global.integer_scale = !global.integer_scale; SaveGlobal(true); });
+    integer->setCheckable(true);
+    view->addSeparator();
+    auto* fullscreen = AddAction(view, "Fullscreen\tF11", [this] { ToggleFullscreen(); });
+    fullscreen->setCheckable(true);
+    auto* menu_toggle = AddAction(view, "Menu && Toolbar\tF9", [this] { ToggleMenu(); });
+    menu_toggle->setCheckable(true);
+    connect(view, &QMenu::aboutToShow, this, [this, integer, aspect, fullscreen, menu_toggle] {
         integer->setChecked(global.integer_scale);
         aspect->setChecked(global.keep_aspect);
+        fullscreen->setChecked(isFullScreen());
+        menu_toggle->setChecked(!menuBar()->isHidden());
     });
     view->addSeparator();
-    AddAction(view, "Fullscreen\tF11", [this] { ToggleFullscreen(); });
-    AddAction(view, "Show Menu && Toolbar\tF9", [this] { ToggleMenu(); });
-    view->addSeparator();
-    running_actions_.push_back(AddAction(view, "Save Screenshot\tF12", [this] {
+    running_actions_.push_back(AddAction(view, "Screenshot\tF12", [this] {
         if (!stopped && video->shortcut) {
             QKeyEvent event(QEvent::KeyPress, Qt::Key_F12, Qt::NoModifier);
             video->shortcut(event);
         }
     }));
 
-    auto* debug = menuBar()->addMenu("&Debug");
-    AddAction(debug, "DevKit Console\tF10", [this] { ToggleConsole(); });
-    step_action_ = AddAction(debug, "Step One Frame\tF2", [this] { dispatch(Action::Step); });
-    debug->addSeparator();
-    AddAction(debug, "Load Profile File…", [this] { LoadProfileFile(); });
-    AddAction(debug, "Save Profile File As…", [this] { SaveProfileFile(); });
+    auto* tools = menuBar()->addMenu("&Tools");
+    auto* console_action = AddAction(tools, "DevKit Console\tF10", [this] { ToggleConsole(); });
+    console_action->setCheckable(true);
+    connect(tools, &QMenu::aboutToShow, this, [this, console_action] {
+        console_action->setChecked(console_ && console_->isVisible());
+    });
+    tools->addSeparator();
+    AddAction(tools, "Create Blank IDE HDD…", [this] { CreateMedia(false); });
+    AddAction(tools, "Create Blank SuperDisk…", [this] { CreateMedia(true); });
 
     auto* help = menuBar()->addMenu("&Help");
-    AddAction(help, "Keyboard Shortcuts", [this] { ShowShortcuts(); });
+    AddAction(help, "Shortcuts", [this] { ShowShortcuts(); });
     auto* about = AddAction(help, "About m2emu", [this] { ShowAbout(); });
     about->setMenuRole(QAction::AboutRole);
 
-    // These also work when the library has focus or the menu bar is hidden.
     for (const auto key : {Qt::Key_F9, Qt::Key_F10, Qt::Key_F11}) {
         auto* action = new QAction(this);
         action->setShortcut(QKeySequence(key));
@@ -222,6 +241,13 @@ void Shell::BuildMenus() {
             }
         });
     }
+
+    find_shortcut_ = new QShortcut(QKeySequence::Find, this);
+    connect(find_shortcut_, &QShortcut::activated, this, [this] {
+        if (!stopped || !search_) return;
+        search_->setFocus();
+        search_->selectAll();
+    });
 }
 
 void Shell::BuildToolBar() {
@@ -231,75 +257,121 @@ void Shell::BuildToolBar() {
     toolbar_->setFloatable(false);
     toolbar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     toolbar_->setContextMenuPolicy(Qt::PreventContextMenu);
-    // Freedesktop names resolve to native symbols (SF Symbols on macOS, Fluent on
-    // Windows, the icon theme on Linux) with Qt 6.7+, else the QStyle fallback.
     const auto icon = [this](const char* name, QStyle::StandardPixmap fallback) {
         return QIcon::fromTheme(name, style()->standardIcon(fallback));
     };
-    const auto tool = [this](const QIcon& icon, const QString& label, const QString& tip, std::function<void()> invoke) {
-        auto* action = toolbar_->addAction(icon, label);
+    const auto tool = [this](const QIcon& ic, const QString& label, const QString& tip, std::function<void()> invoke) {
+        auto* action = toolbar_->addAction(ic, label);
         action->setToolTip(tip);
         connect(action, &QAction::triggered, this, std::move(invoke));
         return action;
     };
-    tool(icon("folder-open", QStyle::SP_DialogOpenButton), "Open", "Open a disc image, MAME ROM set or folder", [this] { ChooseMedia(); });
+    tool(icon("folder-open", QStyle::SP_DialogOpenButton), "Open", "Open (Ctrl+O)", [this] { ChooseMedia(); });
     toolbar_->addSeparator();
-    // Mirror the menu actions so enablement and labels stay in sync.
-    play_action_->setIcon(icon("media-playback-start", QStyle::SP_MediaPlay));
-    play_action_->setToolTip("Play the selected title, or resume");
-    toolbar_->addAction(play_action_);
-    pause_action_->setIcon(icon("media-playback-pause", QStyle::SP_MediaPause));
-    toolbar_->addAction(pause_action_);
-    running_actions_.push_back(tool(icon("media-playback-stop", QStyle::SP_MediaStop), "Stop", "Stop emulation and return to the game list",
-        [this] { dispatch(Action::Stop); }));
-    running_actions_.push_back(tool(icon("view-refresh", QStyle::SP_BrowserReload), "Reset", "Hard reset (F5)",
+    play_pause_action_->setIcon(icon("media-playback-start", QStyle::SP_MediaPlay));
+    toolbar_->addAction(play_pause_action_);
+    running_actions_.push_back(tool(icon("media-playback-stop", QStyle::SP_MediaStop), "Stop", "Stop",
+        [this] { if (CloseControlsIfOpen()) dispatch(Action::Stop); }));
+    running_actions_.push_back(tool(icon("view-refresh", QStyle::SP_BrowserReload), "Reset", "Hard Reset (F5)",
         [this] { dispatch(Action::HardReset); }));
     toolbar_->addSeparator();
-    tool(icon("view-fullscreen", QStyle::SP_TitleBarMaxButton), "Fullscreen", "Toggle fullscreen (F11)", [this] { ToggleFullscreen(); });
+    tool(icon("view-fullscreen", QStyle::SP_TitleBarMaxButton), "Fullscreen", "Fullscreen (F11)", [this] { ToggleFullscreen(); });
     toolbar_->addSeparator();
-    game_config_action_->setIcon(icon("document-properties", QStyle::SP_FileDialogDetailedView));
-    game_config_action_->setIconText("Game Config");
-    game_config_action_->setToolTip("Hardware, media and save configuration for this title");
-    toolbar_->addAction(game_config_action_);
-    tool(icon("input-gaming", QStyle::SP_ComputerIcon), "Controllers", "Bindings, controller assignment and Control Port devices",
-        [this] { OpenControls(); });
-    tool(icon("preferences-system", QStyle::SP_FileDialogInfoView), "Settings", "Firmware, game folders, saves and display",
-        [this] { GlobalSetup(); });
+    properties_action_->setIcon(icon("document-properties", QStyle::SP_FileDialogDetailedView));
+    properties_action_->setIconText("Properties");
+    properties_action_->setToolTip("Properties");
+    toolbar_->addAction(properties_action_);
+    tool(icon("input-gaming", QStyle::SP_ComputerIcon), "Controllers", "Controllers (Ctrl+I)", [this] { OpenControls(); });
+    tool(icon("preferences-system", QStyle::SP_FileDialogInfoView), "Settings", "Settings", [this] { GlobalSetup(); });
 }
 
 void Shell::SyncActions() {
     for (auto* action : running_actions_) action->setEnabled(!stopped);
-    pause_action_->setText(paused && !stopped ? "Resume\tF1" : "Pause\tF1");
-    pause_action_->setIconText(paused && !stopped ? "Resume" : "Pause");
+    const auto icon = [this](const char* name, QStyle::StandardPixmap fallback) {
+        return QIcon::fromTheme(name, style()->standardIcon(fallback));
+    };
+    const bool selected = table_ && !table_->selectedItems().empty();
+    if (stopped) {
+        play_pause_action_->setIcon(icon("media-playback-start", QStyle::SP_MediaPlay));
+        play_pause_action_->setText("Play");
+        play_pause_action_->setIconText("Play");
+        play_pause_action_->setToolTip("Play");
+        play_pause_action_->setEnabled(selected);
+    } else if (paused) {
+        play_pause_action_->setIcon(icon("media-playback-start", QStyle::SP_MediaPlay));
+        play_pause_action_->setText("Resume\tF1");
+        play_pause_action_->setIconText("Resume");
+        play_pause_action_->setToolTip("Resume (F1)");
+        play_pause_action_->setEnabled(true);
+    } else {
+        play_pause_action_->setIcon(icon("media-playback-pause", QStyle::SP_MediaPause));
+        play_pause_action_->setText("Pause\tF1");
+        play_pause_action_->setIconText("Pause");
+        play_pause_action_->setToolTip("Pause (F1)");
+        play_pause_action_->setEnabled(true);
+    }
     step_action_->setEnabled(paused && !stopped);
     uncapped_action_->setChecked(uncapped);
-    if (play_action_) {
-        const bool selected = table_ && !table_->selectedItems().empty();
-        play_action_->setEnabled(stopped ? selected : paused);
-        game_config_action_->setEnabled(!stopped || selected);
-    }
+    properties_action_->setEnabled(!stopped || selected);
+    save_profile_action_->setEnabled(!stopped || !active_profile_path.empty());
+    if (refresh_action_) refresh_action_->setEnabled(stopped);
+    if (find_shortcut_) find_shortcut_->setEnabled(stopped);
+}
+
+void Shell::TogglePause() {
+    if (stopped) return;
+    paused = !paused;
+    SyncActions();
+    if (dispatch) dispatch(Action::PauseChanged);
+    video->setFocus();
+}
+
+void Shell::ToggleUncapped() {
+    if (stopped) return;
+    uncapped = !uncapped;
+    SyncActions();
+    if (dispatch) dispatch(Action::PauseChanged);
+    video->setFocus();
 }
 
 void Shell::ResizeVideo(int scale) {
     global.scale = scale;
     const int toolbar = toolbar_ && toolbar_->isVisible() ? toolbar_->sizeHint().height() : 0;
-    resize(640 * scale, 480 * scale + menuBar()->sizeHint().height() + toolbar + statusBar()->sizeHint().height());
+    const int status = statusBar()->isVisible() ? statusBar()->sizeHint().height() : 0;
+    resize(640 * scale, 480 * scale + menuBar()->sizeHint().height() + toolbar + status);
 }
 
 void Shell::ToggleMenu() {
     const bool show = menuBar()->isHidden();
     menuBar()->setVisible(show);
     toolbar_->setVisible(show);
+    statusBar()->setVisible(show);
 }
 
 void Shell::ToggleFullscreen() {
     if (isFullScreen()) {
         showNormal();
-        if (global.auto_hide_menu_in_fullscreen) { menuBar()->show(); toolbar_->show(); }
+        if (global.auto_hide_menu_in_fullscreen) {
+            menuBar()->show();
+            toolbar_->show();
+            statusBar()->show();
+        }
     } else {
-        if (global.auto_hide_menu_in_fullscreen) { menuBar()->hide(); toolbar_->hide(); }
+        if (global.auto_hide_menu_in_fullscreen) {
+            menuBar()->hide();
+            toolbar_->hide();
+            statusBar()->hide();
+        }
         showFullScreen();
     }
+}
+
+std::string Shell::ActiveTitle() const {
+    if (custom_ && !profile_name_.empty()) return profile_name_;
+    if (advisory_ && !advisory_->title.empty()) return advisory_->title;
+    if (!media_display_name_.empty()) return media_display_name_;
+    if (!active_profile_path.empty()) return active_profile_path.stem().string();
+    return {};
 }
 
 const Shell::LibraryRow* Shell::SelectedRow() const {
@@ -308,15 +380,19 @@ const Shell::LibraryRow* Shell::SelectedRow() const {
     return &rows_.at(selected->data(Qt::UserRole).toULongLong());
 }
 
-void Shell::Play() {
+std::string Shell::RowKey(const LibraryRow& row) const {
+    return row.profile ? "p:" + row.profile->id : "m:" + row.media.fingerprint;
+}
+
+void Shell::PlayOrPause() {
     if (!stopped) {
-        if (paused) { paused = false; SyncActions(); }
+        TogglePause();
         return;
     }
     OpenLibraryRow(false);
 }
 
-void Shell::GameConfig() {
+void Shell::GameProperties() {
     if (stopped) OpenLibraryRow(true);
     else ConfigureMachine();
 }
@@ -328,37 +404,34 @@ void Shell::SwapDisc() {
 
 void Shell::ShowShortcuts() {
     QMessageBox box(this);
-    box.setWindowTitle("Keyboard Shortcuts");
+    box.setWindowTitle("Shortcuts");
     box.setTextFormat(Qt::RichText);
     box.setText(
         "<table cellspacing='4'>"
-        "<tr><td><b>F1</b></td><td>Pause / resume</td></tr>"
-        "<tr><td><b>F2</b></td><td>Step one frame while paused</td></tr>"
-        "<tr><td><b>F5</b> / <b>F6</b></td><td>Hard / soft reset</td></tr>"
-        "<tr><td><b>F7</b> / <b>F8</b></td><td>Eject / reinsert disc</td></tr>"
+        "<tr><td><b>F1</b></td><td>Pause / Resume</td></tr>"
+        "<tr><td><b>F2</b></td><td>Step frame</td></tr>"
+        "<tr><td><b>F5</b> / <b>F6</b></td><td>Hard / Soft reset</td></tr>"
+        "<tr><td><b>F7</b> / <b>F8</b></td><td>Eject / Reinsert disc</td></tr>"
         "<tr><td><b>Tab</b></td><td>Unlimited speed</td></tr>"
-        "<tr><td><b>F9</b></td><td>Show or hide menu and toolbar</td></tr>"
+        "<tr><td><b>F9</b></td><td>Toggle interface</td></tr>"
         "<tr><td><b>F10</b></td><td>DevKit console</td></tr>"
         "<tr><td><b>F11</b>, <b>Alt+Enter</b></td><td>Fullscreen</td></tr>"
-        "<tr><td><b>Esc</b></td><td>Leave fullscreen</td></tr>"
-        "<tr><td><b>F12</b></td><td>Save screenshot</td></tr>"
-        "<tr><td><b>Ctrl+I</b></td><td>Configure controllers</td></tr>"
-        "</table>"
-        "<p>Emulation shortcuts apply while the game view has focus.</p>");
+        "<tr><td><b>Esc</b></td><td>Exit fullscreen</td></tr>"
+        "<tr><td><b>F12</b></td><td>Screenshot</td></tr>"
+        "<tr><td><b>Ctrl+I</b></td><td>Controllers</td></tr>"
+        "</table>");
     box.exec();
 }
 
 void Shell::ShowAbout() {
     QMessageBox::about(this, "About m2emu",
-        QString("<b>m2emu</b> %1<p>Experimental emulator for 3DO M2 / M2X hardware: "
-                "FZ-35S, FZ-21S, DevKit and Konami M2.</p><p>GPL-2.0-or-later</p>")
+        QString("<b>m2emu</b> %1<p>3DO M2 / M2X emulator</p><p>GPL-2.0-or-later</p>")
             .arg(QCoreApplication::applicationVersion()));
 }
 
 void Shell::closeEvent(QCloseEvent* event) {
-    // Programmatic quits (QCoreApplication::quit, --max-frames) close without asking.
     const bool user = event->spontaneous() || confirm_close_;
-    if (user && !stopped && QMessageBox::question(this, "Quit m2emu", "A title is running. Stop it and quit?") != QMessageBox::Yes) {
+    if (user && !stopped && QMessageBox::question(this, "Quit m2emu", "Stop emulation and quit?") != QMessageBox::Yes) {
         event->ignore();
         return;
     }
@@ -370,24 +443,94 @@ void Shell::keyPressEvent(QKeyEvent* event) {
     QMainWindow::keyPressEvent(event);
 }
 
-void Shell::OpenControls() {
+bool Shell::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::KeyPress) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (watched == search_ && key->key() == Qt::Key_Escape) {
+            if (!search_->text().isEmpty()) search_->clear();
+            table_->setFocus();
+            return true;
+        }
+        if (watched == table_ && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            if (SelectedRow()) { OpenLibraryRow(false); return true; }
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+bool Shell::CloseControlsIfOpen() {
+    if (!controls_ || !controls_->isVisible()) return true;
+    controls_->close();
+    return !controls_->isVisible();
+}
+
+void Shell::ClearSession() {
+    active_profile_path.clear();
+    title_id_.clear();
+    profile_name_.clear();
+    profile_id_.clear();
+    media_display_name_.clear();
+    custom_ = false;
+    advisory_.reset();
+    generated_paths_.clear();
+    pending_overrides_ = {};
+    launch = ResolveLaunchConfig(global, HardwarePreset::FZ35S);
+}
+
+bool Shell::LoadRowContext(const LibraryRow& row) {
+    active_profile_path.clear();
+    generated_paths_.clear();
+    if (row.profile) {
+        advisory_.reset();
+        custom_ = true;
+        profile_name_ = row.profile->name;
+        profile_id_ = title_id_ = row.profile->id;
+        media_display_name_.clear();
+        auto defaults = global;
+        if (global.isolate_saves_per_title) defaults.saves_dir.clear();
+        launch = ResolveLaunchConfig(defaults, *row.preset, {}, row.profile->overrides);
+        return true;
+    }
+    const auto media = FingerprintMedia(row.media.path);
+    if (!media.error.empty()) { ShowError(media.error); return false; }
+    custom_ = false;
+    profile_name_.clear();
+    profile_id_.clear();
+    title_id_ = media.fingerprint;
+    media_display_name_ = media.display_name;
+    LaunchConfigOverrides overrides;
+    std::string error;
+    if (media.media_kind != MediaKind::Folder)
+        LoadTitleOverride(settings_.parent_path(), title_id_, overrides, error);
+    SetAdvisory(media);
+    auto defaults = global;
+    if (global.isolate_saves_per_title) defaults.saves_dir.clear();
+    launch = ResolveMediaLaunchConfig(defaults, media, advisory_ ? &*advisory_ : nullptr, overrides);
+    return true;
+}
+
+void Shell::OpenControls(bool prefer_title_scope) {
     if (!controls_) {
         controls_ = new ControlsDialog(this, input, launch, {
             [this](bool title_scope, bool title_bindings) { return SaveInput(title_scope, title_bindings); },
             [this] { return InheritedInputBindings(); },
             [this] { PreviewInput(); }});
-        connect(controls_, &QDialog::finished, this, [this] { input.CancelCapture(); input.open = false; });
+        connect(controls_, &QDialog::finished, this, [this] {
+            input.CancelCapture();
+            input.open = false;
+            if (stopped) { ClearSession(); Rescan(); }
+        });
     }
     if (!input.open) {
+        if (stopped && !prefer_title_scope) ClearSession();
         input.shared_bindings = global.input_bindings;
         input.profile_bindings = launch.profile_bindings;
         input.assignments = global.controller_assignments;
         input.open = true;
         const bool has_profile = !active_profile_path.empty() || custom_ || !title_id_.empty();
         if (has_profile) {
-            const auto name = !active_profile_path.empty() ? active_profile_path.filename().string()
-                : custom_ && !profile_name_.empty() ? profile_name_ : advisory_ ? advisory_->title : "Current title";
-            controls_->Reload(QString::fromStdString(name));
+            const auto name = ActiveTitle();
+            controls_->Reload(QString::fromStdString(name.empty() ? "Current Game" : name), prefer_title_scope);
         } else {
             controls_->Reload({});
         }
@@ -416,7 +559,11 @@ void Shell::UpdateTools() {
 }
 
 void Shell::Toast(const std::string& text) {
-    statusBar()->showMessage(QString::fromStdString(text), 5000);
+    statusBar()->showMessage(QString::fromStdString(text), 3000);
+}
+
+void Shell::ShowError(const std::string& text) {
+    QMessageBox::warning(this, "m2emu", QString::fromStdString(text));
 }
 
 void Shell::BuildLibrary() {
@@ -433,19 +580,19 @@ void Shell::BuildLibrary() {
     auto* bar = new QHBoxLayout;
     layout->addLayout(bar);
     search_ = new QLineEdit;
-    search_->setPlaceholderText("Search games");
+    search_->setPlaceholderText("Search");
     search_->setClearButtonEnabled(true);
+    search_->installEventFilter(this);
     bar->addWidget(search_, 1);
-    const auto button = [this](QHBoxLayout* row, const QString& label, std::function<void()> invoke) {
-        auto* push = new QPushButton(label);
-        row->addWidget(push);
-        connect(push, &QPushButton::clicked, this, std::move(invoke));
-        return push;
-    };
-    button(bar, "Add Game Folder…", [this] { ChooseFolder(); });
-    button(bar, "Refresh", [this] { Rescan(); });
+    system_filter_ = new QComboBox;
+    system_filter_->addItems({"All Systems", "FZ-35S", "FZ-21S", "DevKit 16 MB", "Konami", "Unknown"});
+    bar->addWidget(system_filter_);
+    auto* refresh = new QPushButton("Refresh");
+    bar->addWidget(refresh);
+    connect(refresh, &QPushButton::clicked, this, [this] { Rescan(); });
+
     table_ = new QTableWidget(0, 5);
-    table_->setHorizontalHeaderLabels({"Title", "System", "Region", "Type", "Location"});
+    table_->setHorizontalHeaderLabels({"Title", "System", "Region", "Type", "File"});
     table_->horizontalHeader()->setStretchLastSection(true);
     table_->verticalHeader()->hide();
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -456,15 +603,15 @@ void Shell::BuildLibrary() {
     table_->sortByColumn(0, Qt::AscendingOrder);
     table_->setColumnWidth(0, 320);
     table_->setColumnWidth(1, 110);
-    table_->setColumnWidth(2, 70);
-    table_->setColumnWidth(3, 90);
+    table_->setColumnWidth(2, 75);
+    table_->setColumnWidth(3, 85);
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
+    table_->installEventFilter(this);
     layout->addWidget(table_);
-    auto* hint = new QLabel("Double-click a title to play it. Right-click for its game configuration.");
-    hint->setEnabled(false);
-    layout->addWidget(hint);
-    connect(search_, &QLineEdit::textChanged, this, &Shell::PopulateLibrary);
-    connect(table_, &QTableWidget::cellActivated, this, [this] { OpenLibraryRow(false); });
+
+    connect(search_, &QLineEdit::textChanged, this, [this] { PopulateLibrary(); });
+    connect(system_filter_, &QComboBox::currentIndexChanged, this, [this] { PopulateLibrary(); });
+    connect(table_, &QTableWidget::cellDoubleClicked, this, [this] { OpenLibraryRow(false); });
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { SyncActions(); });
     connect(table_, &QTableWidget::customContextMenuRequested, this, [this](QPoint point) {
         const int row = table_->rowAt(point.y());
@@ -474,13 +621,16 @@ void Shell::BuildLibrary() {
         if (!selected) return;
         QMenu menu(this);
         AddAction(&menu, "Play", [this] { OpenLibraryRow(false); });
-        AddAction(&menu, "Game Configuration…", [this] { OpenLibraryRow(true); });
+        AddAction(&menu, "Properties…", [this] { OpenLibraryRow(true); });
+        AddAction(&menu, "Controllers…", [this] { OpenRowControls(); });
         if (!selected->profile) {
             const auto folder = QString::fromStdString(selected->media.path.parent_path().string());
-            AddAction(&menu, "Open Containing Folder", [folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
+            AddAction(&menu, "Show in Folder", [folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
         }
-        menu.addSeparator();
-        AddAction(&menu, selected->profile ? "Delete Custom System…" : "Reset Game Configuration…", [this] { ResetLibraryRow(); });
+        if (selected->profile || selected->has_overrides) {
+            menu.addSeparator();
+            AddAction(&menu, selected->profile ? "Delete Custom System…" : "Reset Properties…", [this] { ResetLibraryRow(); });
+        }
         menu.exec(table_->viewport()->mapToGlobal(point));
     });
 
@@ -500,59 +650,37 @@ QWidget* Shell::BuildEmptyLibrary() {
     outer->addLayout(centered);
     outer->addStretch(3);
 
-    auto* heading = new QLabel("No titles yet");
-    auto font = heading->font();
-    font.setPointSizeF(font.pointSizeF() * 1.6);
-    font.setBold(true);
-    heading->setFont(font);
-    column->addWidget(heading, 0, Qt::AlignHCenter);
-    auto* body = new QLabel("Add a folder that contains disc images (ISO, BIN/CUE, CHD, TOC) or MAME ROM sets,\n"
-                            "or open a single file. Set up firmware before your first boot.");
-    body->setAlignment(Qt::AlignHCenter);
-    column->addWidget(body);
-    column->addSpacing(12);
+    empty_label_ = new QLabel("No game folders added");
+    column->addWidget(empty_label_, 0, Qt::AlignHCenter);
+    column->addSpacing(8);
 
     auto* buttons = new QHBoxLayout;
     buttons->addStretch();
-    const auto add = [&](const QString& label, std::function<void()> invoke, bool primary = false) {
-        auto* push = new QPushButton(label);
-        push->setDefault(primary);
-        push->setMinimumWidth(150);
-        buttons->addWidget(push);
-        connect(push, &QPushButton::clicked, this, std::move(invoke));
-    };
-    add("Add Game Folder…", [this] { ChooseFolder(); }, true);
-    add("Open File…", [this] { ChooseMedia(); });
-    add("Set Up Firmware…", [this] { GlobalSetup(); });
+    auto* add_folder = new QPushButton("Add Folder…");
+    add_folder->setDefault(true);
+    buttons->addWidget(add_folder);
+    connect(add_folder, &QPushButton::clicked, this, [this] { ChooseFolder(); });
+    empty_secondary_ = new QPushButton("Open File…");
+    buttons->addWidget(empty_secondary_);
+    connect(empty_secondary_, &QPushButton::clicked, this, [this] {
+        if (global.library_dirs.empty()) ChooseMedia();
+        else Rescan();
+    });
     buttons->addStretch();
     column->addLayout(buttons);
-    column->addSpacing(16);
-
-    firmware_status_ = new QLabel;
-    firmware_status_->setTextFormat(Qt::RichText);
-    column->addWidget(firmware_status_, 0, Qt::AlignHCenter);
     return page;
 }
 
 void Shell::UpdateEmptyLibrary() {
-    const auto status = [](const std::string& path, bool folder) {
-        std::error_code ec;
-        if (path.empty()) return QString("<span style='color:gray'>not set</span>");
-        const bool ok = folder ? std::filesystem::is_directory(path, ec) : std::filesystem::is_regular_file(path, ec);
-        return ok ? QString("✓ set") : QString("<span style='color:#c0392b'>⚠ missing</span>");
-    };
-    firmware_status_->setText(QString(
-        "<table cellspacing='3'><tr><td colspan='2'><b>Firmware</b></td></tr>"
-        "<tr><td>FZ-35S boot ROM</td><td>%1</td></tr>"
-        "<tr><td>FZ-21S boot ROM</td><td>%2</td></tr>"
-        "<tr><td>DevKit ROM</td><td>%3</td></tr>"
-        "<tr><td>Konami ROMs folder</td><td>%4</td></tr></table>")
-        .arg(status(global.fz35s_rom, false), status(global.fz21s_rom, false),
-             status(global.devkit_rom, false), status(global.konami_roms_dir, true)));
+    const bool no_dirs = global.library_dirs.empty();
+    empty_label_->setText(no_dirs ? "No game folders added" : "No games found");
+    empty_secondary_->setText(no_dirs ? "Open File…" : "Refresh");
     library_pages_->setCurrentWidget(rows_.empty() ? library_empty_ : library_list_);
 }
 
 void Shell::Rescan() {
+    std::string previous_key;
+    if (const auto* selected = SelectedRow()) previous_key = RowKey(*selected);
     rows_.clear();
     const auto dir = settings_.parent_path();
     const auto db = LoadSoftwareDatabase(dir, QCoreApplication::applicationDirPath().toStdString());
@@ -562,6 +690,7 @@ void Shell::Rescan() {
         LaunchConfigOverrides overrides;
         std::string error;
         const bool configured = LoadTitleOverride(dir, media.fingerprint, overrides, error);
+        row.has_overrides = configured;
         if (entry) {
             media.display_name = entry->title;
             row.region = entry->region;
@@ -582,48 +711,78 @@ void Shell::Rescan() {
         row.profile = std::move(profile);
         rows_.push_back(std::move(row));
     }
-    PopulateLibrary();
+    PopulateLibrary(previous_key);
     UpdateEmptyLibrary();
     SyncActions();
 }
 
-void Shell::PopulateLibrary() {
+void Shell::PopulateLibrary(const std::string& select_key) {
+    std::string keep_key = select_key;
+    if (keep_key.empty()) {
+        if (const auto* selected = SelectedRow()) keep_key = RowKey(*selected);
+    }
+    const QString query = search_->text().trimmed();
+    const int filter = system_filter_->currentIndex();
+
     table_->setSortingEnabled(false);
     table_->setRowCount(0);
     for (std::size_t i = 0; i < rows_.size(); ++i) {
         const auto& row = rows_[i];
+        const QString system_name = row.preset ? PresetName(*row.preset) : "Unknown";
+        if (filter == 1 && row.preset != HardwarePreset::FZ35S) continue;
+        if (filter == 2 && row.preset != HardwarePreset::FZ21S) continue;
+        if (filter == 3 && row.preset != HardwarePreset::DevKit16MB) continue;
+        if (filter == 4 && row.preset != HardwarePreset::KonamiArcade) continue;
+        if (filter == 5 && row.preset.has_value()) continue;
+
         const auto title = QString::fromStdString(row.profile ? row.profile->name : row.media.display_name);
-        if (!title.contains(search_->text(), Qt::CaseInsensitive)) continue;
+        const QString region = QString::fromStdString(row.region);
+        const QString kind = row.profile ? "Custom"
+                           : row.media.media_kind == MediaKind::ArcadeZip ? "MAME ROM"
+                           : row.media.media_kind == MediaKind::Folder ? "Folder" : "Disc";
+        const QString filename = row.profile ? QString{} : QString::fromStdString(row.media.path.filename().string());
+        if (!query.isEmpty() &&
+            !title.contains(query, Qt::CaseInsensitive) &&
+            !system_name.contains(query, Qt::CaseInsensitive) &&
+            !region.contains(query, Qt::CaseInsensitive) &&
+            !kind.contains(query, Qt::CaseInsensitive) &&
+            !filename.contains(query, Qt::CaseInsensitive)) {
+            continue;
+        }
+
         const int index = table_->rowCount();
         table_->insertRow(index);
-        const QString kind = row.profile ? "Custom" : row.media.media_kind == MediaKind::ArcadeZip ? "MAME ROM"
-                           : row.media.media_kind == MediaKind::Folder ? "Folder" : "Disc";
-        const QStringList values{title, row.preset ? PresetName(*row.preset) : "Unknown",
-            QString::fromStdString(row.region), kind,
-            row.profile ? QString{} : QString::fromStdString(row.media.path.string())};
+        const QStringList values{title, system_name, region, kind, filename};
         for (int column = 0; column < values.size(); ++column) {
             auto* item = new QTableWidgetItem(values[column]);
-            item->setToolTip(values[column]);
+            item->setToolTip(column == 4 && !row.profile ? QString::fromStdString(row.media.path.string()) : values[column]);
             item->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(i));
             table_->setItem(index, column, item);
         }
-        if (!row.preset)
-            table_->item(index, 1)->setToolTip("Not recognised. Choose the hardware the first time you play it.");
         if (!row.firmware_issue.empty()) {
             auto* item = table_->item(index, 0);
             item->setIcon(QIcon::fromTheme("dialog-warning", style()->standardIcon(QStyle::SP_MessageBoxWarning)));
-            item->setToolTip(QString::fromStdString(row.firmware_issue) + ". Set firmware in Settings.");
+            item->setToolTip(QString::fromStdString(row.firmware_issue));
         }
     }
     table_->setSortingEnabled(true);
+    if (!keep_key.empty()) {
+        for (int r = 0; r < table_->rowCount(); ++r) {
+            const auto idx = table_->item(r, 0)->data(Qt::UserRole).toULongLong();
+            if (RowKey(rows_.at(idx)) == keep_key) {
+                table_->selectRow(r);
+                break;
+            }
+        }
+    }
 }
 
 void Shell::ChooseFolder() {
-    const auto path = QFileDialog::getExistingDirectory(this, "Add Library Folder").toStdString();
+    const auto path = QFileDialog::getExistingDirectory(this, "Add Game Folder").toStdString();
     if (path.empty()) return;
     if (std::find(global.library_dirs.begin(), global.library_dirs.end(), path) == global.library_dirs.end()) {
         global.library_dirs.push_back(path);
-        SaveGlobal();
+        SaveGlobal(true);
     }
     Rescan();
 }
@@ -632,10 +791,60 @@ void Shell::ChooseMedia() {
     const auto path = QFileDialog::getOpenFileName(this, "Open", {}, media_filter);
     if (path.isEmpty()) return;
     if (!stopped) {
-        if (QMessageBox::question(this, "Open", "Stop the running title and open this file?") != QMessageBox::Yes) return;
-        if (!dispatch(Action::Stop)) return;
+        if (QMessageBox::question(this, "Open", "Stop emulation and open this file?") != QMessageBox::Yes) return;
+        if (!CloseControlsIfOpen() || !dispatch(Action::Stop)) return;
     }
     OpenMedia(path.toStdString());
+}
+
+bool Shell::EnsureFirmwareReady(const std::optional<MediaFingerprint>& media,
+                                const std::optional<CustomProfile>& profile) {
+    const auto issue = FirmwareIssue(launch);
+    if (issue.empty()) return true;
+
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle("Missing Firmware");
+    box.setText(QString::fromStdString(issue));
+    auto* settings_btn = box.addButton("Settings…", QMessageBox::AcceptRole);
+    auto* props_btn = box.addButton("Properties…", QMessageBox::ActionRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(settings_btn);
+    box.exec();
+
+    if (box.clickedButton() == props_btn) {
+        ConfigureMachine(0);
+        return false;
+    }
+    if (box.clickedButton() != settings_btn) {
+        if (stopped) ClearSession();
+        return false;
+    }
+
+    if (!EditGlobalSettings(this, global, 0)) {
+        if (stopped) ClearSession();
+        return false;
+    }
+    SaveGlobal(true);
+    Rescan();
+
+    auto defaults = global;
+    if (global.isolate_saves_per_title) defaults.saves_dir.clear();
+    if (profile) {
+        launch = ResolveLaunchConfig(defaults, profile->overrides.preset.value_or(launch.preset), {}, profile->overrides);
+    } else if (media) {
+        LaunchConfigOverrides overrides;
+        std::string error;
+        if (media->media_kind != MediaKind::Folder)
+            LoadTitleOverride(settings_.parent_path(), title_id_, overrides, error);
+        recommended_ = ResolveMediaLaunchConfig(defaults, *media, advisory_ ? &*advisory_ : nullptr);
+        launch = ResolveMediaLaunchConfig(defaults, *media, advisory_ ? &*advisory_ : nullptr, overrides);
+    }
+    if (!FirmwareIssue(launch).empty()) {
+        if (stopped) ClearSession();
+        return false;
+    }
+    return true;
 }
 
 void Shell::OpenLibraryRow(bool properties) {
@@ -643,37 +852,44 @@ void Shell::OpenLibraryRow(bool properties) {
     if (!selected) return;
     const auto row = *selected;
     if (!row.profile) { OpenMedia(row.media.path, properties); return; }
-    if (controls_) controls_->close();
-    active_profile_path.clear();
-    advisory_.reset();
-    custom_ = true;
-    profile_name_ = row.profile->name;
-    profile_id_ = title_id_ = row.profile->id;
-    auto defaults = global;
-    if (global.isolate_saves_per_title) defaults.saves_dir.clear();
-    launch = ResolveLaunchConfig(defaults, *row.preset, {}, row.profile->overrides);
-    if (properties || !dispatch(Action::Boot)) ConfigureMachine();
+    if (!CloseControlsIfOpen()) return;
+    if (!LoadRowContext(row)) return;
+    if (properties) {
+        ConfigureMachine();
+        return;
+    }
+    if (!EnsureFirmwareReady(std::nullopt, row.profile)) return;
+    dispatch(Action::Boot);
+}
+
+void Shell::OpenRowControls() {
+    const auto* selected = SelectedRow();
+    if (!selected) return;
+    const auto row = *selected;
+    if (!CloseControlsIfOpen()) return;
+    if (!LoadRowContext(row)) return;
+    OpenControls(true);
 }
 
 void Shell::ResetLibraryRow() {
     const auto* selected = SelectedRow();
     if (!selected) return;
     const auto row = *selected;
-    const auto prompt = row.profile ? "Delete this custom system?" : "Reset this title’s game configuration to the defaults?";
-    if (QMessageBox::question(this, "Game List", prompt) != QMessageBox::Yes) return;
+    const auto prompt = row.profile ? "Delete this custom system?" : "Reset properties for this game?";
+    if (QMessageBox::question(this, "m2emu", prompt) != QMessageBox::Yes) return;
     std::string error;
     const auto dir = settings_.parent_path();
     const bool ok = row.profile ? DeleteCustomProfile(dir, row.profile->id, error)
                                 : DeleteTitleOverride(dir, row.media.fingerprint, error);
     Rescan();
-    if (!ok) Toast(error);
+    if (!ok) ShowError(error);
 }
 
 void Shell::OpenMedia(const std::filesystem::path& path, bool properties) {
     auto extension = QString::fromStdString(path.extension().string()).toLower();
     const bool disc = extension == ".iso" || extension == ".cue" || extension == ".toc" || extension == ".chd";
     if (!stopped) {
-        if (!disc) { Toast("Choose a disc image to swap media."); return; }
+        if (!disc) { ShowError("Select a disc image to swap media."); return; }
         const auto previous = launch.disc_path;
         launch.disc_path = path.string();
         if (!dispatch(Action::Insert)) launch.disc_path = previous;
@@ -681,43 +897,56 @@ void Shell::OpenMedia(const std::filesystem::path& path, bool properties) {
     }
     std::error_code ec;
     const bool folder = std::filesystem::is_directory(path, ec);
-    if (!disc && !folder && extension != ".zip") { Toast("Choose a disc image, MAME ROM, or folder."); return; }
+    if (!disc && !folder && extension != ".zip") { ShowError("Unsupported file format."); return; }
     const auto media = FingerprintMedia(path);
-    if (!media.error.empty()) { Toast(media.error); return; }
-    if (controls_) controls_->close();
+    if (!media.error.empty()) { ShowError(media.error); return; }
+    if (!CloseControlsIfOpen()) return;
     active_profile_path.clear();
+    generated_paths_.clear();
     custom_ = false;
     profile_name_.clear();
     profile_id_.clear();
     title_id_ = media.fingerprint;
+    media_display_name_ = media.display_name;
     LaunchConfigOverrides overrides;
     std::string error;
-    const bool configured = !folder && LoadTitleOverride(settings_.parent_path(), title_id_, overrides, error);
+    if (!folder) LoadTitleOverride(settings_.parent_path(), title_id_, overrides, error);
     SetAdvisory(media);
     auto defaults = global;
     if (global.isolate_saves_per_title) defaults.saves_dir.clear();
     launch = ResolveMediaLaunchConfig(defaults, media, advisory_ ? &*advisory_ : nullptr, overrides);
-    const bool missing_boot_rom = launch.boot_rom.empty();
+
+    if (properties) {
+        ConfigureMachine(0);
+        return;
+    }
+    if (!EnsureFirmwareReady(media, std::nullopt)) return;
+
     const bool missing_required_media = advisory_ &&
         ((advisory_->required_media == "hard_disk" && launch.hard_disk_path.empty()) ||
          (advisory_->required_media == "superdisk" && launch.superdisk_path.empty()) ||
          (advisory_->required_media == "storage_card" && launch.storage_card_path.empty()));
-    if (properties || folder || missing_boot_rom || missing_required_media || (!configured && !advisory_)) ConfigureMachine();
-    else dispatch(Action::Boot);
+    if (missing_required_media) {
+        ConfigureMachine(1);
+        return;
+    }
+    dispatch(Action::Boot);
 }
 
 void Shell::NewProfile() {
-    if (controls_) controls_->close();
+    if (!CloseControlsIfOpen()) return;
     active_profile_path.clear();
+    generated_paths_.clear();
     advisory_.reset();
     custom_ = true;
-    profile_name_ = "New Custom System";
+    profile_name_ = "Custom System";
     profile_id_.clear();
     title_id_.clear();
+    media_display_name_.clear();
     auto defaults = global;
     if (global.isolate_saves_per_title) defaults.saves_dir.clear();
     launch = ResolveLaunchConfig(defaults, HardwarePreset::DevKit16MB);
-    ConfigureMachine();
+    ConfigureMachine(0);
 }
 
 void Shell::LoadProfileFile() {
@@ -725,14 +954,18 @@ void Shell::LoadProfileFile() {
     if (file.isEmpty()) return;
     LaunchConfigOverrides overrides;
     std::string error;
-    if (!LoadProfile(file.toStdString(), overrides, error)) { Toast(error); return; }
-    if (controls_) controls_->close();
+    if (!LoadProfile(file.toStdString(), overrides, error)) { ShowError(error); return; }
+    if (!CloseControlsIfOpen()) return;
     active_profile_path = file.toStdString();
+    generated_paths_.clear();
     custom_ = false;
     title_id_.clear();
+    profile_name_.clear();
+    profile_id_.clear();
+    media_display_name_.clear();
     advisory_.reset();
     launch = ResolveLaunchConfig(global, HardwarePreset::FZ35S, {}, overrides);
-    ConfigureMachine();
+    ConfigureMachine(0);
 }
 
 void Shell::SaveProfileFile() {
@@ -744,36 +977,54 @@ void Shell::SaveProfileFile() {
     std::string error;
     if (SaveProfile(path.toStdString(), StoredOverrides(false), error)) {
         active_profile_path = path.toStdString();
-        Toast("Saved profile");
-    } else Toast(error);
+        SyncActions();
+        Toast("Profile saved");
+    } else ShowError(error);
 }
 
-void Shell::GlobalSetup() {
-    if (!EditGlobalSettings(this, global)) return;
-    Rescan();
-    SaveGlobal();
+void Shell::GlobalSetup(int initial_tab) {
+    const int previous_scale = global.scale;
+    if (!EditGlobalSettings(this, global, initial_tab)) return;
+    if (!stopped && global.scale != previous_scale) ResizeVideo(global.scale);
+    SaveGlobal(true);
+    if (stopped) Rescan();
 }
 
-void Shell::ConfigureMachine() {
+void Shell::ConfigureMachine(int initial_tab) {
     const auto edit = EditMachine(this, launch, custom_ ? &profile_name_ : nullptr, global,
-        advisory_ ? &*advisory_ : nullptr, recommended_, stopped);
-    if (edit == MachineEdit::Boot) dispatch(Action::Boot);
-    if (edit == MachineEdit::Save && SaveTitle()) { Rescan(); Toast("Saved game configuration"); }
+        advisory_ ? &*advisory_ : nullptr, recommended_, stopped, initial_tab);
+    if (edit == MachineEdit::Cancel) {
+        if (stopped) ClearSession();
+        return;
+    }
+    if (edit == MachineEdit::Save) {
+        if (SaveTitle()) {
+            if (stopped) { ClearSession(); Rescan(); }
+            Toast("Saved");
+        }
+        return;
+    }
+    if (edit == MachineEdit::Boot) {
+        SaveTitle();
+        if (!dispatch(Action::Boot) && stopped) Rescan();
+    }
 }
 
 void Shell::CreateMedia(bool superdisk) {
-    auto& path = superdisk ? launch.superdisk_path : launch.hard_disk_path;
-    if (CreateBlankMedia(this, superdisk, path)) Toast("Created blank media");
+    std::string path;
+    if (CreateBlankMedia(this, superdisk, path)) Toast("Created blank image");
 }
 
-void Shell::SaveGlobal() {
+void Shell::SaveGlobal(bool quiet) {
     std::string error;
-    if (SaveSettings(settings_, global, error)) Toast("Saved settings");
-    else Toast(error);
+    if (SaveSettings(settings_, global, error)) {
+        if (!quiet) Toast("Settings saved");
+    } else {
+        ShowError(error);
+    }
 }
 
 InputBindings Shell::InheritedInputBindings() const {
-    // While Controllers is open its unsaved defaults are previewed live.
     auto base = global;
     if (input.open) base.input_bindings = input.shared_bindings;
     return ResolveInputBindings(base, advisory_ ? advisory_->recommended : LaunchConfigOverrides{});
@@ -788,7 +1039,6 @@ void Shell::PreviewInput() {
 
 bool Shell::SaveInput(bool title_scope, bool title_bindings) {
     std::string error;
-    // Bindings and controller assignments for all titles always live in settings.json.
     auto updated = global;
     updated.input_bindings = input.shared_bindings;
     updated.controller_assignments = input.assignments;
@@ -799,11 +1049,11 @@ bool Shell::SaveInput(bool title_scope, bool title_bindings) {
         updated.show_crosshair = launch.arcade_lightgun_crosshair;
     }
     if (updated != global) {
-        if (!SaveSettings(settings_, updated, error)) { Toast(error); return false; }
+        if (!SaveSettings(settings_, updated, error)) { ShowError(error); return false; }
         global = std::move(updated);
     }
     PreviewInput();
-    if (!title_scope && !title_bindings) { Toast("Saved controls"); return true; }
+    if (!title_scope && !title_bindings) return true;
 
     bool ok = true;
     if (active_profile_path.empty()) {
@@ -822,9 +1072,8 @@ bool Shell::SaveInput(bool title_scope, bool title_bindings) {
             }
             ok = SaveProfile(active_profile_path, saved, error);
         }
-        if (!ok) Toast(error);
+        if (!ok) ShowError(error);
     }
-    if (ok) Toast(title_scope ? "Saved controls for this title" : "Saved controls");
     return ok;
 }
 
@@ -842,16 +1091,20 @@ void Shell::dropEvent(QDropEvent* event) {
 }
 
 void Shell::MachineStopped() {
+    if (controls_ && controls_->isVisible()) controls_->close();
     stopped = paused = true;
+    uncapped = false;
     video->SetRelativeMouse(false);
     pages_->setCurrentWidget(library_);
     setWindowTitle("m2emu");
+    ClearSession();
     Rescan();
     SyncActions();
 }
 
 void Shell::SetAdvisory(const MediaFingerprint& media, bool restore_bindings) {
     if (title_id_.empty()) title_id_ = media.fingerprint;
+    if (media_display_name_.empty()) media_display_name_ = media.display_name;
     const auto db = LoadSoftwareDatabase(settings_.parent_path(), QCoreApplication::applicationDirPath().toStdString());
     const auto* entry = db.Match(media);
     advisory_ = entry ? std::optional<SoftwareEntry>(*entry) : std::nullopt;
@@ -889,28 +1142,36 @@ bool Shell::SaveTitle() {
     const auto dir = settings_.parent_path();
     if (custom_) saved = SaveCustomProfile(dir, profile_name_, StoredOverrides(), error);
     else if (!active_profile_path.empty()) saved = SaveProfile(active_profile_path, StoredOverrides(), error);
-    else if (!title_id_.empty()) saved = SaveTitleOverride(dir, title_id_, StoredOverrides(), error);
+    else if (!title_id_.empty()) {
+        const auto stored = StoredOverrides();
+        if (stored == LaunchConfigOverrides{}) {
+            DeleteTitleOverride(dir, title_id_, error);
+            error.clear();
+        } else {
+            saved = SaveTitleOverride(dir, title_id_, stored, error);
+        }
+    }
     if (saved && custom_) {
         const auto id = CustomProfileId(profile_name_);
         if (!profile_id_.empty() && profile_id_ != id)
             saved = DeleteCustomProfile(dir, profile_id_, error);
         if (saved) profile_id_ = id;
     }
-    if (!saved) Toast(error);
+    if (!saved) ShowError(error);
     return saved;
 }
 
 bool Shell::PrepareBoot() {
-    if (custom_ && profile_name_.empty()) { Toast("Custom system name is required"); return false; }
+    if (custom_ && profile_name_.empty()) { ShowError("Custom system name is required."); return false; }
     if (advisory_) {
         if (advisory_->required_media == "hard_disk" && launch.hard_disk_path.empty()) {
-            Toast("This title requires an IDE hard disk image"); return false;
+            ShowError("This game requires an IDE hard disk image."); return false;
         }
         if (advisory_->required_media == "superdisk" && launch.superdisk_path.empty()) {
-            Toast("This title requires a SuperDisk image"); return false;
+            ShowError("This game requires a SuperDisk image."); return false;
         }
         if (advisory_->required_media == "storage_card" && launch.storage_card_path.empty()) {
-            Toast("This title requires a storage card image"); return false;
+            ShowError("This game requires a storage card image."); return false;
         }
     }
     if (custom_) title_id_ = CustomProfileId(profile_name_);
@@ -933,7 +1194,7 @@ bool Shell::PrepareBoot() {
         if (parent.empty()) continue;
         std::error_code ec;
         std::filesystem::create_directories(parent, ec);
-        if (ec) { Toast(ec.message()); return false; }
+        if (ec) { ShowError(ec.message()); return false; }
     }
     return true;
 }
@@ -945,9 +1206,6 @@ void Shell::MachineBooted() {
     if (custom_) saved = SaveCustomProfile(dir, profile_name_, pending_overrides_, error);
     else if (!active_profile_path.empty()) saved = true;
     else if (!title_id_.empty()) {
-        // Auto-detected defaults must stay live. A boot that does not differ
-        // from the advisory recommendation must not pin a full snapshot, and an
-        // older full snapshot is removed so later database fixes can apply.
         if (pending_overrides_ == LaunchConfigOverrides{}) {
             DeleteTitleOverride(dir, title_id_, error);
             error.clear();
@@ -964,7 +1222,7 @@ void Shell::MachineBooted() {
     pages_->setCurrentWidget(video);
     video->setFocus();
     SyncActions();
-    Toast(error.empty() ? "Started" : error);
+    if (!error.empty()) ShowError(error);
 }
 
 }
