@@ -209,6 +209,12 @@ class Ppc602 : public CacheSnooper {
         bool valid = false;
         bool protection_only = false;
     };
+    /// tlbld/tlbli insert each entry at the slot named by the low five bits of
+    /// its 4 KiB page number (normal mode) or 128 KiB region number
+    /// (protection-only mode), so a translation probes exactly that slot.
+    static constexpr unsigned TlbSlotIndex(u32 ea, bool protection_only) noexcept {
+        return (ea >> (protection_only ? 17U : 12U)) & 31U;
+    }
     std::array<TlbEntry, 32> itlb_{}, dtlb_{};
     std::array<u32, 4> temporary_gpr_{};
     void WriteMsr(u32 value);

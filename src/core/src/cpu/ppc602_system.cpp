@@ -356,10 +356,9 @@ bool Ppc602::ExecuteSystem(u32 op) {
         auto &tlb = xo == 1010 ? itlb_ : dtlb_;
         const u32 addr = state_.gpr[b];
         const bool po = (state_.hid0 & 0x80U) != 0;
-        const unsigned shift = po ? 17U : 12U;
-        tlb[(addr >> shift) & 31U] = {addr & (po ? 0xFFFE0000U : 0xFFFFF000U),
-                                      state_.sr[po ? 0U : addr >> 28U] & 0xFFFFFFU, state_.mmu[6],
-                                      true, po};
+        tlb[TlbSlotIndex(addr, po)] = {addr & (po ? 0xFFFE0000U : 0xFFFFF000U),
+                                       state_.sr[po ? 0U : addr >> 28U] & 0xFFFFFFU, state_.mmu[6],
+                                       true, po};
         return true;
     }
     case 306:

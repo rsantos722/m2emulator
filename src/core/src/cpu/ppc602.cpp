@@ -118,10 +118,9 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
         // Protection-only mode: the software TLB entry carries the page-write
         // bits; WIMG comes from HID0[WIMG].
         const auto &tlb = instruction ? itlb_ : dtlb_;
-        for (const auto &entry : tlb) {
-            if (!entry.valid || !entry.protection_only || entry.address != (ea & 0xFFFE0000U) ||
-                entry.vsid != (state_.sr[0] & 0xFFFFFFU))
-                continue;
+        const auto &entry = tlb[TlbSlotIndex(ea, true)];
+        if (entry.valid && entry.protection_only && entry.address == (ea & 0xFFFE0000U) &&
+            entry.vsid == (state_.sr[0] & 0xFFFFFFU)) {
             const bool bit = (entry.permissions & (0x80000000U >> ((ea >> 12U) & 31U))) != 0;
             const u32 key =
                 state_.sr[0] & ((state_.msr & 0x00804000U) != 0 ? 0x20000000U : 0x40000000U);
@@ -147,10 +146,9 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
         const u32 segment = state_.sr[ea >> 28U];
         const bool key = (segment & (user ? 0x20000000U : 0x40000000U)) != 0;
         const auto &tlb = instruction ? itlb_ : dtlb_;
-        for (const auto &entry : tlb) {
-            if (!entry.valid || entry.protection_only || entry.address != (ea & 0xFFFFF000U) ||
-                entry.vsid != (segment & 0xFFFFFFU))
-                continue;
+        const auto &entry = tlb[TlbSlotIndex(ea, false)];
+        if (entry.valid && !entry.protection_only && entry.address == (ea & 0xFFFFF000U) &&
+            entry.vsid == (segment & 0xFFFFFFU)) {
             const u32 pp = entry.permissions & 3U;
             if (attributes)
                 *attributes = DecodeAttributes((entry.permissions >> 3U) & 0xFU);

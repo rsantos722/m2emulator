@@ -1193,6 +1193,210 @@ int main() {
         cache.Dcbz(ea);
         CHECK(cache.s().pc == 0x300); // BAT protection outranks disabled cache
     }
+    // TLB slot invariants: tlbld/tlbli place entries by EA bits, so every slot
+    // must translate its own page, including the last word of the page.
+    {
+        DataCacheFixture cache;
+        auto &st = cache.s();
+        st.sr[9] = 0x40000000U | 0x123U;
+        for (unsigned slot = 0; slot < 32; ++slot) {
+            const u32 ea = 0x90000000U + (slot << 12U);
+            const u32 pa = mem::kSdramBase + 0x200000U + (slot << 12U);
+            st.gpr[6] = ea;
+            st.mmu[6] = pa | 2U;
+            cache.Exec(X(978, 0, 0, 6));  // tlbld
+            cache.Exec(X(1010, 0, 0, 6)); // tlbli
+            WriteBe32(cache.bus.SdramPointer(pa, 4), 0x100U + slot);
+            WriteBe32(cache.bus.SdramPointer(pa + 0xFFC, 4), 0x200U + slot);
+            WriteBe32(cache.bus.SdramPointer(pa + 0x800, 4), D(14, 5, 0, 0x300U + slot));
+        }
+        st.msr = 0x2010; // MSR[DR]
+        for (unsigned slot = 0; slot < 32; ++slot) {
+            const u32 ea = 0x90000000U + (slot << 12U);
+            CHECK(cache.Load(ea) == 0x100U + slot);
+            CHECK(cache.Load(ea + 0xFFC) == 0x200U + slot);
+        }
+        for (unsigned slot = 0; slot < 32; ++slot) {
+            const u32 ea = 0x90000000U + (slot << 12U);
+            st.msr = 0x2020; // MSR[IR]
+            st.pc = ea + 0x800;
+            cache.cpu.Step();
+            CHECK(st.gpr[5] == 0x300U + slot && st.pc == ea + 0x804U);
+        }
+        st.msr = 0x2010;
+        (void)cache.Load(0x90020000U); // wraps into slot 0: stale address must miss
+        CHECK(st.pc == 0x1100 && st.mmu[0] == 0x90020000U);
+        st.msr = 0x2020;
+        st.pc = 0x90020000U;
+        cache.cpu.Step();
+        CHECK(st.pc == 0x1000 && st.mmu[4] == 0x90020000U);
+    }
+    // A colliding normal entry replaces the previous page, and stale VSIDs miss.
+    {
+        DataCacheFixture cache;
+        auto &st = cache.s();
+        st.sr[9] = 0x40000000U | 0x123U;
+        st.gpr[6] = 0x90001000U; // page 1
+        st.mmu[6] = (mem::kSdramBase + 0x201000U) | 2U;
+        cache.Exec(X(978, 0, 0, 6));
+        st.gpr[6] = 0x90021000U; // page 0x21 also selects slot 1
+        st.mmu[6] = (mem::kSdramBase + 0x211000U) | 2U;
+        cache.Exec(X(978, 0, 0, 6));
+        WriteBe32(cache.bus.SdramPointer(mem::kSdramBase + 0x201000U, 4), 0xAAAAU);
+        WriteBe32(cache.bus.SdramPointer(mem::kSdramBase + 0x211000U, 4), 0xBBBBU);
+        st.msr = 0x2010;
+        CHECK(cache.Load(0x90021000U) == 0xBBBBU);
+        (void)cache.Load(0x90001000U);
+        CHECK(st.pc == 0x1100);
+        st.msr = 0x2010;
+        st.gpr[6] = 0x90022000U;
+        st.mmu[6] = (mem::kSdramBase + 0x221000U) | 2U;
+        cache.Exec(X(978, 0, 0, 6));
+        WriteBe32(cache.bus.SdramPointer(mem::kSdramBase + 0x221000U, 4), 0xCCCCU);
+        CHECK(cache.Load(0x90022000U) == 0xCCCCU);
+        st.sr[9] = 0x40000000U | 0x456U; // same key, different VSID
+        (void)cache.Load(0x90022000U);
+        CHECK(st.pc == 0x1100);
+        st.msr = 0x2010;
+        st.sr[9] = 0x40000000U | 0x123U;
+        CHECK(cache.Load(0x90022000U) == 0xCCCCU);
+    }
+    // A normal entry must not satisfy a protection-only probe, and vice versa,
+    // even when the shared slot, 128 KiB address and VSID all agree.
+    {
+        DataCacheFixture cache;
+        auto &st = cache.s();
+        const u32 ea = mem::kSdramBase; // 128 KiB aligned and slot 0 in both modes
+        st.sr[4] = 0x40000000U | 0x123U; // normal segment for SR4, same VSID
+        st.sr[0] = 0x123U;               // protection-only segment
+        st.gpr[6] = ea;
+        st.mmu[6] = (mem::kSdramBase + 0x230000U) | 2U;
+        cache.Exec(X(978, 0, 0, 6)); // normal entry
+        WriteBe32(cache.bus.SdramPointer(mem::kSdramBase + 0x230000U, 4), 0xE1U);
+        st.hid0 |= 0x80U;
+        st.msr = 0x2010;
+        (void)cache.Load(ea);
+        CHECK(st.pc == 0x1100);
+        st.hid0 = kHidDce;
+        st.msr = 0x2010;
+        CHECK(cache.Load(ea) == 0xE1U);
+    }
+    {
+        DataCacheFixture cache;
+        auto &st = cache.s();
+        const u32 ea = mem::kSdramBase;
+        st.hid0 = kHidDce | 0x80U;
+        st.sr[4] = 0x40000000U | 0x123U; // normal segment for SR4, same VSID
+        st.sr[0] = 0x123U;
+        st.gpr[6] = ea;
+        st.mmu[6] = 0x80000003U; // page 0 permitted; pp=3 if read as normal
+        cache.Exec(X(978, 0, 0, 6)); // protection-only entry
+        WriteBe32(cache.bus.SdramPointer(ea, 4), 0xE2U);
+        st.msr = 0x2010;
+        CHECK(cache.Load(ea) == 0xE2U);
+        st.hid0 = kHidDce;
+        (void)cache.Load(ea);
+        CHECK(st.pc == 0x1100);
+        st.msr = 0x2010;
+        st.hid0 = kHidDce | 0x80U;
+        CHECK(cache.Load(ea) == 0xE2U);
+    }
+    // Every protection-only region slot serves identity-mapped loads and
+    // fetches; the region after the last slot must miss, not alias.
+    {
+        DataCacheFixture cache;
+        auto &st = cache.s();
+        st.hid0 = kHidDce | 0x80U;
+        st.sr[0] = 0x123U;
+        for (unsigned slot = 0; slot < 32; ++slot) {
+            const u32 ea = 0x40200000U + (slot << 17U);
+            st.gpr[6] = ea;
+            st.mmu[6] = 0xC0000001U; // pages 0, 1 and 31 permitted
+            cache.Exec(X(978, 0, 0, 6));  // tlbld
+            cache.Exec(X(1010, 0, 0, 6)); // tlbli
+            WriteBe32(cache.bus.SdramPointer(ea, 4), 0x300U + slot);
+            WriteBe32(cache.bus.SdramPointer(ea + 0x1FFFC, 4), 0x400U + slot);
+            WriteBe32(cache.bus.SdramPointer(ea + 0x1000, 4), D(14, 3, 0, 0x500U + slot));
+        }
+        st.msr = 0x2010;
+        for (unsigned slot = 0; slot < 32; ++slot) {
+            const u32 ea = 0x40200000U + (slot << 17U);
+            CHECK(cache.Load(ea) == 0x300U + slot);
+            CHECK(cache.Load(ea + 0x1FFFC) == 0x400U + slot);
+            st.msr = 0x2020;
+            st.pc = ea + 0x1000;
+            cache.cpu.Step();
+            CHECK(st.gpr[3] == 0x500U + slot && st.pc == ea + 0x1004U);
+            st.msr = 0x2010;
+        }
+        (void)cache.Load(0x40600000U); // wraps into slot 16 at a new region base
+        CHECK(st.pc == 0x1100);
+        st.msr = 0x2020;
+        st.pc = 0x40600000U;
+        cache.cpu.Step();
+        CHECK(st.pc == 0x1000 && st.mmu[4] == 0x40600000U);
+    }
+    // DTLB and ITLB translate the same effective address independently.
+    {
+        DataCacheFixture cache;
+        auto &st = cache.s();
+        const u32 ea = 0x90004000U;
+        st.sr[9] = 0x40000000U | 0x123U;
+        st.gpr[6] = ea;
+        st.mmu[6] = (mem::kSdramBase + 0x240000U) | 2U;
+        cache.Exec(X(978, 0, 0, 6)); // data -> 0x40240000
+        st.gpr[6] = ea;
+        st.mmu[6] = (mem::kSdramBase + 0x250000U) | 2U;
+        cache.Exec(X(1010, 0, 0, 6)); // instruction -> 0x40250000
+        WriteBe32(cache.bus.SdramPointer(mem::kSdramBase + 0x240000U, 4), 0xCAFEU);
+        WriteBe32(cache.bus.SdramPointer(mem::kSdramBase + 0x250000U, 4), D(14, 5, 0, 0x66));
+        st.msr = 0x2010;
+        CHECK(cache.Load(ea) == 0xCAFEU);
+        st.msr = 0x2020;
+        st.pc = ea;
+        cache.cpu.Step();
+        CHECK(st.gpr[5] == 0x66 && st.pc == ea + 4U);
+    }
+    // tlbie, tlbia and both reset flavours discard populated DTLB and ITLB
+    // entries, so the same accesses miss afterwards. Soft reset must clear the
+    // TLBs even though it preserves the instruction cache.
+    enum class Flush { Tlbie, Tlbia, ResetHard, ResetSoft };
+    for (const Flush flush : {Flush::Tlbie, Flush::Tlbia, Flush::ResetHard, Flush::ResetSoft}) {
+        DataCacheFixture cache;
+        auto &st = cache.s();
+        const u32 ed = 0x90005000U, ei = 0x90006000U;
+        const u32 pd = mem::kSdramBase + 0x260000U, pi = mem::kSdramBase + 0x270000U;
+        st.sr[9] = 0x40000000U | 0x123U;
+        WriteBe32(cache.bus.SdramPointer(pd, 4), 0x5A5AU);
+        WriteBe32(cache.bus.SdramPointer(pi, 4), D(14, 5, 0, 0x66));
+        st.gpr[6] = ed;
+        st.mmu[6] = pd | 2U;
+        cache.Exec(X(978, 0, 0, 6)); // data entry
+        st.gpr[6] = ei;
+        st.mmu[6] = pi | 2U;
+        cache.Exec(X(1010, 0, 0, 6)); // instruction entry
+        st.msr = 0x2010;
+        CHECK(cache.Load(ed) == 0x5A5AU);
+        st.msr = 0x2020;
+        st.pc = ei;
+        cache.cpu.Step();
+        CHECK(st.gpr[5] == 0x66 && st.pc == ei + 4U);
+        st.msr = 0x2000;
+        switch (flush) {
+        case Flush::Tlbie: cache.Exec(X(306, 0, 0, 0)); break;
+        case Flush::Tlbia: cache.Exec(X(370, 0, 0, 0)); break;
+        case Flush::ResetHard: cache.cpu.Reset(); break;
+        case Flush::ResetSoft: cache.cpu.Reset(true); break;
+        }
+        st.sr[9] = 0x40000000U | 0x123U; // refresh after reset cleared SRs
+        st.msr = 0x2010;
+        (void)cache.Load(ed);
+        CHECK(st.pc == 0x1100 && st.mmu[0] == ed);
+        st.msr = 0x2020;
+        st.pc = ei;
+        cache.cpu.Step();
+        CHECK(st.pc == 0x1000 && st.mmu[4] == ei);
+    }
     // Per-device snoop enable controls must gate cache visibility.
     for (bool global : {false, true}) {
         DataCacheFixture cache;

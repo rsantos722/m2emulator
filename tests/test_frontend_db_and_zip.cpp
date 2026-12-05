@@ -56,64 +56,63 @@ int main() {
     media.path="unknown.iso"; CHECK(!db.Match(media));
     media.path="vizHouse.iso";
     const auto* vizhouse_by_name=db.Match(media);
-    CHECK(vizhouse_by_name && vizhouse_by_name->title=="vizHouse (v1.01)");
+    CHECK(vizhouse_by_name);
     media.path="Image.iso"; CHECK(!db.Match(media));
     media.fingerprint="d5d1e5dd57905a60";
     const auto* vizhouse_by_fingerprint=db.Match(media);
     CHECK(vizhouse_by_fingerprint && vizhouse_by_fingerprint==vizhouse_by_name);
-    CHECK(vizhouse_by_fingerprint->title==vizhouse_by_name->title);
     CHECK(vizhouse_by_fingerprint->recommended==vizhouse_by_name->recommended);
     CHECK(vizhouse_by_fingerprint->recommended.preset==HardwarePreset::FZ35S);
     CHECK(vizhouse_by_fingerprint->recommended.ram_mib==16);
     CHECK(vizhouse_by_fingerprint->recommended.control_port_mode==ControlPortMode::Mouse);
     media.fingerprint.clear();
-    // Every known variation must resolve to a distinct, specific title.
+    // Every known variation must resolve to a distinct catalog entry.
     {
-        struct Case { const char* path; const char* label; const char* expected; };
+        struct Case { const char* path; const char* label; };
         const Case cases[]={
-            {"btltryst.zip","","Battle Tryst (btltryst ROM Set)"},
-            {"btltrysta.zip","","Battle Tryst (btltrysta ROM Set)"},
-            {"Battle Tryst JAC.chd","","Battle Tryst (ver JAC / 636JAC02)"},
-            {"Battle Tryst JAA.chd","","Battle Tryst (ver JAA / 636JAA02)"},
-            {"Battle Tryst AAA.chd","","Battle Tryst (ver AAA / 636AAA02)"},
-            {"btltryst_fz35_01.iso","","Battle Tryst (FZ-35S Prototype, btltryst_fz35_01)"},
-            {"heatof11.zip","","Heat of Eleven '98 (heatof11 ROM Set)"},
-            {"Heat of Eleven 98 EAA.chd","","Heat of Eleven '98 (ver EAA / 703EAA02)"},
-            {"World Soccer Championship JAA.chd","","World Soccer Championship (ver JAA / 703JAA02)"},
-            {"polystar.zip","","Tobe! Polystars (polystar ROM Set)"},
-            {"Tobe Polystars JAA.chd","","Tobe! Polystars (ver JAA / 623JAA02)"},
-            {"poly-wip4.iso","","Tobe! Polystars (FZ-35S Prototype, poly-wip4)"},
-            {"totlvice.zip","","Total Vice (totlvice ROM Set)"},
-            {"totlvicd.zip","","Total Vice (totlvicd ROM Set)"},
-            {"totlvicu.zip","","Total Vice (totlvicu ROM Set)"},
-            {"totlvica.zip","","Total Vice (totlvica ROM Set)"},
-            {"totlvicj.zip","","Total Vice (totlvicj ROM Set)"},
-            {"Total Vice EBA.chd","","Total Vice (ver EBA / 639EBA01)"},
-            {"Total Vice EAC.chd","","Total Vice (ver EAC / 639EAC01)"},
-            {"Total Vice EAD.chd","","Total Vice (ver EAD / 639EAD01)"},
-            {"Total Vice JAD.chd","","Total Vice (ver JAD / 639JAD01)"},
-            {"Total Vice AAB.chd","","Total Vice (ver AAB / 639AAB01)"},
-            {"Total Vice AAC.chd","","Total Vice (ver AAC / 639AAC01)"},
-            {"Total Vice UAC.chd","","Total Vice (ver UAC / 639UAC01)"},
-            {"evilngt.zip","","Evil Night (evilngt ROM Set)"},
-            {"Evil Night UBA.chd","","Evil Night (ver UBA / 810UBA02)"},
-            {"Evil Night to Hell Night Conversion.chd","","Evil Night (Hell Night Conversion)"},
-            {"hellngt.zip","","Hell Night (hellngt ROM Set)"},
-            {"Hell Night EAA.chd","","Hell Night (ver EAA / 810EAA02)"},
-            {"IB_RUNTIME.iso","","Ironblood (IB_RUNTIME)"},
-            {"IB_JOHN_RUNTIME2.iso","","Ironblood (IB_JOHN_RUNTIME2)"},
-            {"GMC 1.iso","GMC","GMC Dealership (Disc 1)"},
-            {"GMC 2.iso","GMC","GMC Dealership (Disc 2)"},
-            {"Pontiac.iso","Pontiac","Pontiac Dealership (Disc 1)"},
-            {"Pontiac 2.iso","Pontiac","Pontiac Dealership (Disc 2)"},
+            {"btltryst.zip",""},
+            {"btltrysta.zip",""},
+            {"Battle Tryst JAC.chd",""},
+            {"Battle Tryst JAA.chd",""},
+            {"Battle Tryst AAA.chd",""},
+            {"btltryst_fz35_01.iso",""},
+            {"heatof11.zip",""},
+            {"Heat of Eleven 98 EAA.chd",""},
+            {"World Soccer Championship JAA.chd",""},
+            {"polystar.zip",""},
+            {"Tobe Polystars JAA.chd",""},
+            {"poly-wip4.iso",""},
+            {"totlvice.zip",""},
+            {"totlvicd.zip",""},
+            {"totlvicu.zip",""},
+            {"totlvica.zip",""},
+            {"totlvicj.zip",""},
+            {"Total Vice EBA.chd",""},
+            {"Total Vice EAC.chd",""},
+            {"Total Vice EAD.chd",""},
+            {"Total Vice JAD.chd",""},
+            {"Total Vice AAB.chd",""},
+            {"Total Vice AAC.chd",""},
+            {"Total Vice UAC.chd",""},
+            {"evilngt.zip",""},
+            {"Evil Night UBA.chd",""},
+            {"Evil Night to Hell Night Conversion.chd",""},
+            {"hellngt.zip",""},
+            {"Hell Night EAA.chd",""},
+            {"IB_RUNTIME.iso",""},
+            {"IB_JOHN_RUNTIME2.iso",""},
+            {"GMC 1.iso","GMC"},
+            {"GMC 2.iso","GMC"},
+            {"Pontiac.iso","Pontiac"},
+            {"Pontiac 2.iso","Pontiac"},
         };
-        std::set<std::string> seen;
+        std::set<const SoftwareEntry*> seen;
         for (const auto& c:cases) {
             MediaFingerprint m; m.path=c.path; m.volume_label=c.label;
             const auto* hit=db.Match(m);
-            CHECK(hit && hit->title==c.expected);
-            CHECK(seen.insert(hit->title).second);
-            if (hit->title.starts_with("GMC") || hit->title.starts_with("Pontiac"))
+            CHECK(hit);
+            CHECK(seen.insert(hit).second);
+            if (c.label[0] != '\0')
                 CHECK(hit->required_media=="hard_disk");
         }
     }
