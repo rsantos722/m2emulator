@@ -6,12 +6,11 @@
 namespace m2 {
 namespace {
 i32 Signed(u32 v) { return std::bit_cast<i32>(v); }
+// PowerPC bits run 0 (most significant) to 31 (least significant), inclusive;
+// the range wraps when mb exceeds me.
 u32 Mask(unsigned mb, unsigned me) {
-    u32 mask = 0;
-    for (unsigned i = 0; i < 32; ++i)
-        if (mb <= me ? i >= mb && i <= me : i >= mb || i <= me)
-            mask |= 0x80000000U >> i;
-    return mask;
+    const u32 high = 0xFFFFFFFFU << (31U - me), low = 0xFFFFFFFFU >> mb;
+    return mb <= me ? high & low : high | low;
 }
 } // namespace
 bool Ppc602::ExecuteInteger(u32 op) {
