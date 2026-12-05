@@ -47,10 +47,23 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint)
         const u32 ty = std::min(static_cast<u32>(y) & (vmask >> level), level_height - 1U);
         u32 at = (reg(0x6414 + level * 4U) * 8U) + (ty * level_width + tx) * bits;
         auto read = [&](u32 n) {
-            u32 value = 0;
-            for (u32 i = 0; i < n; ++i, ++at)
-                value = (value << 1U) | ((tram_[(at / 8U) & 16383U] >> (7U - at % 8U)) & 1U);
-            return value;
+            if (n == 0)
+                return 0U;
+            // A field is at most 15 bits, so its MSB-first window needs at
+            // most three bytes, each wrapped independently within TRAM.
+            constexpr u32 tram_mask = static_cast<u32>(kTramSizeBytes - 1U);
+            const u32 byte = at >> 3U;
+            u32 value = tram_[byte & tram_mask], available = 8U - (at & 7U);
+            if (n > available) {
+                value = (value << 8U) | tram_[(byte + 1U) & tram_mask];
+                available += 8U;
+                if (n > available) {
+                    value = (value << 8U) | tram_[(byte + 2U) & tram_mask];
+                    available += 8U;
+                }
+            }
+            at += n;
+            return (value >> (available - n)) & ((1U << n) - 1U);
         };
         const u32 sb = ssb ? read(1) : 0, av = alpha ? read(ad) : 0;
         Color tex{1, 1, 1, 1, 0};

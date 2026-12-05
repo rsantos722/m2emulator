@@ -1,5 +1,6 @@
 #include "m2/machine/machine.h"
 
+#include <array>
 #include <bit>
 #include <cstdlib>
 #include <iostream>
@@ -218,6 +219,119 @@ int main() {
     bus.Write32(src + 36, 0xc0000000);
     draw(false, 1, 1, 1, 1, 1);
     CHECK(((pixel() >> 24U) & 127U) == 63U);
+    // Packed fields are read MSB-first across byte boundaries. A slow
+    // bit-by-bit reference over the seeded TRAM supplies expected samples.
+    std::array<u8, TriangleEngine::kTramSizeBytes> tram{};
+    u32 random = 0x31415926U;
+    for (auto& byte : tram) {
+        random = random * 1664525U + 1013904223U;
+        byte = static_cast<u8>(random >> 24U);
+    }
+    auto seed_tram = [&]() {
+        for (u32 offset = 0; offset < tram.size(); offset += 4U)
+            te.WriteTram(offset, (static_cast<u32>(tram[offset]) << 24U) |
+                                     (static_cast<u32>(tram[offset + 1U]) << 16U) |
+                                     (static_cast<u32>(tram[offset + 2U]) << 8U) |
+                                     static_cast<u32>(tram[offset + 3U]));
+    };
+    auto slow = [&](u32 at, u32 width) {
+        u32 value = 0;
+        for (u32 i = 0; i < width; ++i, ++at)
+            value = (value << 1U) |
+                    ((tram[(at / 8U) & (tram.size() - 1U)] >> (7U - at % 8U)) & 1U);
+        return value;
+    };
+    auto tone = [](u32 value, u32 width) {
+        return static_cast<u32>((static_cast<float>(value) /
+                                 static_cast<float>((1U << width) - 1U)) *
+                                    255.0F +
+                                0.5F);
+    };
+    auto opacity = [](u32 value, u32 width) {
+        return static_cast<u32>((static_cast<float>(value) /
+                                 static_cast<float>((1U << width) - 1U)) *
+                                127.0F);
+    };
+    auto palette = [](u32 index) {
+        return 0x7f000000U | (((index * 73U) & 255U) << 16U) |
+               (((index * 151U + 2U) & 255U) << 8U) | ((index * 199U + 3U) & 255U);
+    };
+    auto configure = [&](u32 format, u32 routing, u32 base) {
+        te.Write32(0x6408, 0x2000);
+        te.Write32(0x643c, format);
+        te.Write32(0x640c, routing);
+        te.Write32(0x6410, 0x8200);
+        te.Write32(0x642c, 7U << 16U);
+        te.Write32(0x6430, 0x3ff03ffU);
+        te.Write32(0x6414, base);
+    };
+    // Maximum literal color width spans two or three bytes at every bit
+    // alignment while the three packed channels advance the cursor.
+    reset();
+    seed_tram();
+    configure(0x140f, 0x4900, 0);
+    for (u32 i = 0; i < 8; ++i) {
+        const u32 at = i * 45U, r = slow(at, 15), g = slow(at + 15U, 15),
+                  b = slow(at + 30U, 15);
+        draw(true, 1, 1, 1, 1, 1, static_cast<float>(i));
+        CHECK((pixel() & 0xffffffU) ==
+              ((tone(r, 15) << 16U) | (tone(g, 15) << 8U) | tone(b, 15)));
+        CHECK(((pixel() >> 24U) & 127U) == 127U && (pixel() >> 31U) == 0);
+    }
+    // An interleaved SSB bit gives the indexed field every alignment while
+    // palette entries make any wrong index visible.
+    reset();
+    seed_tram();
+    for (u32 index = 0; index < 256U; ++index)
+        te.Write32(0x6000U + index * 4U, palette(index));
+    configure(0x608, 0x4a00, 0);
+    for (u32 i = 0; i < 8; ++i) {
+        const u32 at = i * 9U, sb = slow(at, 1), index = slow(at + 1U, 8);
+        draw(true, 1, 1, 1, 1, 1, static_cast<float>(i));
+        CHECK((pixel() & 0x7fffffffU) == palette(index));
+        CHECK((pixel() >> 31U) == sb && ((pixel() >> 24U) & 127U) == 127U);
+    }
+    // Zero-width literal color stays black while packed alpha and SSB survive.
+    reset();
+    seed_tram();
+    configure(0x1e50, 0x4900, 0);
+    for (u32 i = 0; i < 8; ++i) {
+        const u32 at = i * 6U, sb = slow(at, 1), alpha = slow(at + 1U, 5);
+        draw(true, 1, 1, 1, 1, 1, static_cast<float>(i));
+        CHECK((pixel() & 0xffffffU) == 0);
+        CHECK((pixel() >> 31U) == sb && ((pixel() >> 24U) & 127U) == opacity(alpha, 5));
+    }
+    // Zero-width alpha must not advance the cursor before the color fields.
+    reset();
+    seed_tram();
+    configure(0x1e05, 0x4900, 0);
+    for (u32 i = 0; i < 8; ++i) {
+        const u32 at = i * 16U, sb = slow(at, 1), r = slow(at + 1U, 5),
+                  g = slow(at + 6U, 5), b = slow(at + 11U, 5);
+        draw(true, 1, 1, 1, 1, 1, static_cast<float>(i));
+        CHECK((pixel() & 0xffffffU) ==
+              ((tone(r, 5) << 16U) | (tone(g, 5) << 8U) | tone(b, 5)));
+        CHECK((pixel() >> 31U) == sb && ((pixel() >> 24U) & 127U) == 0);
+    }
+    // Maximum alpha width, cursor overflow and per-byte TRAM wrapping. The
+    // programmed base is multiplied by eight in u32 before the texel offset.
+    reset();
+    seed_tram();
+    configure(0x1eff, 0x4900, 0);
+    for (u32 base : {16380U, 0xffffffffU}) {
+        te.Write32(0x6414, base);
+        const u32 base_bits = base * 8U;
+        for (u32 i = 0; i < 8; ++i) {
+            const u32 at = base_bits + i * 61U, sb = slow(at, 1),
+                      alpha = slow(at + 1U, 15), r = slow(at + 16U, 15),
+                      g = slow(at + 31U, 15), b = slow(at + 46U, 15);
+            draw(true, 1, 1, 1, 1, 1, static_cast<float>(i));
+            CHECK((pixel() & 0xffffffU) ==
+                  ((tone(r, 15) << 16U) | (tone(g, 15) << 8U) | tone(b, 15)));
+            CHECK((pixel() >> 31U) == sb);
+            CHECK(((pixel() >> 24U) & 127U) == opacity(alpha, 15));
+        }
+    }
     reset();
     te.Write32(0x8044, zbuf);
     te.Write32(0x804c, 0x80008);
