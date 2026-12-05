@@ -36,8 +36,8 @@ public:
         });
     }
 
-    void Path(const QString& label, std::string& value, bool folder = false, bool inspect = false,
-              bool save = false, std::function<void()> create = {}) {
+    void Path(const QString& label, std::string& value, bool folder = false, bool save = false,
+              std::function<void()> create = {}) {
         auto* row = new QWidget;
         auto* layout = new QHBoxLayout(row);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -51,35 +51,20 @@ public:
             QObject::connect(blank, &QPushButton::clicked, blank, [this, create] { create(); Refresh(); });
         }
         layout_->addRow(label, row);
-        QLabel* info = nullptr;
-        if (inspect) {
-            info = new QLabel;
-            info->setWordWrap(true);
-            info->hide();
-            layout_->addRow(QString{}, info);
-        }
-        const auto inspect_rom = [info, &value] {
-            if (!info) return;
-            info->setVisible(!value.empty());
-            if (!value.empty())
-                info->setText(QString::fromStdString(frontend::InspectBootRom(value).classification));
-        };
         QObject::connect(edit, &QLineEdit::textChanged, row, [&value](const QString& text) {
             value = text.toStdString();
         });
-        QObject::connect(edit, &QLineEdit::editingFinished, row, inspect_rom);
         QObject::connect(browse, &QPushButton::clicked, row, [=] {
             const auto start = edit->text();
             QString path;
             if (folder) path = QFileDialog::getExistingDirectory(row, label, start);
             else if (save) path = QFileDialog::getSaveFileName(row, label, start);
             else path = QFileDialog::getOpenFileName(row, label, start);
-            if (!path.isEmpty()) { edit->setText(path); inspect_rom(); }
+            if (!path.isEmpty()) edit->setText(path);
         });
-        refresh_.push_back([edit, &value, inspect_rom] {
+        refresh_.push_back([edit, &value] {
             const QSignalBlocker blocker(edit);
             edit->setText(QString::fromStdString(value));
-            inspect_rom();
         });
     }
 
@@ -161,9 +146,9 @@ bool EditGlobalSettings(QWidget* parent, frontend::GlobalSettings& global) {
     auto* tabs = new QTabWidget;
     layout->addWidget(tabs);
     Form firmware(Tab(tabs, "Firmware"));
-    firmware.Path("FZ-35S", draft.fz35s_rom, false, true);
-    firmware.Path("FZ-21S", draft.fz21s_rom, false, true);
-    firmware.Path("DevKit ROM", draft.devkit_rom, false, true);
+    firmware.Path("FZ-35S", draft.fz35s_rom);
+    firmware.Path("FZ-21S", draft.fz21s_rom);
+    firmware.Path("DevKit ROM", draft.devkit_rom);
     firmware.Path("DebuggerInfo", draft.devkit_dbinfo);
     firmware.Path("Konami ROMs folder", draft.konami_roms_dir, true);
 
@@ -235,7 +220,7 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
             draft.ram_mib = 0;
             system.Refresh();
         });
-    system.Path("Boot ROM", draft.boot_rom, false, true);
+    system.Path("Boot ROM", draft.boot_rom);
     system.Path("DebuggerInfo", draft.dbinfo);
     system.Choice("RAM", {"Preset default", "8 MiB", "16 MiB"},
         [&] { return draft.ram_mib / 8; }, [&](int i) { draft.ram_mib = i * 8; });
@@ -243,10 +228,10 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
     system.Commands(draft.startup_commands);
 
     media.Path("Disc", draft.disc_path);
-    media.Path("IDE HDD", draft.hard_disk_path, false, false, false, [&] {
+    media.Path("IDE HDD", draft.hard_disk_path, false, false, [&] {
         CreateBlankMedia(&dialog, false, draft.hard_disk_path);
     });
-    media.Path("SuperDisk", draft.superdisk_path, false, false, false, [&] {
+    media.Path("SuperDisk", draft.superdisk_path, false, false, [&] {
         CreateBlankMedia(&dialog, true, draft.superdisk_path);
     });
     media.Path("/remote folder", draft.remote_dir, true);
@@ -254,12 +239,12 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
     arcade.Check("512 × 384 high resolution", draft.arcade_hires);
     arcade.Path("YMZ280B ROM", draft.ymz_rom_path);
 
-    files.Path("BattMem", draft.nvram_path, false, false, true);
-    files.Path("Storage card", draft.storage_card_path, false, false, true);
+    files.Path("BattMem", draft.nvram_path, false, true);
+    files.Path("Storage card", draft.storage_card_path, false, true);
     files.Path("Storage card ROM", draft.storage_card_rom_path);
-    files.Path("Board SRAM", draft.sram_path, false, false, true);
-    files.Path("93C46 EEPROM", draft.eeprom_path, false, false, true);
-    files.Path("Timekeeper", draft.timekeeper_path, false, false, true);
+    files.Path("Board SRAM", draft.sram_path, false, true);
+    files.Path("93C46 EEPROM", draft.eeprom_path, false, true);
+    files.Path("Timekeeper", draft.timekeeper_path, false, true);
     auto* saves_hint = new QLabel("Leave a field empty to keep it in the saves folder automatically.");
     saves_hint->setWordWrap(true);
     saves_hint->setEnabled(false);
@@ -301,7 +286,7 @@ bool CreateBlankMedia(QWidget* parent, bool superdisk, std::string& destination)
     auto* fields = new QFormLayout;
     layout->addLayout(fields);
     Form form(fields);
-    form.Path("Destination", path, false, false, true);
+    form.Path("Destination", path, false, true);
     if (!superdisk) form.Number("Size (MiB)", size, 1, 131072);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto* create = buttons->addButton("Create", QDialogButtonBox::AcceptRole);

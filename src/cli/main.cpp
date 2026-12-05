@@ -1,6 +1,9 @@
 #include <cstdlib>
+#include <bit>
 #include <charconv>
+#include <chrono>
 #include <limits>
+#include <span>
 #include <utility>
 #include <algorithm>
 #include <array>
@@ -12,7 +15,9 @@
 #include <string>
 #include <vector>
 
+#include "m2/bus/memory_map.h"
 #include "m2/machine/machine.h"
+#include "fnv1a.h"
 #include "zip_rom.h"
 #include "../frontend/konami.h"
 #include "../frontend/config.h"
@@ -58,6 +63,8 @@ void PrintUsage() {
         << "  --eject-disc <frame>                      Eject at a zero-based frame (repeatable)\n"
         << "  --swap-disc <frame>:<path>                Insert a disc at a frame (repeatable)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
+        << "  --bench                                   Time the emulation loop and print BENCH stats\n"
+        << "  --hash                                    Print deterministic video/audio/state hashes\n"
         << "  --dump-audio <path.wav>                    Write 44.1 kHz stereo PCM audio\n"
         << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
         << "  --steps <N>                               Execute N CPU cycles instead of frames\n"
@@ -213,6 +220,8 @@ int main(int argc, char** argv) {
     bool use_steps = false;
     bool diag_port = false;
     bool trace_mmio = false;
+    bool bench = false;
+    bool hash_output = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -325,6 +334,14 @@ int main(int argc, char** argv) {
         if (arg == "--steps" && (i + 1) < argc) {
             steps_to_run = static_cast<m2::u64>(std::strtoull(argv[++i], nullptr, 10));
             use_steps = true;
+            continue;
+        }
+        if (arg == "--bench") {
+            bench = true;
+            continue;
+        }
+        if (arg == "--hash") {
+            hash_output = true;
             continue;
         }
         if (arg == "--diag-port") {
@@ -447,6 +464,9 @@ int main(int argc, char** argv) {
             });
     }
 
+    m2::cli::Fnv1a64 video_hash;
+    m2::cli::Fnv1a64 audio_hash;
+    m2::cli::Fnv1a64 state_hash;
     std::ofstream audio;
     m2::u64 audio_bytes = 0;
     auto little = [&](m2::u32 value, unsigned bytes) {
@@ -461,14 +481,34 @@ int main(int argc, char** argv) {
     }
     auto drain_audio = [&]() {
         auto samples = machine.DrainStereoSamples();
+        if (hash_output) {
+            for (const auto sample : samples)
+                audio_hash.UpdateU16(std::bit_cast<m2::u16>(sample));
+        }
         if (audio.is_open()) for (auto sample : samples) { little(static_cast<m2::u16>(sample), 2); audio_bytes += 2; }
     };
     auto& control_port = machine.Bulldog().ControllerPort();
     control_port.SetMouseConnected(mouse_connected);
+
+    const auto& spec = machine.ProfileSpec();
+    const auto hash_video = [&]() {
+        const auto framebuffer = machine.CurrentFramebuffer();
+        video_hash.UpdateU32(framebuffer.width);
+        video_hash.UpdateU32(framebuffer.height);
+        const auto pixels = static_cast<std::size_t>(framebuffer.width) *
+                            static_cast<std::size_t>(framebuffer.height);
+        for (std::size_t i = 0; i < pixels; ++i) video_hash.UpdateU32(framebuffer.rgba8888[i]);
+    };
+
+    m2::u64 frames_executed = 0;
+    m2::u64 emulated_cycles = 0;
+    std::chrono::steady_clock::time_point bench_start{};
+    if (bench) bench_start = std::chrono::steady_clock::now();
     if (use_steps) {
         while (steps_to_run != 0) {
             const auto chunk = std::min<m2::u64>(steps_to_run, 1000000U);
             machine.RunCycles(chunk); drain_audio(); steps_to_run -= chunk;
+            if (bench) emulated_cycles += chunk;
         }
     } else {
         for (m2::u64 f = 0; f < frames_to_run; ++f) {
@@ -502,9 +542,65 @@ int main(int argc, char** argv) {
             }
             for (const auto& input : mouse_inputs)
                 if (f == input.frame) control_port.UpdateMouse(input.dx, input.dy, static_cast<m2::u8>(input.buttons));
+            if (bench) emulated_cycles += machine.CyclesPerFrame();
             machine.RunFrame();
             drain_audio();
+            ++frames_executed;
+            if (hash_output) hash_video();
         }
+    }
+    const double wall_seconds = bench
+        ? std::chrono::duration<double>(std::chrono::steady_clock::now() - bench_start).count()
+        : 0.0;
+
+    if (use_steps && hash_output) {
+        machine.Bulldog().VideoUnit().RenderFrame();
+        hash_video();
+    }
+    if (hash_output) {
+        if (const auto* sdram = machine.Bus().SdramPointer(m2::mem::kSdramBase, spec.sdram_bytes)) {
+            state_hash.UpdateBytes(
+                std::span<const std::uint8_t>(sdram, static_cast<std::size_t>(spec.sdram_bytes)));
+        }
+        const auto hash_cpu = [&](const m2::Ppc602& cpu) {
+            const auto& state = cpu.State();
+            for (const auto value : state.gpr) state_hash.UpdateU32(value);
+            for (const auto value : state.fpr) state_hash.UpdateU32(std::bit_cast<m2::u32>(value));
+            state_hash.UpdateU32(state.pc);
+            state_hash.UpdateU32(state.cr);
+            state_hash.UpdateU32(state.lr);
+            state_hash.UpdateU32(state.ctr);
+            state_hash.UpdateU32(state.xer);
+            state_hash.UpdateU32(state.msr);
+            state_hash.UpdateU32(state.fpscr);
+            state_hash.UpdateU32(state.srr0);
+            state_hash.UpdateU32(state.srr1);
+            state_hash.UpdateU64(state.tb);
+            state_hash.UpdateU32(state.dec);
+        };
+        hash_cpu(machine.MasterCpu());
+        hash_cpu(machine.SlaveCpu());
+    }
+    if (bench || hash_output) std::cout << '\n';
+    if (bench) {
+        const double fps = wall_seconds > 0.0
+            ? static_cast<double>(frames_executed) / wall_seconds
+            : 0.0;
+        const double emulated_seconds = static_cast<double>(emulated_cycles) /
+                                        static_cast<double>(spec.cpu_clock_hz);
+        const double realtime_pct = wall_seconds > 0.0
+            ? 100.0 * emulated_seconds / wall_seconds
+            : 0.0;
+        std::cout << "BENCH frames=" << frames_executed << " cycles=" << emulated_cycles
+                  << std::fixed << std::setprecision(4) << " wall_s=" << wall_seconds
+                  << std::setprecision(2) << " fps=" << fps
+                  << " realtime_pct=" << realtime_pct << '\n';
+    }
+    if (hash_output) {
+        std::cout << "HASH video=" << std::hex << std::setw(16) << std::setfill('0')
+                  << video_hash.Value() << " audio=" << std::setw(16) << audio_hash.Value()
+                  << " state=" << std::setw(16) << state_hash.Value()
+                  << std::dec << std::setfill(' ') << '\n';
     }
 
     if (!persistent_memory.Save(machine)) return EXIT_FAILURE;
@@ -527,7 +623,6 @@ int main(int argc, char** argv) {
         }
         if (!out) { std::cerr << "Failed to write framebuffer: " << dump_path << "\n"; return EXIT_FAILURE; }
     }
-    const auto& spec = machine.ProfileSpec();
     std::cout << "\nProfile: " << spec.name << " (" << (spec.sdram_bytes / (1024U * 1024U))
               << " MiB SDRAM, " << (spec.dual_cpu ? "Dual" : "Single") << " PPC602)\n"
               << "Board:   " << machine.Board().Name() << "\n"

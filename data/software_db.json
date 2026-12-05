@@ -4,7 +4,7 @@
     {
       "title": "IMSA presents World Championship Racing",
       "region": "",
-      "notes": "Requires 16 MiB SDRAM.",
+      "notes": "Requires 16 MiB SDRAM",
       "recommended": {
         "preset": "FZ35S",
         "ram_mib": 16
@@ -30,7 +30,7 @@
     {
       "title": "Tobe! Polystars (polystar ROM Set)",
       "region": "Japan",
-      "notes": "Konami M2 boot/sample ROM set (ver JAA).",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade"
       },
@@ -40,7 +40,7 @@
       "arcade_rom_set": "polystar"
     },
     {
-      "title": "Tobe! Polystars (ver JAA / 623JAA02)",
+      "title": "Tobe! Polystars (JAA)",
       "region": "Japan",
       "notes": "",
       "recommended": {
@@ -54,9 +54,9 @@
       "arcade_rom_set": "polystar"
     },
     {
-      "title": "Tobe! Polystars (FZ-35S Prototype, poly-wip4)",
+      "title": "Tobe! Polystars (poly-wip4 prototype)",
       "region": "",
-      "notes": "FZ-35S prototype disc; separate from the Konami arcade release.",
+      "notes": "",
       "recommended": {
         "preset": "FZ35S"
       },
@@ -67,7 +67,7 @@
     {
       "title": "Battle Tryst (btltryst ROM Set)",
       "region": "Japan",
-      "notes": "Konami M2 parent boot/sample ROM set (ver JAC). Use EEPROM and timekeeper files matching the disc revision.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "ram_mib": 16
@@ -80,7 +80,7 @@
     {
       "title": "Battle Tryst (btltrysta ROM Set)",
       "region": "Japan",
-      "notes": "Konami M2 clone ROM set (ver JAA). MAME clone-only ZIPs may omit parent boot/sample ROMs.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "ram_mib": 16
@@ -91,9 +91,9 @@
       "arcade_rom_set": "btltryst"
     },
     {
-      "title": "Battle Tryst (ver JAC / 636JAC02)",
+      "title": "Battle Tryst (JAC)",
       "region": "Japan",
-      "notes": "Use JAC EEPROM and timekeeper files.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "ram_mib": 16
@@ -105,9 +105,9 @@
       "arcade_rom_set": "btltryst"
     },
     {
-      "title": "Battle Tryst (ver JAA / 636JAA02)",
+      "title": "Battle Tryst (JAA)",
       "region": "Japan",
-      "notes": "Use JAA EEPROM and timekeeper files.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "ram_mib": 16
@@ -119,7 +119,7 @@
       "arcade_rom_set": "btltryst"
     },
     {
-      "title": "Battle Tryst (ver AAA / 636AAA02)",
+      "title": "Battle Tryst (AAA)",
       "region": "Asia",
       "notes": "Use AAA EEPROM and timekeeper files.",
       "recommended": {
@@ -133,9 +133,9 @@
       "arcade_rom_set": "btltryst"
     },
     {
-      "title": "Battle Tryst (FZ-35S Prototype, btltryst_fz35_01)",
+      "title": "Battle Tryst (FZ-35S Prototype)",
       "region": "",
-      "notes": "FZ-35S prototype disc; requires 16 MiB SDRAM.",
+      "notes": "Requires 16 MiB SDRAM",
       "recommended": {
         "preset": "FZ35S",
         "ram_mib": 16
@@ -147,7 +147,7 @@
     {
       "title": "Heat of Eleven '98 (heatof11 ROM Set)",
       "region": "Europe",
-      "notes": "Konami M2 boot/sample ROM set (ver EAA).",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "ram_mib": 16,
@@ -159,7 +159,7 @@
       "arcade_rom_set": "heatof11"
     },
     {
-      "title": "Heat of Eleven '98 (ver EAA / 703EAA02)",
+      "title": "Heat of Eleven '98 (EAA)",
       "region": "Europe",
       "notes": "",
       "recommended": {
@@ -175,9 +175,9 @@
       "arcade_rom_set": "heatof11"
     },
     {
-      "title": "World Soccer Championship (ver JAA / 703JAA02)",
+      "title": "World Soccer Championship (JAA)",
       "region": "Japan",
-      "notes": "Japanese release of Heat of Eleven '98. Requires matching JAA EEPROM and timekeeper.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "ram_mib": 16,
@@ -192,7 +192,7 @@
     {
       "title": "Total Vice (totlvice ROM Set)",
       "region": "Europe",
-      "notes": "Lightgun title. Konami M2 parent boot/sample ROM set (ver EBA).",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -205,7 +205,7 @@
     {
       "title": "Total Vice (totlvicd ROM Set)",
       "region": "Europe",
-      "notes": "Lightgun title. Konami M2 clone ROM set (ver EAD).",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -218,7 +218,7 @@
     {
       "title": "Total Vice (totlvicu ROM Set)",
       "region": "USA",
-      "notes": "Lightgun title. Konami M2 clone ROM set (ver UAC).",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -231,7 +231,7 @@
     {
       "title": "Total Vice (totlvica ROM Set)",
       "region": "Asia",
-      "notes": "Lightgun title. Konami M2 clone ROM set (ver AAB).",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -244,7 +244,7 @@
     {
       "title": "Total Vice (totlvicj ROM Set)",
       "region": "Japan",
-      "notes": "Lightgun title. Konami M2 clone ROM set (ver JAD).",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -255,9 +255,9 @@
       "arcade_rom_set": "totlvice"
     },
     {
-      "title": "Total Vice (ver EBA / 639EBA01)",
+      "title": "Total Vice (EBA)",
       "region": "Europe",
-      "notes": "Lightgun title. Video mode and EEPROM calibration depend on disc revision.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -269,9 +269,9 @@
       "arcade_rom_set": "totlvice"
     },
     {
-      "title": "Total Vice (ver EAC / 639EAC01)",
+      "title": "Total Vice (EAC)",
       "region": "Europe",
-      "notes": "Lightgun title; 512x384 arcade video and EAC EEPROM.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_hires": true,
@@ -284,7 +284,7 @@
       "arcade_rom_set": "totlvice"
     },
     {
-      "title": "Total Vice (ver EAD / 639EAD01)",
+      "title": "Total Vice (EAD)",
       "region": "Europe",
       "notes": "Lightgun title.",
       "recommended": {
@@ -298,9 +298,9 @@
       "arcade_rom_set": "totlvice"
     },
     {
-      "title": "Total Vice (ver JAD / 639JAD01)",
+      "title": "Total Vice (JAD)",
       "region": "Japan",
-      "notes": "Lightgun title; 512x384 arcade video and JAD EEPROM.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_hires": true,
@@ -313,9 +313,9 @@
       "arcade_rom_set": "totlvice"
     },
     {
-      "title": "Total Vice (ver AAB / 639AAB01)",
+      "title": "Total Vice (AAB)",
       "region": "Asia",
-      "notes": "Lightgun title; 512x384 arcade video and AAB EEPROM.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_hires": true,
@@ -328,9 +328,9 @@
       "arcade_rom_set": "totlvice"
     },
     {
-      "title": "Total Vice (ver AAC / 639AAC01)",
+      "title": "Total Vice (AAC)",
       "region": "Asia",
-      "notes": "Lightgun title; 512x384 arcade video and AAB EEPROM.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_hires": true,
@@ -343,9 +343,9 @@
       "arcade_rom_set": "totlvice"
     },
     {
-      "title": "Total Vice (ver UAC / 639UAC01)",
+      "title": "Total Vice (UAC)",
       "region": "USA",
-      "notes": "Lightgun title; 512x384 arcade video and UAC EEPROM.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_hires": true,
@@ -360,7 +360,7 @@
     {
       "title": "Evil Night (evilngt ROM Set)",
       "region": "USA",
-      "notes": "Lightgun title; requires a complete boot/sample set and matching persistent memory.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -371,9 +371,9 @@
       "arcade_rom_set": "evilngt"
     },
     {
-      "title": "Evil Night (ver UBA / 810UBA02)",
+      "title": "Evil Night (UBA)",
       "region": "USA",
-      "notes": "Lightgun title; requires a complete boot/sample set and matching persistent memory.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -388,7 +388,7 @@
     {
       "title": "Evil Night (Hell Night Conversion)",
       "region": "USA",
-      "notes": "Modded conversion disc. Lightgun title; low-resolution arcade video with space-padded UBA EEPROM and timekeeper.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_lightgun_crosshair": true
@@ -402,7 +402,7 @@
     {
       "title": "Hell Night (hellngt ROM Set)",
       "region": "Europe",
-      "notes": "Lightgun title. MAME clone-only ZIPs may omit the parent boot and sample ROMs.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_hires": true,
@@ -414,9 +414,9 @@
       "arcade_rom_set": "hellngt"
     },
     {
-      "title": "Hell Night (ver EAA / 810EAA02)",
+      "title": "Hell Night (EAA)",
       "region": "Europe",
-      "notes": "Lightgun title; 512x384 arcade video and initialized EEPROM.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "arcade_hires": true,
@@ -432,7 +432,7 @@
     {
       "title": "Ironblood (IB_RUNTIME)",
       "region": "",
-      "notes": "Prototype runtime disc.",
+      "notes": "",
       "recommended": {
         "preset": "FZ35S"
       },
@@ -444,7 +444,7 @@
     {
       "title": "Ironblood (IB_JOHN_RUNTIME2)",
       "region": "",
-      "notes": "Prototype runtime disc.",
+      "notes": ".",
       "recommended": {
         "preset": "FZ35S"
       },
@@ -470,7 +470,7 @@
     {
       "title": "GMC Dealership (Disc 1)",
       "region": "USA",
-      "notes": "Dealership DVDs require a writable IDE hard disk image.",
+      "notes": "Requires an IDE hard disk",
       "required_media": "hard_disk",
       "recommended": {
         "preset": "FZ35S",
@@ -487,7 +487,7 @@
     {
       "title": "GMC Dealership (Disc 2)",
       "region": "USA",
-      "notes": "Dealership DVDs require a writable IDE hard disk image.",
+      "notes": "Requires an IDE hard disk",
       "required_media": "hard_disk",
       "recommended": {
         "preset": "FZ35S",
@@ -504,7 +504,7 @@
     {
       "title": "Pontiac Dealership (Disc 1)",
       "region": "USA",
-      "notes": "Dealership DVDs require a writable IDE hard disk image.",
+      "notes": "Requires an IDE hard disk",
       "required_media": "hard_disk",
       "recommended": {
         "preset": "FZ35S",
@@ -522,7 +522,7 @@
     {
       "title": "Pontiac Dealership (Disc 2)",
       "region": "USA",
-      "notes": "Dealership DVDs require a writable IDE hard disk image.",
+      "notes": "Requires an IDE hard disk",
       "required_media": "hard_disk",
       "recommended": {
         "preset": "FZ35S",
@@ -539,7 +539,7 @@
     {
       "title": "M2 Morsels",
       "region": "",
-      "notes": "Technology demo compilation.",
+      "notes": "",
       "recommended": {
         "preset": "FZ35S"
       },
@@ -550,7 +550,7 @@
     {
       "title": "Portfolio OS SDK Test Disc (Kernel V33.9)",
       "region": "",
-      "notes": "Portfolio OS SDK test disc.",
+      "notes": "",
       "recommended": {
         "preset": "FZ35S"
       },
