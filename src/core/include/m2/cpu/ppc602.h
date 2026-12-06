@@ -76,7 +76,10 @@ class Ppc602 : public CacheSnooper {
 
     /// Advance architectural timers by CPU ticks (one tick per interpreted instruction).
     void Tick(CycleCount ticks = 1) noexcept;
-    void SetTimeBaseDivider(u32 divider) noexcept { tb_divider_ = (divider == 0) ? 1U : divider; }
+    void SetTimeBaseDivider(u32 divider) noexcept {
+        tb_divider_ = (divider == 0) ? 1U : divider;
+        tb_countdown_ = tb_divider_;
+    }
     void RaiseException(u32 vector, u32 cause = 0, bool next_instruction = false);
 
     void SetExternalInterrupt(bool asserted) noexcept { state_.external_irq_pending = asserted; }
@@ -109,7 +112,20 @@ class Ppc602 : public CacheSnooper {
     static constexpr u32 kInstructionCacheFlashInvalidate = 0x0800U;
     static constexpr unsigned InstructionSetIndex(u32 address) { return (address >> 5U) & 63U; }
     std::array<InstructionSet, 64> instruction_cache_{};
+    /// Last block hit by fetch; sequential fetches skip the set search.
+    InstructionSet *cached_instruction_set_ = nullptr;
+    InstructionBlock *cached_instruction_block_ = nullptr;
+    unsigned cached_instruction_way_ = 0;
     u32 FetchInstruction(u32 pa, bool cache_inhibited);
+    [[nodiscard]] u32 FetchInstructionFast(u32 pa, bool cache_inhibited) {
+        if (!cache_inhibited && (state_.hid0 & kInstructionCacheEnable) != 0 &&
+            cached_instruction_block_ != nullptr && cached_instruction_block_->valid &&
+            cached_instruction_block_->base == (pa & ~31U)) {
+            cached_instruction_set_->least_recently_used = cached_instruction_way_ ^ 1U;
+            return cached_instruction_block_->words[(pa >> 2U) & 7U];
+        }
+        return FetchInstruction(pa, cache_inhibited);
+    }
 
     /// Page/block attributes decoded from BAT, PTE, or HID0[WIMG].
     struct MemoryAttributes {
@@ -216,13 +232,40 @@ class Ppc602 : public CacheSnooper {
         return (ea >> (protection_only ? 17U : 12U)) & 31U;
     }
     std::array<TlbEntry, 32> itlb_{}, dtlb_{};
+
+    /// Recently resolved instruction translations. Any MMU-visible state change
+    /// bumps the generation, which invalidates every entry at once.
+    struct InstructionTranslationEntry {
+        u32 ea_page = 0;
+        u32 pa_page = 0;
+        MemoryAttributes attributes{};
+        u64 generation = 0;
+        bool valid = false;
+    };
+    static constexpr unsigned kInstructionTranslations = 64;
+    std::array<InstructionTranslationEntry, kInstructionTranslations>
+        instruction_translations_{};
+    u64 translation_generation_ = 1;
+    void InvalidateTranslationCache() noexcept { ++translation_generation_; }
+    [[nodiscard]] bool TranslateInstructionFast(u32 ea, u32 &pa, MemoryAttributes &attributes) {
+        auto &cached =
+            instruction_translations_[(ea >> 12U) & (kInstructionTranslations - 1U)];
+        if (cached.valid && cached.generation == translation_generation_ &&
+            cached.ea_page == (ea & 0xFFFFF000U)) {
+            pa = cached.pa_page | (ea & 0xFFFU);
+            attributes = cached.attributes;
+            return true;
+        }
+        return Translate(ea, true, false, pa, &attributes);
+    }
+
     std::array<u32, 4> temporary_gpr_{};
     void WriteMsr(u32 value);
     bool reservation_valid_ = false;
     u32 reservation_address_ = 0;
     u64 reservation_generation_ = 0;
     u32 tb_divider_ = 1;
-    u32 tb_cycle_accum_ = 0;
+    u32 tb_countdown_ = 1;
     bool fault_ = false;
     void AdvanceTimersForStep() noexcept;
     bool Translate(u32 ea, bool instruction, bool store, u32 &pa,

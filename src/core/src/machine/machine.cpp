@@ -97,6 +97,7 @@ void Machine::Reset() {
     cde_.Reset(spec_.profile, spec_.video_standard, board_->SystemConfigStraps(),
                board_->BioBusDeviceDetect(), board_->BioBusMediaBlock());
     cde_.SetGpio1Input(board_->CdeGpio1Input());
+    cde_irq_asserted_ = false;
     master_cpu_.Reset();
     slave_cpu_.Reset();
     if (spec_.dual_cpu) slave_cpu_.MutableState().halted = false;
@@ -252,8 +253,7 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
 void Machine::RunCyclesFast(CycleCount count) {
     for (CycleCount i = 0; i < count; ++i) {
         cde_.SetGpio1Input(board_->CdeGpio1Input());
-        if (cde_.HasPendingInterrupt()) bda_.RaiseInterrupt(8U);
-        else bda_.ClearInterrupt(8U);
+        SyncCdeInterrupt();
         master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
         master_cpu_.Step();
         if (spec_.dual_cpu) {
@@ -278,8 +278,7 @@ void Machine::RunCyclesDetailed(CycleCount count) {
     for (CycleCount i = 0; i < count; ++i) {
         profiler_.SetPhase(ProfileZone::Interrupts);
         cde_.SetGpio1Input(board_->CdeGpio1Input());
-        if (cde_.HasPendingInterrupt()) bda_.RaiseInterrupt(8U);
-        else bda_.ClearInterrupt(8U);
+        SyncCdeInterrupt();
         master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
 
         profiler_.SetPhase(ProfileZone::MasterCpu);

@@ -75,14 +75,6 @@ void Cde::SetDiagPortConnected(bool connected) noexcept {
     }
 }
 
-void Cde::SetGpio1Input(bool high) noexcept {
-    if (high != gpio1_input_) {
-        const u32 edge_enable = high ? 0x10U : 0x08U;
-        if (gpio1_ & edge_enable) int_status_ |= 4U;
-        gpio1_input_ = high;
-    }
-}
-
 u32 Cde::Read32(PhysAddr offset, CpuId) {
     if (offset >= 0x0240U && offset <= 0x027cU) return bio_timing_[(offset - 0x0240U) / 4U];
     if (offset >= 0x1000U && offset <= 0x103cU)

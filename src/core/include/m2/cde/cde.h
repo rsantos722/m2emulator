@@ -35,7 +35,6 @@ public:
                VideoStandard video_standard = VideoStandard::Ntsc,
                u32 board_straps = 0, u32 device_detect = 0, u32 media_block = 0);
     void SetMediaBlock(u32 bits) noexcept { bblock_ |= bits; }
-    void SetGpio1Input(bool high) noexcept;
     void ClearBlockEnableForSoftReset() noexcept { bblock_en_ &= ~1U; }
 
     void SetDiscEjectCallback(std::function<void()> cb) { on_disc_eject_ = std::move(cb); }
@@ -54,6 +53,12 @@ public:
 
     [[nodiscard]] bool HasPendingInterrupt() const noexcept {
         return (int_status_ & int_enable_) != 0;
+    }
+    void SetGpio1Input(bool high) noexcept {
+        if (high == gpio1_input_) return;
+        const u32 edge_enable = high ? 0x10U : 0x08U;
+        if ((gpio1_ & edge_enable) != 0) int_status_ |= 4U;
+        gpio1_input_ = high;
     }
 
 private:

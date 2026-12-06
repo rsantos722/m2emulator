@@ -3,6 +3,7 @@
 #include "m2/bus/memory_map.h"
 #include "m2/common/log.h"
 
+#include <bit>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -24,10 +25,14 @@ void Ppc602::Reset(bool preserve_instruction_cache) {
     temporary_gpr_ = {};
     itlb_ = {};
     dtlb_ = {};
+    cached_instruction_set_ = nullptr;
+    cached_instruction_block_ = nullptr;
+    cached_instruction_way_ = 0;
+    InvalidateTranslationCache();
     if (!preserve_instruction_cache)
         instruction_cache_ = {};
     reservation_valid_ = false;
-    tb_cycle_accum_ = 0;
+    tb_countdown_ = tb_divider_;
     fault_ = false;
     state_.pc = mem::kPpcResetVector;
     state_.msr = 0x40;
@@ -38,13 +43,8 @@ void Ppc602::Reset(bool preserve_instruction_cache) {
     state_.halted = id_ == CpuId::Slave;
 }
 void Ppc602::AdvanceTimersForStep() noexcept {
-    if (tb_divider_ <= 1U) {
-        Tick(1);
-        return;
-    }
-    ++tb_cycle_accum_;
-    if (tb_cycle_accum_ >= tb_divider_) {
-        tb_cycle_accum_ -= tb_divider_;
+    if (--tb_countdown_ == 0) {
+        tb_countdown_ = tb_divider_;
         Tick(1);
     }
 }
@@ -58,6 +58,10 @@ void Ppc602::Tick(CycleCount ticks) noexcept {
 void Ppc602::WriteMsr(u32 value) {
     if (((state_.msr ^ value) & 0x20000U) != 0)
         for (unsigned i = 0; i < 4; ++i) std::swap(state_.gpr[i], temporary_gpr_[i]);
+    // Only IR, DR and the privilege/key bits feed translation. Critical
+    // sections toggle EE constantly; invalidating the instruction cache on
+    // those writes would defeat the translation cache.
+    if (((state_.msr ^ value) & 0x00804030U) != 0) InvalidateTranslationCache();
     state_.msr = value;
 }
 void Ppc602::RaiseException(u32 vector, u32 cause, bool next_instruction) {
@@ -83,12 +87,32 @@ void Ppc602::Record(u32 value) {
 }
 bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
                        MemoryAttributes *attributes, bool raise_faults, bool cache_zero) {
+    if (instruction && !store) {
+        auto &cached =
+            instruction_translations_[(ea >> 12U) & (kInstructionTranslations - 1U)];
+        if (cached.valid && cached.generation == translation_generation_ &&
+            cached.ea_page == (ea & 0xFFFFF000U)) {
+            pa = cached.pa_page | (ea & 0xFFFU);
+            if (attributes) *attributes = cached.attributes;
+            return true;
+        }
+    }
     // Real addressing mode (MSR[IR/DR] = 0) and the 602 protection-only mode
     // take their WIMG attributes from HID0[WIMG].
     const MemoryAttributes defaults = DecodeAttributes(state_.hid0 & 0xFU);
     if (attributes)
         *attributes = defaults;
     pa = ea;
+    const auto remember = [&](const MemoryAttributes &resolved) {
+        if (!instruction || store) return;
+        auto &cached =
+            instruction_translations_[(ea >> 12U) & (kInstructionTranslations - 1U)];
+        cached.ea_page = ea & 0xFFFFF000U;
+        cached.pa_page = pa & 0xFFFFF000U;
+        cached.attributes = resolved;
+        cached.generation = translation_generation_;
+        cached.valid = true;
+    };
     if ((state_.msr & (instruction ? 0x20U : 0x10U)) == 0)
         return true;
     const auto &bat = instruction ? state_.ibat : state_.dbat;
@@ -101,8 +125,10 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
         const u32 pp = lower & 3U;
         if (pp != 0 && (!store || pp == 2)) {
             pa = (lower & 0xFFFE0000U & ~mask) | (ea & mask);
+            const MemoryAttributes resolved = DecodeAttributes((lower >> 3U) & 0xFU);
             if (attributes)
-                *attributes = DecodeAttributes((lower >> 3U) & 0xFU);
+                *attributes = resolved;
+            remember(resolved);
             return true;
         }
         if (raise_faults) {
@@ -124,8 +150,10 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
             const bool bit = (entry.permissions & (0x80000000U >> ((ea >> 12U) & 31U))) != 0;
             const u32 key =
                 state_.sr[0] & ((state_.msr & 0x00804000U) != 0 ? 0x20000000U : 0x40000000U);
-            if (key == 0 || (instruction ? !bit : !store || bit))
+            if (key == 0 || (instruction ? !bit : !store || bit)) {
+                remember(defaults);
                 return true;
+            }
             if (raise_faults) {
                 if (cache_zero && ((state_.hid0 & kDataCacheEnable) == 0 ||
                                    defaults.write_through || !defaults.cacheable)) {
@@ -150,12 +178,14 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
         if (entry.valid && !entry.protection_only && entry.address == (ea & 0xFFFFF000U) &&
             entry.vsid == (segment & 0xFFFFFFU)) {
             const u32 pp = entry.permissions & 3U;
+            const MemoryAttributes resolved = DecodeAttributes((entry.permissions >> 3U) & 0xFU);
             if (attributes)
-                *attributes = DecodeAttributes((entry.permissions >> 3U) & 0xFU);
+                *attributes = resolved;
             const bool read_ok = !key || pp != 0;
             const bool write_ok = key ? pp == 2 : pp != 3;
             if (read_ok && (!store || write_ok) && (!instruction || (segment & 0x10000000U) == 0)) {
                 pa = (entry.permissions & 0xFFFFF000U) | (ea & 0xFFFU);
+                remember(resolved);
                 return true;
             }
             if (raise_faults) {
@@ -307,11 +337,19 @@ u32 Ppc602::FetchInstruction(u32 pa, bool cache_inhibited) {
 
     const u32 base = pa & ~31U;
     const unsigned word = (pa >> 2U) & 7U;
+    if (cached_instruction_block_ != nullptr && cached_instruction_block_->valid &&
+        cached_instruction_block_->base == base) {
+        cached_instruction_set_->least_recently_used = cached_instruction_way_ ^ 1U;
+        return cached_instruction_block_->words[word];
+    }
     auto &set = instruction_cache_[InstructionSetIndex(pa)];
     for (unsigned way = 0; way < set.ways.size(); ++way) {
-        const auto &block = set.ways[way];
+        auto &block = set.ways[way];
         if (block.valid && block.base == base) {
             set.least_recently_used = way ^ 1U;
+            cached_instruction_set_ = &set;
+            cached_instruction_block_ = &block;
+            cached_instruction_way_ = way;
             return block.words[word];
         }
     }
@@ -327,6 +365,9 @@ u32 Ppc602::FetchInstruction(u32 pa, bool cache_inhibited) {
     for (unsigned i = 0; i < block.words.size(); ++i)
         block.words[i] = bus_.Read32(base + i * 4U, id_);
     set.least_recently_used = way ^ 1U;
+    cached_instruction_set_ = &set;
+    cached_instruction_block_ = &block;
+    cached_instruction_way_ = way;
     return block.words[word];
 }
 
@@ -354,7 +395,7 @@ CycleCount Ppc602::Step() {
     }
     u32 pa = 0;
     MemoryAttributes attributes;
-    if (!Translate(state_.pc, true, false, pa, &attributes)) {
+    if (!TranslateInstructionFast(state_.pc, pa, attributes)) {
         AdvanceTimersForStep();
         return 1;
     }
@@ -366,12 +407,69 @@ CycleCount Ppc602::Step() {
         AdvanceTimersForStep();
         return 1;
     }
-    const u32 op = FetchInstruction(pa, !attributes.cacheable);
+    const u32 op = FetchInstructionFast(pa, !attributes.cacheable);
     const u32 pc = state_.pc;
     // Trace state is sampled before execution: mtmsr takes effect for the
     // following instruction, matching the 602's completion-time trace rule.
     const u32 trace_msr = state_.msr;
-    if (!ExecuteInteger(op) && !ExecuteMemory(op) && !ExecuteFloat(op) && !ExecuteSystem(op)) {
+    const unsigned primary = op >> 26U;
+    // Dispatch by primary opcode so an instruction does not probe handlers that
+    // cannot decode it. Extended (31) opcodes still try integer, memory, then
+    // system, matching the order those units claim them.
+    bool handled = false;
+    if (primary == 31U) {
+        const unsigned xo = (op >> 1U) & 1023U;
+        const unsigned d = (op >> 21U) & 31U;
+        // The OS enters and leaves critical sections constantly; keep mfmsr,
+        // mtmsr and sync off the extended-opcode probe path.
+        if (xo == 83U || xo == 146U) {
+            if ((state_.msr & 0x4000U) != 0) {
+                RaiseException(0x700, 0x40000);
+            } else if (xo == 83U) {
+                state_.gpr[d] = state_.msr;
+            } else {
+                WriteMsr(state_.gpr[d]);
+            }
+            handled = true;
+        } else if (xo == 598U) {
+            handled = true;
+        } else {
+            handled = ExecuteInteger(op) || ExecuteMemory(op) || ExecuteSystem(op);
+        }
+    } else if (primary == 18U) {
+        const u32 disp = static_cast<u32>(std::bit_cast<i32>((op & 0x03FFFFFCU) << 6U) >> 6U);
+        const u32 pc_now = state_.pc;
+        const u32 target = (op & 2U) != 0 ? disp : pc_now + disp;
+        if ((op & 1U) != 0) state_.lr = pc_now + 4;
+        state_.pc = target - 4U;
+        handled = true;
+    } else if (primary == 19U) {
+        // isync is a no-op here; it dominates the guest's lock spin loop.
+        if (((op >> 1U) & 1023U) == 150U)
+            handled = true;
+        else
+            handled = ExecuteSystem(op);
+    } else if (primary >= 24U && primary <= 29U) {
+        // ori/oris/xori/xoris/andi./andis. are common in address construction.
+        const unsigned s = (op >> 21U) & 31U;
+        const unsigned a = (op >> 16U) & 31U;
+        const u32 ui = (primary & 1U) != 0 ? (op & 0xFFFFU) << 16U : op & 0xFFFFU;
+        const u32 value = primary < 26U ? state_.gpr[s] | ui
+                          : primary < 28U ? state_.gpr[s] ^ ui
+                                         : state_.gpr[s] & ui;
+        state_.gpr[a] = value;
+        if (primary >= 28U) Record(value);
+        handled = true;
+    } else if (primary == 16U || primary == 17U || primary == 3U) {
+        handled = ExecuteSystem(op);
+    } else if (primary >= 32U && primary <= 55U) {
+        handled = ExecuteMemory(op);
+    } else if (primary == 59U || primary == 63U) {
+        handled = ExecuteFloat(op);
+    } else {
+        handled = ExecuteInteger(op);
+    }
+    if (!handled) {
         std::ostringstream message;
         message << "Unimplemented opcode at PC 0x" << std::hex << std::setw(8) << std::setfill('0')
                 << pc << ": 0x" << std::setw(8) << op;
@@ -380,17 +478,19 @@ CycleCount Ppc602::Step() {
     }
     if (!fault_) {
         state_.pc += 4;
-        const unsigned primary = op >> 26U;
-        const unsigned extended = (op >> 1U) & 1023U;
-        const bool is_branch =
-            primary == 16U || primary == 18U ||
-            (primary == 19U && (extended == 16U || extended == 528U));
-        // The 602 deviates from the architecture by never tracing isync.
-        const bool is_isync = primary == 19U && extended == 150U;
-        if ((trace_msr & 0x400U) != 0 && !is_isync)
-            RaiseException(0xD00);
-        else if ((trace_msr & 0x200U) != 0 && is_branch)
-            RaiseException(0xD00);
+        // Trace bookkeeping is only needed when either trace mode is enabled.
+        if ((trace_msr & 0x600U) != 0) {
+            const unsigned extended = (op >> 1U) & 1023U;
+            const bool is_branch =
+                primary == 16U || primary == 18U ||
+                (primary == 19U && (extended == 16U || extended == 528U));
+            // The 602 deviates from the architecture by never tracing isync.
+            const bool is_isync = primary == 19U && extended == 150U;
+            if ((trace_msr & 0x400U) != 0 && !is_isync)
+                RaiseException(0xD00);
+            else if ((trace_msr & 0x200U) != 0 && is_branch)
+                RaiseException(0xD00);
+        }
     }
     AdvanceTimersForStep();
     return 1;

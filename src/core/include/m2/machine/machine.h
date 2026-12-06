@@ -92,6 +92,16 @@ private:
     void RunCyclesFast(CycleCount count);
     void RunCyclesDetailed(CycleCount count);
 
+    /// Forward the CDE interrupt line into the BDA only when it changes; the
+    /// line is clear on almost every cycle.
+    void SyncCdeInterrupt() noexcept {
+        const bool asserted = cde_.HasPendingInterrupt();
+        if (asserted == cde_irq_asserted_) return;
+        cde_irq_asserted_ = asserted;
+        if (asserted) bda_.RaiseInterrupt(8U);
+        else bda_.ClearInterrupt(8U);
+    }
+
     MachineConfig config_;
     MachineProfileSpec spec_;
     Scheduler scheduler_;
@@ -107,6 +117,7 @@ private:
     ConsoleCallback console_cb_;
     bool pending_soft_reset_ = false;
     bool pending_hard_reset_ = false;
+    bool cde_irq_asserted_ = false;
     u64 frame_count_ = 0;
 };
 

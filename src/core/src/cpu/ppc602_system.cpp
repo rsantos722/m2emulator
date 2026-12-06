@@ -66,6 +66,10 @@ u32 Ppc602::ReadSpr(unsigned spr) {
     }
 }
 bool Ppc602::WriteSpr(unsigned spr, u32 v) {
+    // BATs, SDR1, HID0 and the software TLB reload registers all feed
+    // translation; invalidate every cached instruction translation on any SPR
+    // write rather than tracking each register individually.
+    InvalidateTranslationCache();
     if (spr >= 272 && spr <= 275) {
         state_.sprg[spr - 272] = v;
         return true;
@@ -325,6 +329,7 @@ bool Ppc602::ExecuteSystem(u32 op) {
                          ((state_.msr & 0x800000U) ? 4U : 0U) |
                          ((state_.msr & 0x4000U) ? 8U : 0U);
         state_.msr = (state_.msr & ~0x0080c000U) | 0x00400000U;
+        InvalidateTranslationCache();
         return true;
     case 628: // dsa: restore access and interrupt state saved by esa.
         state_.msr = (state_.msr & ~0x00c0c000U) |
@@ -332,6 +337,7 @@ bool Ppc602::ExecuteSystem(u32 op) {
                      ((state_.esasrr & 2U) ? 0x400000U : 0U) |
                      ((state_.esasrr & 4U) ? 0x800000U : 0U) |
                      ((state_.esasrr & 8U) ? 0x4000U : 0U);
+        InvalidateTranslationCache();
         return true;
     case 595:
         if (!privileged())
@@ -344,10 +350,12 @@ bool Ppc602::ExecuteSystem(u32 op) {
     case 210:
         if (!privileged())
             state_.sr[a & 15U] = state_.gpr[d];
+        InvalidateTranslationCache();
         return true;
     case 242:
         if (!privileged())
             state_.sr[state_.gpr[b] >> 28U] = state_.gpr[d];
+        InvalidateTranslationCache();
         return true;
     case 978:
     case 1010: {
@@ -359,6 +367,7 @@ bool Ppc602::ExecuteSystem(u32 op) {
         tlb[TlbSlotIndex(addr, po)] = {addr & (po ? 0xFFFE0000U : 0xFFFFF000U),
                                        state_.sr[po ? 0U : addr >> 28U] & 0xFFFFFFU, state_.mmu[6],
                                        true, po};
+        InvalidateTranslationCache();
         return true;
     }
     case 306:
@@ -367,6 +376,7 @@ bool Ppc602::ExecuteSystem(u32 op) {
             return true;
         itlb_ = {};
         dtlb_ = {};
+        InvalidateTranslationCache();
         return true;
     case 982: {
         // On the 602 icbi invalidates both ways by effective index, without
