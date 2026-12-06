@@ -11,6 +11,18 @@ class TriangleEngine final : public MmioDevice {
   public:
     static constexpr std::size_t kTramSizeBytes = 16384;
     static constexpr std::size_t kPipEntries = 256;
+    // Draw-state histogram bits. Counts describe valid, rasterized triangles;
+    // covered samples include scissor/depth/discard rejects and cost two clocks.
+    static constexpr u32 kRasterTextured = 1, kRasterBlended = 2, kRasterDepth = 4,
+                         kRasterSourceRead = 8, kRasterFlatColor = 16;
+    struct RasterModeStats {
+        u64 triangles = 0, covered_pixels = 0;
+    };
+    struct RasterStats {
+        u64 triangles = 0, bounding_box_pixels = 0, covered_pixels = 0;
+        u64 fast_path_triangles = 0, fast_path_pixels = 0;
+        std::array<RasterModeStats, 32> modes{};
+    };
     explicit TriangleEngine(AddressBus& bus);
     void Reset();
     /// Advance by CPU clocks (Bulldog/PowerBus runs at half this rate).
@@ -25,6 +37,12 @@ class TriangleEngine final : public MmioDevice {
     [[nodiscard]] u32 InstructionWritePointer() const noexcept { return iwp_; }
     u32 ReadTram(u32 offset) const;
     void WriteTram(u32 offset, u32 value);
+    /// Host-only counters survive guest resets; clear them at capture boundaries.
+    void SetRasterStatsEnabled(bool enabled) noexcept { raster_stats_enabled_ = enabled; }
+    void ClearRasterStats() noexcept { raster_stats_ = {}; }
+    [[nodiscard]] const RasterStats& GetRasterStats() const noexcept { return raster_stats_; }
+    /// Diagnostic reference path for pixel/timing comparisons.
+    void SetRasterFastPathEnabled(bool enabled) noexcept { raster_fast_path_enabled_ = enabled; }
 
   private:
     struct Vertex {
@@ -52,6 +70,9 @@ class TriangleEngine final : public MmioDevice {
     [[nodiscard]] TextureState PrepareTexture() const;
     Color Texture(float u, float v, float footprint, const TextureState& state) const;
     AddressBus& bus_;
+    bool raster_stats_enabled_ = false;
+    bool raster_fast_path_enabled_ = true;
+    RasterStats raster_stats_{};
     std::function<void(u32, u32)> interrupt_;
     u32 irp_ = 0, iwp_ = 0, packet_ = 0, resume_ = 0;
     bool running_ = false, executing_ = false, paused_ = false;

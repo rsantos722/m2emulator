@@ -69,6 +69,8 @@ void PrintUsage() {
         << "  --frame-profile <coarse|detail>           Report host time per emulator subsystem\n"
         << "      coarse: per-slice peripherals plus the whole CPU core\n"
         << "      detail: splits the CPU core into CPU, graphics engine and audio DSP\n"
+        << "  --graphics-profile                       Count raster workload by draw state\n"
+        << "  --reference-rasterizer                   Disable raster fast paths for comparison\n"
         << "  --hash                                    Print deterministic video/audio/state hashes\n"
         << "  --dump-audio <path.wav>                    Write 44.1 kHz stereo PCM audio\n"
         << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
@@ -97,6 +99,26 @@ bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {
         return true;
     }
     return false;
+}
+
+void PrintGraphicsProfile(const m2::TriangleEngine::RasterStats& stats) {
+    using Te = m2::TriangleEngine;
+    std::cout << "\nGRAPHICS PROFILE triangles=" << stats.triangles
+              << " bbox_pixels=" << stats.bounding_box_pixels
+              << " covered_pixels=" << stats.covered_pixels
+              << " fast_triangles=" << stats.fast_path_triangles
+              << " fast_covered_pixels=" << stats.fast_path_pixels << '\n';
+    for (std::size_t mode = 0; mode < stats.modes.size(); ++mode) {
+        const auto& row = stats.modes[mode];
+        if (row.triangles == 0) continue;
+        std::cout << "  " << ((mode & Te::kRasterTextured) ? "textured" : "untextured")
+                  << ((mode & Te::kRasterFlatColor) ? " flat" : " varying")
+                  << ((mode & Te::kRasterBlended) ? " blend" : "")
+                  << ((mode & Te::kRasterDepth) ? " depth" : "")
+                  << ((mode & Te::kRasterSourceRead) ? " source-read" : "")
+                  << " triangles=" << row.triangles << " covered_pixels=" << row.covered_pixels
+                  << '\n';
+    }
 }
 
 void PrintFrameProfile(const m2::MachineProfiler& profiler,
@@ -283,9 +305,13 @@ int main(int argc, char** argv) {
     bool hash_output = false;
     bool frame_profile = false;
     bool frame_profile_detail = false;
+    bool graphics_profile = false;
+    bool reference_rasterizer = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
+        if (arg == "--graphics-profile") { graphics_profile = true; continue; }
+        if (arg == "--reference-rasterizer") { reference_rasterizer = true; continue; }
         if (arg == "--help" || arg == "-h") {
             PrintUsage();
             return EXIT_SUCCESS;
@@ -455,6 +481,7 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
     m2::Machine machine(config);
+    machine.Bulldog().GraphicsEngine().SetRasterFastPathEnabled(!reference_rasterizer);
     if (arcade_hires || arcade_dips_set)
         machine.SetArcadeDips(static_cast<m2::u8>(arcade_dips), !arcade_hires);
     if (!hard_disk_path.empty()) {
@@ -575,6 +602,7 @@ int main(int argc, char** argv) {
     };
 
     m2::u64 frames_executed = 0;
+    machine.Bulldog().GraphicsEngine().SetRasterStatsEnabled(graphics_profile);
     m2::u64 emulated_cycles = 0;
     if (frame_profile) {
         machine.Profiler().Enable({frame_profile_detail});
@@ -694,6 +722,7 @@ int main(int argc, char** argv) {
     if (frame_profile) {
         PrintFrameProfile(machine.Profiler(), phase_samples, frame_profile_detail);
     }
+    if (graphics_profile) PrintGraphicsProfile(machine.Bulldog().GraphicsEngine().GetRasterStats());
     if (hash_output) {
         std::cout << "HASH video=" << std::hex << std::setw(16) << std::setfill('0')
                   << video_hash.Value() << " audio=" << std::setw(16) << audio_hash.Value()

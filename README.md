@@ -54,6 +54,13 @@ frame total still comes from the host clock. Profiling is passive, so `--hash`
 output is identical with and without it, at a few percent of host overhead while
 enabled.
 
+`--graphics-profile` adds opt-in triangle and covered-sample counts grouped by
+texture, blending, depth, source-read and flat-color state. Covered samples include
+scissor, depth and discard rejects; fast-path counts describe eligible triangles
+and their covered samples. Counters survive guest resets. Use
+`--reference-rasterizer` to disable raster fast paths for equal-workload timing
+and hash comparisons against the same binary.
+
 ## License
 
 Licensed under the **GNU General Public License v2.0 or later** (`GPL-2.0-or-later`). See [LICENSE](LICENSE).

@@ -239,6 +239,11 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     const u32 depth_base = 0x40000000U | (Reg(0x8044) & 0x3fffffffU);
     const u32 depth_control = Reg(0x8040);
     const bool blend_enabled = (user & 0x40U) != 0 && (control0 & 8U) == 0;
+    const bool flat_color =
+        std::isfinite(a.r) && std::isfinite(a.g) && std::isfinite(a.b) && std::isfinite(a.a) &&
+        a.r == b.r && a.r == c.r && a.g == b.g && a.g == c.g &&
+        a.b == b.b && a.b == c.b && a.a == b.a && a.a == c.a;
+    const auto raster_start_cycles = work_cycles_;
     const u32 alpha_clamp_ctl = Reg(0x8074);
     const u32 source_base = 0x40000000U | (Reg(0x8034) & 0x3fffffffU);
     const bool source_32bpp = (Reg(0x8030) & 1U) != 0;
@@ -255,6 +260,18 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     const u32 alpha_select = Reg(0x8078) & 15U;
     const u32 alpha_constant = Reg(0x807c);
     u32 status_flags = 0, interrupt_flags = 0;
+    // A flat fragment with no texture, depth, source read or discard has the
+    // same shader result at every sample (including constant-only blending).
+    // Let the reference pipeline shade/pack the first surviving sample, then
+    // reuse that value. Keep coverage, scissoring, DMA snoops and bus writes
+    // in their original order. Requiring area >= 1 bounds the barycentric
+    // weights away from overflow: an infinite weight times a zero slope would
+    // otherwise make even a finite flat attribute NaN in the reference path.
+    const bool flat_fill = raster_fast_path_enabled_ && flat_color && area >= 1.0F &&
+                           !texture_enabled && !depth_enabled && (user & 0x20U) == 0 &&
+                           (discard & 7U) == 0 && color_mask == 15U;
+    bool flat_pixel_ready = false;
+    u32 flat_pixel = 0;
     // Bulldog's depth cells use the 3DO TE block-fix representation described
     // in WO1996036011A1, tables II/III: 2 range bits and a 14-bit significand.
     // Setup selects one range for all three vertices, retaining up to nine
@@ -289,6 +306,15 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             if (((user & 0x100U) != 0 && inside) || ((user & 0x80U) != 0 && !inside)) {
                 status_flags |= 0x4000;
                 interrupt_flags |= 0x800;
+                continue;
+            }
+            if (flat_pixel_ready) {
+                const u32 pixel = static_cast<u32>(y) * color_stride + static_cast<u32>(x);
+                const u32 addr = color_base + pixel * (color_32bpp ? 4U : 2U);
+                if (color_dma_write) bus_.DmaWrite(addr, color_32bpp ? 4U : 2U);
+                if (color_32bpp) bus_.Write32(addr, flat_pixel);
+                else bus_.Write16(addr, static_cast<u16>(flat_pixel));
+                status_flags |= 1;
                 continue;
             }
             const float wb = eb / area, wc = ec / area;
@@ -496,6 +522,10 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                     }
                 }
                 bus_.Write32(addr, val);
+                if (flat_fill) {
+                    flat_pixel = val;
+                    flat_pixel_ready = true;
+                }
             } else {
                 u32 val;
                 if (color_mask == 15U) {
@@ -513,10 +543,32 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                     }
                 }
                 bus_.Write16(addr, static_cast<u16>(val));
+                if (flat_fill) {
+                    flat_pixel = val;
+                    flat_pixel_ready = true;
+                }
             }
             status_flags |= 1;
         }
     Reg(0x8010) |= status_flags;
     Reg(0x24) |= interrupt_flags;
+    if (raster_stats_enabled_) {
+        const u64 covered = (work_cycles_ - raster_start_cycles) / 2U;
+        const u32 mode = (texture_enabled ? kRasterTextured : 0U) |
+                         (blend_enabled ? kRasterBlended : 0U) |
+                         (depth_enabled ? kRasterDepth : 0U) |
+                         ((user & 0x20U) != 0 ? kRasterSourceRead : 0U) |
+                         (flat_color ? kRasterFlatColor : 0U);
+        ++raster_stats_.triangles;
+        raster_stats_.covered_pixels += covered;
+        if (flat_fill) {
+            ++raster_stats_.fast_path_triangles;
+            raster_stats_.fast_path_pixels += covered;
+        }
+        raster_stats_.bounding_box_pixels +=
+            static_cast<u64>(std::max(x1 - x0, 0)) * static_cast<u64>(std::max(y1 - y0, 0));
+        ++raster_stats_.modes[mode].triangles;
+        raster_stats_.modes[mode].covered_pixels += covered;
+    }
 }
 } // namespace m2
