@@ -302,7 +302,42 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     auto top = [](const Vertex& p, const Vertex& q) {
         return q.y < p.y || (q.y == p.y && q.x > p.x);
     };
-    for (int y = y0; y < y1; ++y)
+    const bool fast_addresses = raster_fast_path_enabled_;
+    const u32 color_bytes = color_32bpp ? 4U : 2U;
+    const u32 source_bytes = source_32bpp ? 4U : 2U;
+    for (int y = y0; y < y1; ++y) {
+        // Unsigned arithmetic preserves the reference address wrap, including
+        // negative source/depth offsets. Keep coordinate validity checks at
+        // the access sites; these bases alone do not authorize a bus access.
+        const u32 color_row = color_base + static_cast<u32>(y) * color_stride * color_bytes;
+        const u32 depth_row =
+            depth_base + (static_cast<u32>(y + depth_y) * depth_width +
+                          static_cast<u32>(depth_x)) * 2U;
+        u32 source_row =
+            source_base + (static_cast<u32>(y + source_y) * source_stride +
+                           static_cast<u32>(source_x)) * source_bytes;
+        bool source_row_resolved = false;
+        if (fast_addresses && (user & 0x20U) != 0 && y + source_y >= 0) {
+            const int first_x = std::max(x0, -source_x);
+            if (first_x < x1) {
+                const u32 first = source_row + static_cast<u32>(first_x) * source_bytes;
+                const u32 length = static_cast<u32>(x1 - first_x) * source_bytes;
+                const u32 last = first + length - 1U;
+                // A span contained in one 16 MiB bank cannot cross the
+                // workaround bit or wrap the address space. SDRAM is one
+                // contiguous range: if its first pixel is beyond RAM, all
+                // later pixels are too. Boundary spans retain per-pixel checks.
+                if ((first >> 24U) == (last >> 24U)) {
+                    if ((first & 0x01000000U) == 0 || bus_.SdramPointer(first, length)) {
+                        source_row_resolved = true;
+                    } else if (!bus_.SdramPointer(first, source_bytes) &&
+                               bus_.SdramPointer(first & ~0x01000000U, length)) {
+                        source_row -= 0x01000000U;
+                        source_row_resolved = true;
+                    }
+                }
+            }
+        }
         for (int x = x0; x < x1; ++x) {
             // CLT coordinates put integer positions at sample centers.
             // Frame2D emits a point as (x,y), (x+1,y), (x,y+1).
@@ -324,7 +359,9 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             }
             if (flat_pixel_ready) {
                 const u32 pixel = static_cast<u32>(y) * color_stride + static_cast<u32>(x);
-                const u32 addr = color_base + pixel * (color_32bpp ? 4U : 2U);
+                const u32 addr = fast_addresses
+                                     ? color_row + static_cast<u32>(x) * color_bytes
+                                     : color_base + pixel * color_bytes;
                 if (color_dma_write) bus_.DmaWrite(addr, color_32bpp ? 4U : 2U);
                 if (color_32bpp) bus_.Write32(addr, flat_pixel);
                 else bus_.Write16(addr, static_cast<u16>(flat_pixel));
@@ -404,7 +441,9 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                         continue;
                 } else {
                     const u32 addr =
-                        depth_base + (static_cast<u32>(zy) * depth_width + static_cast<u32>(zx)) * 2U;
+                        fast_addresses
+                            ? depth_row + static_cast<u32>(x) * 2U
+                            : depth_base + (static_cast<u32>(zy) * depth_width + static_cast<u32>(zx)) * 2U;
                     const u32 significand =
                         static_cast<u32>(std::min(Unit(w) * depth_scale, 16383.0F));
                     const u16 z = static_cast<u16>((depth_range << 14U) | significand);
@@ -422,16 +461,20 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 }
             }
             const u32 pixel = static_cast<u32>(y) * color_stride + static_cast<u32>(x);
-            const u32 addr = color_base + pixel * (color_32bpp ? 4U : 2U);
+            const u32 addr = fast_addresses
+                                 ? color_row + static_cast<u32>(x) * color_bytes
+                                 : color_base + pixel * color_bytes;
             Color src{};
             if ((user & 0x20U) != 0) {
                 const int sx = x + source_x, sy = y + source_y;
                 if (sx >= 0 && sy >= 0) {
                     const u32 sp = static_cast<u32>(sy) * source_stride + static_cast<u32>(sx);
-                    u32 sa = source_base + sp * (source_32bpp ? 4U : 2U);
+                    u32 sa = fast_addresses
+                                 ? source_row + static_cast<u32>(x) * source_bytes
+                                 : source_base + sp * source_bytes;
                     // Portfolio's first-silicon workaround adds 16 MiB to DB source DMA
                     // addresses.
-                    if ((sa & 0x01000000U) != 0 &&
+                    if (!source_row_resolved && (sa & 0x01000000U) != 0 &&
                         !bus_.SdramPointer(sa, source_32bpp ? 4U : 2U) &&
                         bus_.SdramPointer(sa & ~0x01000000U, source_32bpp ? 4U : 2U))
                         sa &= ~0x01000000U;
@@ -571,6 +614,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             }
             status_flags |= 1;
         }
+    }
     Reg(0x8010) |= status_flags;
     Reg(0x24) |= interrupt_flags;
     if (raster_stats_enabled_) {

@@ -25,6 +25,11 @@ struct Draw {
     bool varying_w = false, varying_uv = false, alternate_zero = false, alias_source = false;
     bool source_wide = false;
     unsigned varying_component = 0;
+    bool address_case = false;
+    u32 ram_size = 1024U * 1024U;
+    u32 color_base = kFb, source_base = 0;
+    u32 color_stride = 16, source_stride = 16;
+    u32 source_origin = 0, depth_origin = 0, depth_size = 0x00100010;
     u32 user = 15, dma = 0, discard = 0, alpha = 0, dsb = 0;
     u32 blend = 0, ac = 0, bc = 0, clamp = 0;
     u32 texture_blend = 0x8200;
@@ -61,7 +66,7 @@ struct Result {
 
 Result Render(const Draw& draw, bool fast) {
     AddressBus bus;
-    bus.ConfigureRam(1024U * 1024U);
+    bus.ConfigureRam(draw.ram_size);
     TriangleEngine te(bus);
     Snooper snooper(bus);
     bus.AttachCacheSnooper(CpuId::Master, &snooper);
@@ -76,15 +81,19 @@ Result Render(const Draw& draw, bool fast) {
     te.Write32(0x800c, draw.discard);
     te.Write32(0x8000, draw.dma);
     te.Write32(0x8024, draw.wide ? 1U : 0U);
-    te.Write32(0x8028, kFb);
-    te.Write32(0x802c, 16);
+    te.Write32(0x8028, draw.color_base);
+    te.Write32(0x802c, draw.color_stride);
     te.Write32(0x801c, 0x0002000c);
     te.Write32(0x8020, 0x0001000d);
-    te.Write32(0x8034, draw.alias_source ? kFb : kFb + 0x1000U);
+    te.Write32(0x8034, draw.source_base != 0 ? draw.source_base
+                       : draw.alias_source   ? kFb
+                                             : kFb + 0x1000U);
     te.Write32(0x8030, draw.source_wide ? 1U : 0U);
-    te.Write32(0x8038, 16);
+    te.Write32(0x8038, draw.source_stride);
+    te.Write32(0x803c, draw.source_origin);
+    te.Write32(0x8048, draw.depth_origin);
     te.Write32(0x8044, kFb + 0x2000U);
-    te.Write32(0x804c, 0x00100010);
+    te.Write32(0x804c, draw.depth_size);
     te.Write32(0x8040, 0x3f);
     te.Write32(0x8050, draw.dsb);
     te.Write32(0x8054, 0x7f90b0d0);
@@ -109,6 +118,9 @@ Result Render(const Draw& draw, bool fast) {
         te.WriteTram(i * 4U, i * 0x13579bdfU);
     for (u32 i = 0; i < 0x3000U; ++i)
         *bus.SdramPointer(kFb + i) = static_cast<u8>(i * 37U);
+    if (draw.ram_size > 16U * 1024U * 1024U)
+        for (u32 i = 0; i < 0x1000U; ++i)
+            *bus.SdramPointer(0x41011000U + i) = static_cast<u8>(i * 13U + 7U);
     u32 ptr = kList;
     auto word = [&](u32 value) {
         bus.Write32(ptr, value);
@@ -142,8 +154,10 @@ Result Render(const Draw& draw, bool fast) {
         te.AdvanceCycles(1);
     }
     result.writes = bus.WriteGeneration() - generation;
-    const auto* begin = bus.SdramPointer(kFb, 0x3000);
-    result.memory.assign(begin, begin + 0x3000);
+    const u32 snapshot_base = draw.address_case ? 0x40000000U : kFb;
+    const u32 snapshot_size = draw.address_case ? draw.ram_size : 0x3000U;
+    const auto* begin = bus.SdramPointer(snapshot_base, snapshot_size);
+    result.memory.assign(begin, begin + snapshot_size);
     result.dma = std::move(snooper.events);
     result.status = te.Read32(0x24);
     result.destination_status = te.Read32(0x8010);
@@ -432,6 +446,64 @@ int main() {
     CHECK((ReadBe32(copied.memory.data() + at) & 0xffffffU) ==
           (ReadBe32(copied.memory.data() + 0x1000U + at) & 0xffffffU));
     CHECK(ReadBe32(copied.memory.data() + at) != ReadBe32(copied.memory.data() + at + 4U));
+
+    // Address arithmetic must retain unsigned wrap and signed offsets, even
+    // across the source workaround bank and RAM boundaries. Compare every
+    // RAM byte and DMA transaction, including rejected/scissored samples.
+    for (const bool wide : {false, true}) {
+        for (unsigned variant = 0; variant < 20U; ++variant) {
+            Draw d;
+            d.address_case = true;
+            d.wide = wide;
+            d.source_wide = (variant & 1U) != 0;
+            d.user |= 0x20U | 0x40U | 0x600U;
+            d.dma = 15;
+            d.bc = 0x20U;
+            d.blend = 0xd0U;
+            d.alpha = 2;
+            d.color_stride = std::array<u32, 4>{0, 1, 17, 2047}[variant % 4U];
+            d.source_stride = std::array<u32, 4>{17, 0, 2047, 1}[variant % 4U];
+            d.source_origin =
+                std::array<u32, 4>{0, 0x0fff0fff, 0x00030002, 0x080007ff}[variant % 4U];
+            d.depth_origin =
+                std::array<u32, 4>{0x0ffe0001, 0x00020fff, 0, 0x07ff0800}[variant % 4U];
+            d.depth_size = 0x000d000b;
+            if (variant >= 4U) {
+                d.source_origin = 0;
+                d.source_stride = 16;
+                d.source_base =
+                    std::array<u32, 6>{0x41011000, 0x410ffff0, 0x40fffffc,
+                                       0x411ffff0, 0xfffffff0, 0x400ffff0}[(variant - 4U) % 6U];
+            }
+            if (variant == 10U || variant == 11U) {
+                d.ram_size = 20U * 1024U * 1024U;
+                d.source_base = 0x41011000; // Real RAM above 16 MiB takes precedence.
+            }
+            if (variant == 12U)
+                d.color_base = 0xfffffff0;
+            if (variant == 13U)
+                d.color_base = 0x400ffff0;
+            if (variant == 14U)
+                d.user |= 0x80U;
+            if (variant == 15U) {
+                d.user |= 0x100U;
+                d.discard = 8;
+            }
+            if (variant >= 16U) {
+                d.user = 15; // Packed-fill path with zero/overlapping/wide strides.
+                d.dma = 1;
+            }
+            const auto reference = Render(d, false), fast = Render(d, true);
+            CHECK(fast.memory == reference.memory && fast.dma == reference.dma);
+            CHECK(fast.interrupts == reference.interrupts && fast.cycles == reference.cycles);
+            CHECK(fast.writes == reference.writes && fast.status == reference.status);
+            CHECK(fast.destination_status == reference.destination_status);
+            CHECK(fast.read_pointer == reference.read_pointer);
+            CHECK(fast.stats.covered_pixels == reference.stats.covered_pixels);
+            if (variant != 15U) // Scissor + depth discard can reject every sample.
+                CHECK(!fast.dma.empty());
+        }
+    }
 
     Draw disabled;
     disabled.stats = false;
