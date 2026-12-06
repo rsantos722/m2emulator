@@ -63,6 +63,22 @@ TriangleEngine::TextureState TriangleEngine::PrepareTexture() const {
         state.level_base[i] = registers_[(0x6414U + i * 4U) / 4U];
     state.constant0 = Unpack(registers_[0x6440U / 4U]);
     state.constant1 = Unpack(registers_[0x6444U / 4U]);
+    if (raster_fast_path_enabled_) {
+        // These layouts match the framebuffer unpackers exactly, including
+        // SSB and alpha. Other packed widths retain the MSB-first reader.
+        state.packed16 =
+            state.literal && state.color && state.ssb && !state.alpha && state.cd == 5U;
+        state.packed32 = state.literal && state.color && state.ssb && state.alpha &&
+                         state.cd == 8U && state.ad == 7U;
+        const u32 pc = (state.control >> 8U) & 7U, pa = (state.control >> 11U) & 7U,
+                  ps = (state.control >> 14U) & 7U;
+        state.needs_pip = pc == 2U || pa == 2U || ps == 2U;
+        // With no other mip level, only filter 2 requests bilinear taps.
+        // Both magnification and minification must agree before bypassing
+        // footprint handling (including nonfinite footprints).
+        state.point_only = state.lod == 0U && ((state.filter_word >> 4U) & 7U) != 2U &&
+                           ((state.filter_word >> 10U) & 7U) != 2U;
+    }
     return state;
 }
 TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
@@ -97,27 +113,53 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
             at += n;
             return (value >> (available - n)) & ((1U << n) - 1U);
         };
-        const u32 sb = ssb ? read(1) : 0, av = alpha ? read(ad) : 0;
         Color tex{1, 1, 1, 1, 0};
-        u32 index = 0;
-        auto scale = [](u32 val, u32 n) {
-            if (n == 8U) return kUnit255[val];
-            if (n == 5U) return kUnit31[val];
-            if (n == 7U) return kUnit127[val];
-            return n == 0U ? 0.0F
-                           : static_cast<float>(val) / static_cast<float>((1U << n) - 1U);
-        };
-        if (color) {
-            if (literal) {
-                for (u32 c = 0; c < 3; ++c)
-                    tex[c] = scale(read(cd), cd);
-            } else
-                index = read(cd);
+        u32 sb = 0, index = 0;
+        if (state.packed16 || state.packed32) {
+            // The recognized layouts are byte aligned. Wrap each byte just
+            // as the reference reader does; never assume contiguous TRAM.
+            constexpr u32 tram_mask = static_cast<u32>(kTramSizeBytes - 1U);
+            const u32 byte = at >> 3U;
+            u32 packed =
+                (static_cast<u32>(tram_[byte & tram_mask]) << 8U) | tram_[(byte + 1U) & tram_mask];
+            if (state.packed16) {
+                tex = Unpack16(static_cast<u16>(packed));
+                sb = packed >> 15U;
+            } else {
+                packed = (packed << 16U) |
+                         (static_cast<u32>(tram_[(byte + 2U) & tram_mask]) << 8U) |
+                         tram_[(byte + 3U) & tram_mask];
+                tex = Unpack(packed);
+                sb = packed >> 31U;
+            }
+        } else {
+            sb = ssb ? read(1) : 0;
+            const u32 av = alpha ? read(ad) : 0;
+            auto scale = [](u32 val, u32 n) {
+                if (n == 8U)
+                    return kUnit255[val];
+                if (n == 5U)
+                    return kUnit31[val];
+                if (n == 7U)
+                    return kUnit127[val];
+                return n == 0U ? 0.0F
+                               : static_cast<float>(val) / static_cast<float>((1U << n) - 1U);
+            };
+            if (color) {
+                if (literal) {
+                    for (u32 c = 0; c < 3; ++c)
+                        tex[c] = scale(read(cd), cd);
+                } else
+                    index = read(cd);
+            }
+            tex[4] = static_cast<float>(sb);
+            tex[3] = alpha ? scale(av, ad) : 1.0F;
         }
-        tex[4] = static_cast<float>(sb);
-        tex[3] = alpha ? scale(av, ad) : 1.0F;
-        const Color pip = Unpack(
-            registers_[(0x6000U + (((index + (state.control & 255U)) & 255U) * 4U)) / 4U]);
+        const Color pip =
+            state.needs_pip
+                ? Unpack(
+                      registers_[(0x6000U + (((index + (state.control & 255U)) & 255U) * 4U)) / 4U])
+                : Color{};
         const Color& constant = sb ? state.constant1 : state.constant0;
         const u32 pc = (state.control >> 8U) & 7U, pa = (state.control >> 11U) & 7U;
         for (u32 c = 0; c < 3; ++c)
@@ -130,6 +172,8 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
     if (!std::isfinite(u) || !std::isfinite(v) || std::abs(u) > 1048576.0F ||
         std::abs(v) > 1048576.0F)
         return Color{};
+    if (state.point_only)
+        return sample(static_cast<int>(std::floor(u)), static_cast<int>(std::floor(v)), 0);
     // CLT chapter 3: span-adjacent texture coordinates determine the map
     // interval. A distance of three texels lies halfway between levels 1 and 2.
     float distance = std::isfinite(footprint) ? std::max(footprint, 0.0F) : 1024.0F;

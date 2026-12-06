@@ -66,6 +66,7 @@ class TriangleEngine final : public MmioDevice {
         u32 filter_word = 0, control = 0;
         std::array<u32, 4> level_base{};
         Color constant0{}, constant1{};
+        bool packed16 = false, packed32 = false, point_only = false, needs_pip = true;
     };
     u32& Reg(u32 offset) { return registers_[(offset & 0xfffcU) / 4U]; }
     void UpdateInterrupts();

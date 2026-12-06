@@ -33,6 +33,10 @@ struct Draw {
     u32 user = 15, dma = 0, discard = 0, alpha = 0, dsb = 0;
     u32 blend = 0, ac = 0, bc = 0, clamp = 0;
     u32 texture_blend = 0x8200;
+    u32 texture_format = 0x1605, texture_control = 0x4100, texture_filter = 0x2000;
+    u32 texture_max = 0x000f000f, texture_mask = 0x000f000f;
+    std::array<u32, 4> texture_bases{};
+    float texture_u = 0, texture_v = 0, texture_du = 15, texture_dv = 15;
     u32 bc_constant = 0x7f789abcU, bc_ssb_constant = 0xff654321U;
     float x = 0, y = 0, extent = 16;
     std::array<float, 4> color{0.5F, 0.25F, 0.75F, 0.6F};
@@ -107,14 +111,18 @@ Result Render(const Draw& draw, bool fast) {
     te.Write32(0x8074, draw.clamp);
     te.Write32(0x8078, draw.alpha);
     te.Write32(0x807c, 0x005a00c3);
-    te.Write32(0x6408, 0x2000);
-    te.Write32(0x643c, 0x1605);
-    te.Write32(0x640c, 0x4100);
+    te.Write32(0x6408, draw.texture_filter);
+    te.Write32(0x643c, draw.texture_format);
+    te.Write32(0x640c, draw.texture_control);
     te.Write32(0x6440, 0x7f123456);
     te.Write32(0x6410, draw.texture_blend);
-    te.Write32(0x642c, 0x000f000f);
-    te.Write32(0x6430, 0x000f000f);
+    te.Write32(0x642c, draw.texture_max);
+    te.Write32(0x6430, draw.texture_mask);
+    for (u32 i = 0; i < 4U; ++i)
+        te.Write32(0x6414U + i * 4U, draw.texture_bases[i]);
     for (u32 i = 0; i < 256U; ++i)
+        te.Write32(0x6000U + i * 4U, 0x7f000000U | (i * 0x13579bdfU));
+    for (u32 i = 0; i < TriangleEngine::kTramSizeBytes / 4U; ++i)
         te.WriteTram(i * 4U, i * 0x13579bdfU);
     for (u32 i = 0; i < 0x3000U; ++i)
         *bus.SdramPointer(kFb + i) = static_cast<u8>(i * 37U);
@@ -139,8 +147,10 @@ Result Render(const Draw& draw, bool fast) {
               c[1], c[2], c[3], w})
             word(std::bit_cast<u32>(value));
         if (draw.textured) {
-            word(std::bit_cast<u32>((draw.varying_uv && v == 1U ? 15.0F : 0.0F) * w));
-            word(std::bit_cast<u32>((draw.varying_uv && v == 2U ? 15.0F : 0.0F) * w));
+            word(std::bit_cast<u32>(
+                (draw.texture_u + (draw.varying_uv && v == 1U ? draw.texture_du : 0.0F)) * w));
+            word(std::bit_cast<u32>(
+                (draw.texture_v + (draw.varying_uv && v == 2U ? draw.texture_dv : 0.0F)) * w));
         }
     }
     word(0x10000014U);
@@ -502,6 +512,38 @@ int main() {
             CHECK(fast.stats.covered_pixels == reference.stats.covered_pixels);
             if (variant != 15U) // Scissor + depth discard can reject every sample.
                 CHECK(!fast.dma.empty());
+        }
+    }
+
+    // Packed fast decoders and point-only sampling must agree with the
+    // general sampler through palette routing, filters, mip selection, TRAM
+    // wrapping, and nearby formats that must retain the generic bit reader.
+    for (const u32 format :
+         {0x1605U, 0x1e78U, 0x1e05U, 0x1405U, 0x1e88U, 0x608U, 0x1effU, 0x1c78U}) {
+        for (const u32 routing : {0x4900U, 0x4200U, 0x5100U, 0x8900U, 0U, 0x1ff00U}) {
+            for (u32 variant = 0; variant < 4U; ++variant) {
+                Draw d;
+                d.textured = d.varying_uv = d.varying = true;
+                d.varying_w = (variant & 1U) != 0;
+                d.wide = (variant & 2U) != 0;
+                d.texture_format = format;
+                d.texture_control = routing | 0xfaU; // Palette index wrap.
+                d.texture_filter = std::array<u32, 4>{0x2000U, 0x2820U, 0x2092U, 0x2193U}[variant];
+                d.texture_bases = {16383U, 0xffffffffU, 63U, 4093U};
+                d.texture_max = 0x00020001;
+                d.texture_mask = variant == 3U ? 0x000f0007U : 0x003f001fU;
+                d.texture_u = -3.25F;
+                d.texture_v = 2.75F;
+                d.texture_du = variant >= 2U ? 48.0F : 9.0F;
+                d.texture_dv = 19.0F;
+                d.dma = 1;
+                const auto reference = Render(d, false), fast = Render(d, true);
+                CHECK(fast.memory == reference.memory && fast.dma == reference.dma);
+                CHECK(fast.interrupts == reference.interrupts && fast.cycles == reference.cycles);
+                CHECK(fast.writes == reference.writes && fast.status == reference.status);
+                CHECK(fast.destination_status == reference.destination_status);
+                CHECK(fast.read_pointer == reference.read_pointer);
+            }
         }
     }
 

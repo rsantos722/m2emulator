@@ -332,6 +332,23 @@ int main() {
             CHECK(((pixel() >> 24U) & 127U) == opacity(alpha, 15));
         }
     }
+    // The byte-aligned SSB/A7/RGB888 fast decoder must also match the
+    // independent bit reader, including TRAM wrap and u32 base overflow.
+    reset();
+    seed_tram();
+    configure(0x1e78, 0x4900, 0);
+    for (u32 base : {16383U, 0xffffffffU}) {
+        te.Write32(0x6414, base);
+        for (u32 i = 0; i < 8U; ++i) {
+            const u32 at = base * 8U + i * 32U;
+            const u32 sb = slow(at, 1), alpha = slow(at + 1U, 7),
+                      r = slow(at + 8U, 8), g = slow(at + 16U, 8), b = slow(at + 24U, 8);
+            draw(true, 1, 1, 1, 1, 1, static_cast<float>(i));
+            CHECK((pixel() & 0xffffffU) == ((r << 16U) | (g << 8U) | b));
+            CHECK((pixel() >> 31U) == sb);
+            CHECK(((pixel() >> 24U) & 127U) == opacity(alpha, 7));
+        }
+    }
     reset();
     te.Write32(0x8044, zbuf);
     te.Write32(0x804c, 0x80008);
