@@ -11,14 +11,24 @@ float Unit(float f) {
 u32 Byte(float f) {
     return static_cast<u32>(Unit(f) * 255.0F + 0.5F);
 }
+/// Exact integer-to-unit conversions. These replace repeated float division
+/// in the per-pixel path with the same correctly rounded values.
+template <unsigned N>
+constexpr std::array<float, N + 1> UnitTable() {
+    std::array<float, N + 1> table{};
+    for (unsigned i = 0; i <= N; ++i)
+        table[i] = static_cast<float>(i) / static_cast<float>(N);
+    return table;
+}
+constexpr auto kUnit255 = UnitTable<255>();
+constexpr auto kUnit127 = UnitTable<127>();
+constexpr auto kUnit31 = UnitTable<31>();
 std::array<float, 5> Unpack(u32 v) {
-    return {static_cast<float>((v >> 16U) & 255U) / 255.0F,
-            static_cast<float>((v >> 8U) & 255U) / 255.0F, static_cast<float>(v & 255U) / 255.0F,
-            static_cast<float>((v >> 24U) & 127U) / 127.0F, static_cast<float>(v >> 31U)};
+    return {kUnit255[(v >> 16U) & 255U], kUnit255[(v >> 8U) & 255U], kUnit255[v & 255U],
+            kUnit127[(v >> 24U) & 127U], static_cast<float>(v >> 31U)};
 }
 std::array<float, 5> Unpack16(u16 v) {
-    return {static_cast<float>((v >> 10U) & 31U) / 31.0F,
-            static_cast<float>((v >> 5U) & 31U) / 31.0F, static_cast<float>(v & 31U) / 31.0F, 1.0F,
+    return {kUnit31[(v >> 10U) & 31U], kUnit31[(v >> 5U) & 31U], kUnit31[v & 31U], 1.0F,
             static_cast<float>(v >> 15U)};
 }
 int Signed12(u32 v) {
@@ -26,26 +36,48 @@ int Signed12(u32 v) {
     return n >= 2048 ? n - 4096 : n;
 }
 } // namespace
-TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint) const {
-    auto reg = [&](u32 r) { return registers_[r / 4U]; };
-    const u32 format = reg(0x643c), cd = format & 15U, ad = (format >> 4U) & 15U;
-    const bool literal = (format & 0x1000U) != 0, color = (format & 0x400U) != 0,
-               alpha = (format & 0x800U) != 0, ssb = (format & 0x200U) != 0;
-    const u32 bits = (color ? cd * (literal ? 3U : 1U) : 0U) + (alpha ? ad : 0U) + (ssb ? 1U : 0U);
-    const u32 umax = (reg(0x642c) >> 16U) & 1023U, vmax = reg(0x642c) & 1023U;
-    const u32 umask = (reg(0x6430) >> 16U) & 1023U, vmask = reg(0x6430) & 1023U;
-    const u32 lod = std::min(reg(0x6408) & 15U, 3U);
+TriangleEngine::TextureState TriangleEngine::PrepareTexture() const {
+    TextureState state;
+    const u32 format = registers_[0x643cU / 4U];
+    state.cd = format & 15U;
+    state.ad = (format >> 4U) & 15U;
+    state.literal = (format & 0x1000U) != 0;
+    state.color = (format & 0x400U) != 0;
+    state.alpha = (format & 0x800U) != 0;
+    state.ssb = (format & 0x200U) != 0;
+    state.bits = (state.color ? state.cd * (state.literal ? 3U : 1U) : 0U) +
+                 (state.alpha ? state.ad : 0U) + (state.ssb ? 1U : 0U);
+    const u32 umax = (registers_[0x642cU / 4U] >> 16U) & 1023U;
+    const u32 vmax = registers_[0x642cU / 4U] & 1023U;
+    state.umask = (registers_[0x6430U / 4U] >> 16U) & 1023U;
+    state.vmask = registers_[0x6430U / 4U] & 1023U;
+    state.lod = std::min(registers_[0x6408U / 4U] & 15U, 3U);
     // UVMAX describes the coarsest level, while a wrap mask describes the
     // finest level's period (CLT_CreateTxLoadCommandListMMDMA). Scale the
     // clamping bound before intersecting it with the mask.
-    const u32 width = std::min((umax + 1U) << lod, umask + 1U);
-    const u32 height = std::min((vmax + 1U) << lod, vmask + 1U);
+    state.width = std::min((umax + 1U) << state.lod, state.umask + 1U);
+    state.height = std::min((vmax + 1U) << state.lod, state.vmask + 1U);
+    state.filter_word = registers_[0x6408U / 4U];
+    state.control = registers_[0x640cU / 4U];
+    for (u32 i = 0; i < 4; ++i)
+        state.level_base[i] = registers_[(0x6414U + i * 4U) / 4U];
+    state.constant0 = Unpack(registers_[0x6440U / 4U]);
+    state.constant1 = Unpack(registers_[0x6444U / 4U]);
+    return state;
+}
+TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
+                                              const TextureState& state) const {
+    const u32 cd = state.cd, ad = state.ad;
+    const bool literal = state.literal, color = state.color, alpha = state.alpha,
+               ssb = state.ssb;
+    const u32 bits = state.bits, umask = state.umask, vmask = state.vmask;
+    const u32 lod = state.lod, width = state.width, height = state.height;
     auto sample = [&](int x, int y, u32 level) {
         const u32 level_width = std::max(width >> level, 1U);
         const u32 level_height = std::max(height >> level, 1U);
         const u32 tx = std::min(static_cast<u32>(x) & (umask >> level), level_width - 1U);
         const u32 ty = std::min(static_cast<u32>(y) & (vmask >> level), level_height - 1U);
-        u32 at = (reg(0x6414 + level * 4U) * 8U) + (ty * level_width + tx) * bits;
+        u32 at = (state.level_base[level] * 8U) + (ty * level_width + tx) * bits;
         auto read = [&](u32 n) {
             if (n == 0)
                 return 0U;
@@ -69,7 +101,11 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint)
         Color tex{1, 1, 1, 1, 0};
         u32 index = 0;
         auto scale = [](u32 val, u32 n) {
-            return n == 0 ? 0.0F : static_cast<float>(val) / static_cast<float>((1U << n) - 1U);
+            if (n == 8U) return kUnit255[val];
+            if (n == 5U) return kUnit31[val];
+            if (n == 7U) return kUnit127[val];
+            return n == 0U ? 0.0F
+                           : static_cast<float>(val) / static_cast<float>((1U << n) - 1U);
         };
         if (color) {
             if (literal) {
@@ -80,13 +116,14 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint)
         }
         tex[4] = static_cast<float>(sb);
         tex[3] = alpha ? scale(av, ad) : 1.0F;
-        const Color pip = Unpack(reg(0x6000U + (((index + (reg(0x640c) & 255U)) & 255U) * 4U)));
-        const Color constant = Unpack(reg(sb ? 0x6444 : 0x6440));
-        const u32 pc = (reg(0x640c) >> 8U) & 7U, pa = (reg(0x640c) >> 11U) & 7U;
+        const Color pip = Unpack(
+            registers_[(0x6000U + (((index + (state.control & 255U)) & 255U) * 4U)) / 4U]);
+        const Color& constant = sb ? state.constant1 : state.constant0;
+        const u32 pc = (state.control >> 8U) & 7U, pa = (state.control >> 11U) & 7U;
         for (u32 c = 0; c < 3; ++c)
             tex[c] = pc == 0 ? constant[c] : pc == 2 ? pip[c] : tex[c];
         tex[3] = pa == 0 ? constant[3] : pa == 2 ? pip[3] : tex[3];
-        const u32 ps = (reg(0x640c) >> 14U) & 7U;
+        const u32 ps = (state.control >> 14U) & 7U;
         tex[4] = ps == 0 ? constant[4] : ps == 2 ? pip[4] : tex[4];
         return tex;
     };
@@ -103,7 +140,7 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint)
     }
     const float blend = std::clamp(distance - 1.0F, 0.0F, 1.0F);
     const u32 filter_shift = footprint <= 1 ? 4U : level == lod ? 10U : 7U;
-    const u32 filter = (reg(0x6408) >> filter_shift) & 7U;
+    const u32 filter = (state.filter_word >> filter_shift) & 7U;
     auto filtered = [&](u32 mip, bool bilinear) {
         const float scale = static_cast<float>(1U << mip);
         const float mu = u / scale, mv = v / scale;
@@ -170,6 +207,54 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     const float du_dx = gradient_x(a.u, b.u, c.u), dv_dx = gradient_x(a.v, b.v, c.v),
                 dw_dx = gradient_x(a.w, b.w, c.w);
     const u32 user = Reg(0x8008), tab = Reg(0x6410), discard = Reg(0x800c);
+    // Registers are stable for the whole draw: the guest cannot run until
+    // DrawTriangle returns, and the loop only writes status bits. Hoisting
+    // them keeps the pixel loop free of repeated indexed loads that the
+    // compiler cannot move across the bus calls.
+    const u32 control0 = Reg(0);
+    const u32 texture_control = Reg(0x6408);
+    const bool texture_enabled =
+        textured && (control0 & 2U) == 0 && (texture_control & 0x2000U) != 0;
+    TextureState texture_state{};
+    if (texture_enabled) texture_state = PrepareTexture();
+    const Color texture_constant0 = Unpack(Reg(0x6448)), texture_constant1 = Unpack(Reg(0x644c));
+    const bool perspective_correct = (Reg(0x4000) & 4U) == 0;
+    const int scissor_x0 = static_cast<int>((Reg(0x801c) >> 16U) & 2047U);
+    const int scissor_x1 = static_cast<int>(Reg(0x801c) & 2047U);
+    const int scissor_y0 = static_cast<int>((Reg(0x8020) >> 16U) & 2047U);
+    const int scissor_y1 = static_cast<int>(Reg(0x8020) & 2047U);
+    const u32 color_stride = Reg(0x802c) & 2047U;
+    const bool color_32bpp = (Reg(0x8024) & 1U) != 0;
+    const u32 color_base = 0x40000000U | (Reg(0x8028) & 0x3fffffffU);
+    const u32 color_mask = user & 15U;
+    const bool color_dma_write = (Reg(0x8000) & 1U) != 0;
+    const bool depth_enabled = (control0 & 16U) == 0 && (user & 0x600U) != 0;
+    const bool depth_dma_read = (Reg(0x8000) & 8U) != 0;
+    const bool depth_dma_write = (Reg(0x8000) & 4U) != 0;
+    const bool depth_write = (user & 0x200U) != 0;
+    const bool depth_test = (user & 0x400U) != 0;
+    const int depth_x = Signed12(Reg(0x8048) >> 16U);
+    const int depth_y = Signed12(Reg(0x8048));
+    const u32 depth_width = (Reg(0x804c) >> 16U) & 2047U, depth_height = Reg(0x804c) & 2047U;
+    const u32 depth_base = 0x40000000U | (Reg(0x8044) & 0x3fffffffU);
+    const u32 depth_control = Reg(0x8040);
+    const bool blend_enabled = (user & 0x40U) != 0 && (control0 & 8U) == 0;
+    const u32 alpha_clamp_ctl = Reg(0x8074);
+    const u32 source_base = 0x40000000U | (Reg(0x8034) & 0x3fffffffU);
+    const bool source_32bpp = (Reg(0x8030) & 1U) != 0;
+    const u32 source_stride = Reg(0x8038) & 2047U;
+    const int source_x = Signed12(Reg(0x803c) >> 16U);
+    const int source_y = Signed12(Reg(0x803c));
+    const bool source_dma_read = (Reg(0x8000) & 2U) != 0;
+    const Color light_constant = Unpack(Reg(0x8054));
+    const u32 ac_control = Reg(0x8058), bc_control = Reg(0x8064);
+    const Color ac_constant = Unpack(Reg(0x805c)), ac_ssb_constant = Unpack(Reg(0x8060));
+    const Color bc_constant = Unpack(Reg(0x8068)), bc_ssb_constant = Unpack(Reg(0x806c));
+    const u32 blend_control = Reg(0x8070);
+    const u32 dsb_control = Reg(0x8050);
+    const u32 alpha_select = Reg(0x8078) & 15U;
+    const u32 alpha_constant = Reg(0x807c);
+    u32 status_flags = 0, interrupt_flags = 0;
     // Bulldog's depth cells use the 3DO TE block-fix representation described
     // in WO1996036011A1, tables II/III: 2 range bits and a 14-bit significand.
     // Setup selects one range for all three vertices, retaining up to nine
@@ -199,13 +284,11 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             // atomic deterministic operation; its pipeline latency gates the
             // next CLT word and all subsequent completion interrupts.
             work_cycles_ += 2;
-            const bool inside = x >= static_cast<int>((Reg(0x801c) >> 16U) & 2047U) &&
-                                x < static_cast<int>(Reg(0x801c) & 2047U) &&
-                                y >= static_cast<int>((Reg(0x8020) >> 16U) & 2047U) &&
-                                y < static_cast<int>(Reg(0x8020) & 2047U);
+            const bool inside = x >= scissor_x0 && x < scissor_x1 && y >= scissor_y0 &&
+                                y < scissor_y1;
             if (((user & 0x100U) != 0 && inside) || ((user & 0x80U) != 0 && !inside)) {
-                Reg(0x8010) |= 0x4000;
-                Reg(0x24) |= 0x800;
+                status_flags |= 0x4000;
+                interrupt_flags |= 0x800;
                 continue;
             }
             const float wb = eb / area, wc = ec / area;
@@ -218,10 +301,10 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                        interp(a.a, b.a, c.a)},
                 out = prim;
             const float w = interp(a.w, b.w, c.w);
-            if (textured && (Reg(0) & 2U) == 0 && (Reg(0x6408) & 0x2000U) != 0) {
+            if (texture_enabled) {
                 float u = interp(a.u, b.u, c.u), v = interp(a.v, b.v, c.v);
                 float next_u = u + du_dx, next_v = v + dv_dx;
-                if (perspective && (Reg(0x4000) & 4U) == 0) {
+                if (perspective && perspective_correct) {
                     if (!std::isfinite(w) || w == 0)
                         continue;
                     u /= w;
@@ -233,8 +316,8 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                     }
                 }
                 const float footprint = std::max(std::abs(next_u - u), std::abs(next_v - v));
-                const Color tex = Texture(u, v, footprint),
-                            constant = Unpack(Reg(tex[4] != 0 ? 0x644c : 0x6448));
+                const Color tex = Texture(u, v, footprint, texture_state);
+                const Color& constant = tex[4] != 0 ? texture_constant1 : texture_constant0;
                 auto select = [&](u32 s, u32 ch) {
                     switch (s) {
                     case 0:
@@ -270,72 +353,83 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             if (((discard & 4U) != 0 && out[4] == 0) || ((discard & 1U) != 0 && out[3] <= 0) ||
                 ((discard & 2U) != 0 && out[0] == 0 && out[1] == 0 && out[2] == 0))
                 continue;
-            if ((Reg(0) & 16U) == 0 && (user & 0x600U) != 0) {
-                const int zx = x + Signed12(Reg(0x8048) >> 16U), zy = y + Signed12(Reg(0x8048));
-                const u32 zw = (Reg(0x804c) >> 16U) & 2047U, zh = Reg(0x804c) & 2047U;
-                if (zx < 0 || zy < 0 || static_cast<u32>(zx) >= zw || static_cast<u32>(zy) >= zh) {
+            if (depth_enabled) {
+                const int zx = x + depth_x, zy = y + depth_y;
+                if (zx < 0 || zy < 0 || static_cast<u32>(zx) >= depth_width ||
+                    static_cast<u32>(zy) >= depth_height) {
                     if ((discard & 8U) != 0)
                         continue;
                 } else {
-                    const u32 za = 0x40000000U | (Reg(0x8044) & 0x3fffffffU);
-                    const u32 addr = za + (static_cast<u32>(zy) * zw + static_cast<u32>(zx)) * 2U;
+                    const u32 addr =
+                        depth_base + (static_cast<u32>(zy) * depth_width + static_cast<u32>(zx)) * 2U;
                     const u32 significand =
                         static_cast<u32>(std::min(Unit(w) * depth_scale, 16383.0F));
                     const u16 z = static_cast<u16>((depth_range << 14U) | significand);
-                    if ((Reg(0x8000) & 8U) != 0) bus_.DmaRead(addr, 2);
+                    if (depth_dma_read) bus_.DmaRead(addr, 2);
                     const u32 incoming = depth_value(z), stored = depth_value(bus_.Read16(addr));
                     // Compare represented reciprocal depths. A larger 1/W
                     // is closer, so it uses the DBZCNTL "smaller Z" bits.
                     const u32 shift = incoming > stored ? 0U : incoming == stored ? 2U : 4U;
-                    if ((user & 0x200U) != 0 && ((Reg(0x8040) >> (shift + 1U)) & 1U) != 0) {
-                        if ((Reg(0x8000) & 4U) != 0) bus_.DmaWrite(addr, 2);
+                    if (depth_write && ((depth_control >> (shift + 1U)) & 1U) != 0) {
+                        if (depth_dma_write) bus_.DmaWrite(addr, 2);
                         bus_.Write16(addr, z);
                     }
-                    if ((user & 0x400U) != 0 && ((Reg(0x8040) >> shift) & 1U) == 0)
+                    if (depth_test && ((depth_control >> shift) & 1U) == 0)
                         continue;
                 }
             }
-            const u32 pixel = static_cast<u32>(y) * (Reg(0x802c) & 2047U) + static_cast<u32>(x);
-            const bool bpp32 = (Reg(0x8024) & 1U) != 0;
-            const u32 addr =
-                (0x40000000U | (Reg(0x8028) & 0x3fffffffU)) + pixel * (bpp32 ? 4U : 2U);
+            const u32 pixel = static_cast<u32>(y) * color_stride + static_cast<u32>(x);
+            const u32 addr = color_base + pixel * (color_32bpp ? 4U : 2U);
             Color src{};
             if ((user & 0x20U) != 0) {
-                const int sx = x + Signed12(Reg(0x803c) >> 16U), sy = y + Signed12(Reg(0x803c));
+                const int sx = x + source_x, sy = y + source_y;
                 if (sx >= 0 && sy >= 0) {
-                    const u32 sp =
-                        static_cast<u32>(sy) * (Reg(0x8038) & 2047U) + static_cast<u32>(sx);
-                    const bool s32 = (Reg(0x8030) & 1U) != 0;
-                    u32 sa = (0x40000000U | (Reg(0x8034) & 0x3fffffffU)) + sp * (s32 ? 4U : 2U);
+                    const u32 sp = static_cast<u32>(sy) * source_stride + static_cast<u32>(sx);
+                    u32 sa = source_base + sp * (source_32bpp ? 4U : 2U);
                     // Portfolio's first-silicon workaround adds 16 MiB to DB source DMA
                     // addresses.
-                    if (!bus_.SdramPointer(sa, s32 ? 4U : 2U) && (sa & 0x01000000U) != 0 &&
-                        bus_.SdramPointer(sa & ~0x01000000U, s32 ? 4U : 2U))
+                    if ((sa & 0x01000000U) != 0 &&
+                        !bus_.SdramPointer(sa, source_32bpp ? 4U : 2U) &&
+                        bus_.SdramPointer(sa & ~0x01000000U, source_32bpp ? 4U : 2U))
                         sa &= ~0x01000000U;
-                    if ((Reg(0x8000) & 2U) != 0) bus_.DmaRead(sa, s32 ? 4U : 2U);
-                    src = s32 ? Unpack(bus_.Read32(sa)) : Unpack16(bus_.Read16(sa));
+                    if (source_dma_read) bus_.DmaRead(sa, source_32bpp ? 4U : 2U);
+                    src = source_32bpp ? Unpack(bus_.Read32(sa)) : Unpack16(bus_.Read16(sa));
                 }
             }
             // DBSRCALPHACNTL independently clamps zero, fractional and one
             // source-alpha values before they reach either multiplier.
             const u32 alpha_class = src[3] <= 0 ? 0U : src[3] >= 1 ? 4U : 2U;
-            const u32 alpha_clamp = (Reg(0x8074) >> alpha_class) & 3U;
+            const u32 alpha_clamp = (alpha_clamp_ctl >> alpha_class) & 3U;
             if (alpha_clamp == 1U)
                 src[3] = 1;
             else if (alpha_clamp == 2U)
                 src[3] = 0;
             const float texture_alpha = out[3];
-            if ((user & 0x40U) != 0 && (Reg(0) & 8U) == 0) {
-                const Color constant = Unpack(Reg(0x8054));
-                const bool assb = ((Reg(0x8058) >> 2U) & 3U) == 1 ? src[4] != 0 : out[4] != 0;
-                const bool bssb = ((Reg(0x8064) >> 2U) & 3U) == 1 ? src[4] != 0 : out[4] != 0;
-                const Color ac = Unpack(Reg(assb ? 0x8060 : 0x805c)),
-                            bc = Unpack(Reg(bssb ? 0x806c : 0x8068));
+            if (blend_enabled) {
+                const bool ac_ssb = ((ac_control >> 2U) & 3U) == 1;
+                const bool bc_ssb = ((bc_control >> 2U) & 3U) == 1;
+                const u32 op = (blend_control >> 3U) & 31U;
+                // The blend truth table is triangle-constant. Bits 0..3 of a
+                // bitwise op are the four select combinations, so the byte
+                // blend can be applied with masks instead of a bit loop.
+                const u32 truth0 = (op & 1U) != 0 ? 0xFFU : 0U;
+                const u32 truth1 = (op & 2U) != 0 ? 0xFFU : 0U;
+                const u32 truth2 = (op & 4U) != 0 ? 0xFFU : 0U;
+                const u32 truth3 = (op & 8U) != 0 ? 0xFFU : 0U;
+                const bool blend_wrap = (op & 2U) != 0;
+                // The divisor is 1, 2 or 4, so multiplying by its exact
+                // reciprocal is bit-identical to dividing.
+                const float blend_scale =
+                    1.0F / static_cast<float>(1U << std::min(blend_control & 7U, 2U));
+                const bool assb = ac_ssb ? src[4] != 0 : out[4] != 0;
+                const bool bssb = bc_ssb ? src[4] != 0 : out[4] != 0;
+                const Color& ac = assb ? ac_ssb_constant : ac_constant;
+                const Color& bc = bssb ? bc_ssb_constant : bc_constant;
                 for (u32 ch = 0; ch < 3; ++ch) {
                     auto mult = [&](u32 ctl, bool side) {
                         const u32 sel = (ctl >> 6U) & 3U, coef = (ctl >> 1U) & 0x19U;
                         float input = sel == 0   ? (side ? out[ch] : src[ch])
-                                      : sel == 1 ? constant[ch]
+                                      : sel == 1 ? light_constant[ch]
                                       : sel == 2 ? 1 - (side ? src[ch] : out[ch])
                                       : side     ? out[3]
                                                  : src[3];
@@ -348,8 +442,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                             factor = 1 - factor;
                         return input * factor;
                     };
-                    const float av = mult(Reg(0x8058), true), bv = mult(Reg(0x8064), false);
-                    const u32 op = (Reg(0x8070) >> 3U) & 31U;
+                    const float av = mult(ac_control, true), bv = mult(bc_control, false);
                     out[ch] = op == 0x1c             ? av
                               : op == 0x1a           ? bv
                               : op == 0x10           ? 0
@@ -359,58 +452,71 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                                                      : av + bv;
                     if (op >= 16U) {
                         const u32 ai = Byte(av), bi = Byte(bv);
-                        u32 result = 0;
-                        for (u32 bit = 0; bit < 8U; ++bit) {
-                            const u32 select = (((ai >> bit) & 1U) << 1U) | ((bi >> bit) & 1U);
-                            result |= ((op >> select) & 1U) << bit;
-                        }
-                        out[ch] = static_cast<float>(result) / 255.0F;
-                    } else if ((op & 2U) != 0) {
+                        const u32 m00 = (~ai & ~bi) & 0xFFU;
+                        const u32 m01 = (~ai & bi) & 0xFFU;
+                        const u32 m10 = (ai & ~bi) & 0xFFU;
+                        const u32 m11 = (ai & bi) & 0xFFU;
+                        const u32 result = (m00 & truth0) | (m01 & truth1) |
+                                           (m10 & truth2) | (m11 & truth3);
+                        out[ch] = kUnit255[result];
+                    } else if (blend_wrap) {
                         const int integer = static_cast<int>(
                             (std::isfinite(out[ch]) ? std::clamp(out[ch], -2.0F, 2.0F) : 0.0F) *
                             255.0F);
                         out[ch] = static_cast<float>(static_cast<u32>(integer) & 255U) / 255.0F;
                     }
-                    out[ch] /= static_cast<float>(1U << std::min(Reg(0x8070) & 7U, 2U));
+                    out[ch] *= blend_scale;
                 }
             }
-            const u32 dsb_control = Reg(0x8050);
             const bool dsb = (dsb_control & 3U) == 0   ? out[4] != 0
                              : (dsb_control & 3U) == 1 ? (dsb_control & 4U) != 0
                                                        : (dsb_control & 3U) == 2 && src[4] != 0;
-            const u32 alpha_select = Reg(0x8078) & 15U;
             if (alpha_select == 1U || alpha_select == 9U) {
                 const bool ssb = alpha_select == 9U ? src[4] != 0 : out[4] != 0;
-                out[3] = static_cast<float>((Reg(0x807c) >> (ssb ? 0U : 16U)) & 255U) / 255.0F;
+                out[3] = kUnit255[(alpha_constant >> (ssb ? 0U : 16U)) & 255U];
             } else
                 out[3] = alpha_select == 2U ? src[3] : alpha_select == 3U ? out[0] : texture_alpha;
-            const u32 mask = user & 15U;
-            if ((Reg(0x8000) & 1U) != 0) bus_.DmaWrite(addr, bpp32 ? 4U : 2U);
-            if (bpp32) {
-                u32 val = bus_.Read32(addr);
-                for (u32 ch = 0; ch < 4; ++ch) {
-                    const u32 bit = ch == 3 ? 8U : 4U >> ch, shift = ch == 3 ? 24U : 16U - ch * 8U;
-                    if ((mask & bit) != 0)
-                        val = (val & ~(255U << shift)) |
-                              ((ch == 3
-                                    ? (static_cast<u32>(Unit(out[ch]) * 127.0F) | (dsb ? 128U : 0U))
-                                    : Byte(out[ch]))
-                               << shift);
+            if (color_dma_write) bus_.DmaWrite(addr, color_32bpp ? 4U : 2U);
+            if (color_32bpp) {
+                u32 val;
+                if (color_mask == 15U) {
+                    val = (Byte(out[0]) << 16U) | (Byte(out[1]) << 8U) | Byte(out[2]) |
+                          ((static_cast<u32>(Unit(out[3]) * 127.0F) | (dsb ? 128U : 0U)) << 24U);
+                } else {
+                    val = bus_.Read32(addr);
+                    for (u32 ch = 0; ch < 4; ++ch) {
+                        const u32 bit = ch == 3 ? 8U : 4U >> ch,
+                                  shift = ch == 3 ? 24U : 16U - ch * 8U;
+                        if ((color_mask & bit) != 0)
+                            val = (val & ~(255U << shift)) |
+                                  ((ch == 3 ? (static_cast<u32>(Unit(out[ch]) * 127.0F) |
+                                               (dsb ? 128U : 0U))
+                                            : Byte(out[ch]))
+                                   << shift);
+                    }
                 }
                 bus_.Write32(addr, val);
             } else {
-                u32 val = bus_.Read16(addr);
-                for (u32 ch = 0; ch < 3; ++ch)
-                    if ((mask & (4U >> ch)) != 0) {
-                        const u32 shift = 10U - ch * 5U;
-                        val = (val & ~(31U << shift)) | ((Byte(out[ch]) >> 3U) << shift);
+                u32 val;
+                if (color_mask == 15U) {
+                    val = ((Byte(out[0]) >> 3U) << 10U) | ((Byte(out[1]) >> 3U) << 5U) |
+                          (Byte(out[2]) >> 3U) | (dsb ? 0x8000U : 0U);
+                } else {
+                    val = bus_.Read16(addr);
+                    for (u32 ch = 0; ch < 3; ++ch)
+                        if ((color_mask & (4U >> ch)) != 0) {
+                            const u32 shift = 10U - ch * 5U;
+                            val = (val & ~(31U << shift)) | ((Byte(out[ch]) >> 3U) << shift);
+                        }
+                    if ((color_mask & 8U) != 0) {
+                        val = (val & 0x7fffU) | (dsb ? 0x8000U : 0U);
                     }
-                if ((mask & 8U) != 0) {
-                    val = (val & 0x7fffU) | (dsb ? 0x8000U : 0U);
                 }
                 bus_.Write16(addr, static_cast<u16>(val));
             }
-            Reg(0x8010) |= 1;
+            status_flags |= 1;
         }
+    Reg(0x8010) |= status_flags;
+    Reg(0x24) |= interrupt_flags;
 }
 } // namespace m2

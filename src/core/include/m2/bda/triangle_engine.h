@@ -31,6 +31,17 @@ class TriangleEngine final : public MmioDevice {
         float x = 0, y = 0, r = 1, g = 1, b = 1, a = 1, w = 1, u = 0, v = 0;
     };
     using Color = std::array<float, 5>;
+    /// Per-triangle texture state. Texture registers cannot change while a
+    /// triangle is being drawn, so the format decode and constants are built
+    /// once instead of on every textured pixel.
+    struct TextureState {
+        u32 cd = 0, ad = 0;
+        bool literal = false, color = false, alpha = false, ssb = false;
+        u32 bits = 0, umask = 0, vmask = 0, width = 0, height = 0, lod = 0;
+        u32 filter_word = 0, control = 0;
+        std::array<u32, 4> level_base{};
+        Color constant0{}, constant1{};
+    };
     u32& Reg(u32 offset) { return registers_[(offset & 0xfffcU) / 4U]; }
     void UpdateInterrupts();
     void Execute();
@@ -38,7 +49,8 @@ class TriangleEngine final : public MmioDevice {
     void Control(u32 value, u32 data);
     void LoadTexture();
     void DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, bool perspective);
-    Color Texture(float u, float v, float footprint) const;
+    [[nodiscard]] TextureState PrepareTexture() const;
+    Color Texture(float u, float v, float footprint, const TextureState& state) const;
     AddressBus& bus_;
     std::function<void(u32, u32)> interrupt_;
     u32 irp_ = 0, iwp_ = 0, packet_ = 0, resume_ = 0;
