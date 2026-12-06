@@ -31,6 +31,7 @@ add_library(m2core STATIC
   src/cde/lccd.cpp
   src/media/boot_rom.cpp
   src/machine/machine.cpp
+  src/machine/profiler.cpp
 )
 
 target_include_directories(m2core

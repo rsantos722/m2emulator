@@ -1,9 +1,11 @@
 #include <cstdlib>
 #include <bit>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <limits>
 #include <span>
+#include <thread>
 #include <utility>
 #include <algorithm>
 #include <array>
@@ -64,6 +66,9 @@ void PrintUsage() {
         << "  --swap-disc <frame>:<path>                Insert a disc at a frame (repeatable)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
         << "  --bench                                   Time the emulation loop and print BENCH stats\n"
+        << "  --frame-profile <coarse|detail>           Report host time per emulator subsystem\n"
+        << "      coarse: per-slice peripherals plus the whole CPU core\n"
+        << "      detail: splits the CPU core into CPU, graphics engine and audio DSP\n"
         << "  --hash                                    Print deterministic video/audio/state hashes\n"
         << "  --dump-audio <path.wav>                    Write 44.1 kHz stereo PCM audio\n"
         << "  --dump-frame <path.ppm>                    Write final framebuffer as binary PPM\n"
@@ -92,6 +97,60 @@ bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {
         return true;
     }
     return false;
+}
+
+void PrintFrameProfile(const m2::MachineProfiler& profiler,
+                       const std::array<std::uint64_t, m2::kProfileZoneCount>& phase_samples,
+                       bool detail) {
+    struct Row {
+        m2::ProfileZone zone;
+        std::uint64_t samples;
+    };
+
+    std::vector<Row> rows;
+    std::uint64_t attributed_samples = 0;
+    for (std::size_t i = 0; i < m2::kProfileZoneCount; ++i) {
+        const auto zone = static_cast<m2::ProfileZone>(i);
+        if (zone == m2::ProfileZone::FrameTotal || phase_samples[i] == 0) continue;
+        rows.push_back({zone, phase_samples[i]});
+        attributed_samples += phase_samples[i];
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        return a.samples > b.samples;
+    });
+
+    const double frames = static_cast<double>(profiler.Frames());
+    const double frame_total_ns = profiler.FrameTotalNanoseconds();
+    const bool has_frame_time = frames > 0.0 && frame_total_ns > 0.0;
+
+    std::cout << "\nFRAME PROFILE (" << (detail ? "detail" : "coarse") << ", "
+              << attributed_samples << " samples, " << profiler.Frames() << " frames";
+    if (has_frame_time) {
+        std::cout << ", " << std::fixed << std::setprecision(3)
+                  << frame_total_ns / 1e6 / frames << " ms/frame";
+    }
+    std::cout << ")\n";
+
+    const double denominator =
+        attributed_samples > 0 ? static_cast<double>(attributed_samples) : 1.0;
+    if (has_frame_time) {
+        std::cout << "  " << std::left << std::setw(18) << "zone" << std::right
+                  << std::setw(12) << "ms/frame" << std::setw(9) << "share" << '\n';
+    } else {
+        std::cout << "  " << std::left << std::setw(18) << "zone" << std::right
+                  << std::setw(9) << "share" << '\n';
+    }
+    for (const auto& row : rows) {
+        const double share = 100.0 * static_cast<double>(row.samples) / denominator;
+        std::cout << "  " << std::left << std::setw(18) << m2::ProfileZoneName(row.zone)
+                  << std::right;
+        if (has_frame_time) {
+            const double ms_per_frame =
+                frame_total_ns * static_cast<double>(row.samples) / denominator / 1e6 / frames;
+            std::cout << std::fixed << std::setprecision(3) << std::setw(12) << ms_per_frame;
+        }
+        std::cout << std::fixed << std::setprecision(1) << std::setw(8) << share << "%\n";
+    }
 }
 
 struct InputPulse {
@@ -222,6 +281,8 @@ int main(int argc, char** argv) {
     bool trace_mmio = false;
     bool bench = false;
     bool hash_output = false;
+    bool frame_profile = false;
+    bool frame_profile_detail = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -236,6 +297,19 @@ int main(int argc, char** argv) {
         if (arg == "--profile" && (i + 1) < argc) {
             if (!ParseProfile(argv[++i], config.profile)) {
                 std::cerr << "Unknown profile: " << argv[i] << "\n";
+                return EXIT_FAILURE;
+            }
+            continue;
+        }
+        if (arg == "--frame-profile" && (i + 1) < argc) {
+            const std::string_view mode(argv[++i]);
+            if (mode == "coarse") {
+                frame_profile = true;
+            } else if (mode == "detail") {
+                frame_profile = true;
+                frame_profile_detail = true;
+            } else {
+                std::cerr << "Expected coarse or detail for --frame-profile\n";
                 return EXIT_FAILURE;
             }
             continue;
@@ -502,13 +576,32 @@ int main(int argc, char** argv) {
 
     m2::u64 frames_executed = 0;
     m2::u64 emulated_cycles = 0;
+    if (frame_profile) {
+        machine.Profiler().Enable({frame_profile_detail});
+    }
+    // Attribute frame time by sampling the profiler's phase tag from another
+    // thread. Host clocks cannot resolve single PPC602 steps (~20-40 ns), so
+    // sampling is used instead of per-call timers.
+    std::array<std::uint64_t, m2::kProfileZoneCount> phase_samples{};
+    std::atomic<bool> stop_sampler{false};
+    std::thread sampler;
+    if (frame_profile) {
+        sampler = std::thread([&machine, &phase_samples, &stop_sampler] {
+            while (!stop_sampler.load(std::memory_order_relaxed)) {
+                const auto index =
+                    static_cast<std::size_t>(machine.Profiler().Phase());
+                if (index < m2::kProfileZoneCount) ++phase_samples[index];
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            }
+        });
+    }
     std::chrono::steady_clock::time_point bench_start{};
     if (bench) bench_start = std::chrono::steady_clock::now();
     if (use_steps) {
         while (steps_to_run != 0) {
             const auto chunk = std::min<m2::u64>(steps_to_run, 1000000U);
             machine.RunCycles(chunk); drain_audio(); steps_to_run -= chunk;
-            if (bench) emulated_cycles += chunk;
+            emulated_cycles += chunk;
         }
     } else {
         for (m2::u64 f = 0; f < frames_to_run; ++f) {
@@ -542,7 +635,7 @@ int main(int argc, char** argv) {
             }
             for (const auto& input : mouse_inputs)
                 if (f == input.frame) control_port.UpdateMouse(input.dx, input.dy, static_cast<m2::u8>(input.buttons));
-            if (bench) emulated_cycles += machine.CyclesPerFrame();
+            emulated_cycles += machine.CyclesPerFrame();
             machine.RunFrame();
             drain_audio();
             ++frames_executed;
@@ -552,6 +645,8 @@ int main(int argc, char** argv) {
     const double wall_seconds = bench
         ? std::chrono::duration<double>(std::chrono::steady_clock::now() - bench_start).count()
         : 0.0;
+    stop_sampler.store(true, std::memory_order_relaxed);
+    if (sampler.joinable()) sampler.join();
 
     if (use_steps && hash_output) {
         machine.Bulldog().VideoUnit().RenderFrame();
@@ -595,6 +690,9 @@ int main(int argc, char** argv) {
                   << std::fixed << std::setprecision(4) << " wall_s=" << wall_seconds
                   << std::setprecision(2) << " fps=" << fps
                   << " realtime_pct=" << realtime_pct << '\n';
+    }
+    if (frame_profile) {
+        PrintFrameProfile(machine.Profiler(), phase_samples, frame_profile_detail);
     }
     if (hash_output) {
         std::cout << "HASH video=" << std::hex << std::setw(16) << std::setfill('0')

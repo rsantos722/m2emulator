@@ -218,36 +218,88 @@ void Machine::ProcessPendingResets() {
 void Machine::RunCycles(CycleCount cpu_cycles) {
     constexpr CycleCount kSliceCycles = 64U;
     CycleCount remaining = cpu_cycles;
+
     while (remaining > 0) {
         const CycleCount slice = (remaining < kSliceCycles) ? remaining : kSliceCycles;
-        for (CycleCount i = 0; i < slice; ++i) {
-            cde_.SetGpio1Input(board_->CdeGpio1Input());
-            if (cde_.HasPendingInterrupt()) bda_.RaiseInterrupt(8U);
-            else bda_.ClearInterrupt(8U);
-            master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
-            master_cpu_.Step();
-            if (spec_.dual_cpu) {
-                slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
-                slave_cpu_.Step();
-            }
-            // Step these at each architectural CPU tick: a write in the last
-            // tick before a sample edge must affect that edge, never the
-            // previous sample in this 64-cycle peripheral slice.
-            bda_.GraphicsEngine().AdvanceCycles(1);
-            bda_.AudioDsp().AdvanceCpuCycle(spec_.cpu_clock_hz);
-            if (pending_hard_reset_ || pending_soft_reset_) {
-                ProcessPendingResets();
-            }
+        if (profiler_.Detail()) {
+            RunCyclesDetailed(slice);
+        } else {
+            profiler_.SetPhase(ProfileZone::CpuCore);
+            RunCyclesFast(slice);
         }
+
+        profiler_.SetPhase(ProfileZone::Bridgit);
         bridgit_.AdvanceCycles(slice);
+        profiler_.SetPhase(ProfileZone::Cde);
         cde_.AdvanceCycles(slice);
+        profiler_.SetPhase(ProfileZone::Board);
         board_->AdvanceCycles(slice, spec_.cpu_clock_hz);
+        profiler_.SetPhase(ProfileZone::BatteryClock);
         cde_.BatteryClock().AdvanceCycles(slice, spec_.cpu_clock_hz);
+        profiler_.SetPhase(ProfileZone::VideoUnit);
         bda_.VideoUnit().AdvanceCycles(slice);
+        profiler_.SetPhase(ProfileZone::ControllerPort);
         bda_.ControllerPort().AdvanceCycles(slice, bda_.VideoUnit().CurrentLine());
+        profiler_.SetPhase(ProfileZone::Mpeg);
         bda_.Mpeg().AdvanceCycles(slice);
+        profiler_.SetPhase(ProfileZone::Scheduler);
         scheduler_.AdvanceBy(slice);
         remaining -= slice;
+    }
+    profiler_.SetPhase(ProfileZone::Count);
+}
+
+void Machine::RunCyclesFast(CycleCount count) {
+    for (CycleCount i = 0; i < count; ++i) {
+        cde_.SetGpio1Input(board_->CdeGpio1Input());
+        if (cde_.HasPendingInterrupt()) bda_.RaiseInterrupt(8U);
+        else bda_.ClearInterrupt(8U);
+        master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
+        master_cpu_.Step();
+        if (spec_.dual_cpu) {
+            slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
+            slave_cpu_.Step();
+        }
+        // Step these at each architectural CPU tick: a write in the last
+        // tick before a sample edge must affect that edge, never the
+        // previous sample in this 64-cycle peripheral slice.
+        bda_.GraphicsEngine().AdvanceCycles(1);
+        bda_.AudioDsp().AdvanceCpuCycle(spec_.cpu_clock_hz);
+        if (pending_hard_reset_ || pending_soft_reset_) {
+            ProcessPendingResets();
+        }
+    }
+}
+
+void Machine::RunCyclesDetailed(CycleCount count) {
+    // Phase tags replace per-call clock reads: host clocks are too coarse on
+    // some platforms to time an individual 20-40 ns step, so the tool samples
+    // this tag from another thread instead.
+    for (CycleCount i = 0; i < count; ++i) {
+        profiler_.SetPhase(ProfileZone::Interrupts);
+        cde_.SetGpio1Input(board_->CdeGpio1Input());
+        if (cde_.HasPendingInterrupt()) bda_.RaiseInterrupt(8U);
+        else bda_.ClearInterrupt(8U);
+        master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
+
+        profiler_.SetPhase(ProfileZone::MasterCpu);
+        master_cpu_.Step();
+
+        profiler_.SetPhase(ProfileZone::SlaveCpu);
+        if (spec_.dual_cpu) {
+            slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
+            slave_cpu_.Step();
+        }
+
+        profiler_.SetPhase(ProfileZone::GraphicsEngine);
+        bda_.GraphicsEngine().AdvanceCycles(1);
+
+        profiler_.SetPhase(ProfileZone::AudioDsp);
+        bda_.AudioDsp().AdvanceCpuCycle(spec_.cpu_clock_hz);
+
+        if (pending_hard_reset_ || pending_soft_reset_) {
+            ProcessPendingResets();
+        }
     }
 }
 
@@ -260,9 +312,13 @@ CycleCount Machine::CyclesPerFrame() const noexcept {
 }
 
 void Machine::RunFrame() {
+    profiler_.BeginFrame();
     RunCycles(CyclesPerFrame());
+    profiler_.SetPhase(ProfileZone::RenderFrame);
     bda_.VideoUnit().RenderFrame();
+    profiler_.SetPhase(ProfileZone::Count);
     ++frame_count_;
+    profiler_.EndFrame();
 }
 
 }  // namespace m2

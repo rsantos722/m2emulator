@@ -35,6 +35,25 @@ Run the desktop app or headless CLI:
 ./build/debug/src/cli/m2emu-cli --profile fz35s --frames 1
 ```
 
+## Profiling
+
+Build in Release for realistic numbers, then attribute frame time to emulator
+subsystems with `--frame-profile`:
+
+```sh
+./build/release/src/cli/m2emu-cli --profile fz35s \
+  --rom path/to/boot-rom.bin --disc path/to/game.iso \
+  --frames 600 --bench --frame-profile detail --hash
+```
+
+`coarse` reports the whole CPU core plus each per-slice peripheral. `detail`
+splits the CPU core into the master and slave PPC602, interrupt lines, graphics
+engine, and audio DSP. Attribution samples a phase tag from a host thread, so it
+works even where the host clock is too coarse to time a single emulated step;
+frame total still comes from the host clock. Profiling is passive, so `--hash`
+output is identical with and without it, at a few percent of host overhead while
+enabled.
+
 ## License
 
 Licensed under the **GNU General Public License v2.0 or later** (`GPL-2.0-or-later`). See [LICENSE](LICENSE).

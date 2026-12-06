@@ -14,6 +14,7 @@
 #include "m2/common/scheduler.h"
 #include "m2/cpu/ppc602.h"
 #include "m2/machine/machine_profile.h"
+#include "m2/machine/profiler.h"
 
 namespace m2 {
 
@@ -65,6 +66,10 @@ public:
     [[nodiscard]] const MachineProfileSpec& ProfileSpec() const noexcept { return spec_; }
     [[nodiscard]] u64 FrameCount() const noexcept { return frame_count_; }
 
+    /// Optional host-time profiler for per-subsystem frame analysis.
+    [[nodiscard]] MachineProfiler& Profiler() noexcept { return profiler_; }
+    [[nodiscard]] const MachineProfiler& Profiler() const noexcept { return profiler_; }
+
     [[nodiscard]] AddressBus& Bus() noexcept { return bus_; }
     [[nodiscard]] const AddressBus& Bus() const noexcept { return bus_; }
     [[nodiscard]] Scheduler& MasterScheduler() noexcept { return scheduler_; }
@@ -84,6 +89,9 @@ private:
     void WriteDebugInfoToSdram();
     void ProcessPendingResets();
 
+    void RunCyclesFast(CycleCount count);
+    void RunCyclesDetailed(CycleCount count);
+
     MachineConfig config_;
     MachineProfileSpec spec_;
     Scheduler scheduler_;
@@ -94,6 +102,7 @@ private:
     std::unique_ptr<BoardExpansion> board_;
     Ppc602 master_cpu_;
     Ppc602 slave_cpu_;
+    MachineProfiler profiler_;
     std::vector<u8> dbinfo_bytes_;
     ConsoleCallback console_cb_;
     bool pending_soft_reset_ = false;
