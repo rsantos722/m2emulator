@@ -68,13 +68,13 @@ class Ppc602 : public CacheSnooper {
     void SetExecutionMode(CpuExecutionMode mode) noexcept { mode_ = mode; }
     [[nodiscard]] CpuExecutionMode ExecutionMode() const noexcept { return mode_; }
 
-    /// Execute a single instruction and return consumed CPU cycles.
+    /// Advance one CPU cycle, executing an instruction unless halted or dozing.
     CycleCount Step();
 
     /// Execute up to `budget_cycles` and return actual cycles executed.
     CycleCount RunCycles(CycleCount budget_cycles);
 
-    /// Advance architectural timers by CPU ticks (one tick per interpreted instruction).
+    /// Advance architectural timers by timer ticks (also active during doze).
     void Tick(CycleCount ticks = 1) noexcept;
     void SetTimeBaseDivider(u32 divider) noexcept {
         tb_divider_ = (divider == 0) ? 1U : divider;

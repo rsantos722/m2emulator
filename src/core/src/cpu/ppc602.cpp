@@ -388,6 +388,16 @@ CycleCount Ppc602::Step() {
             return 1;
         }
     }
+    // MPC602 user manual, section 9.2: MSR[POW] activates the mode
+    // selected by HID0. In doze, instruction dispatch stops but TB/DEC
+    // and bus snooping remain active. Check interrupts first so an enabled
+    // external/decrementer exception wakes the CPU through RaiseException,
+    // which clears POW. Do not reuse halted: that is the reset-held state
+    // and does not advance timers or recognize interrupts.
+    if ((state_.msr & 0x00040000U) != 0 && (state_.hid0 & 0x00800000U) != 0) {
+        AdvanceTimersForStep();
+        return 1;
+    }
     if ((state_.pc & 3U) != 0) {
         RaiseException(0x600);
         AdvanceTimersForStep();
