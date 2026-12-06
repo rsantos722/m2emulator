@@ -22,8 +22,11 @@ using namespace m2;
 constexpr u32 kList = 0x40001000U, kFb = 0x40010000U;
 struct Draw {
     bool wide = true, textured = false, varying = false, stats = true;
+    bool varying_w = false, varying_uv = false, alternate_zero = false, alias_source = false;
+    unsigned varying_component = 0;
     u32 user = 15, dma = 0, discard = 0, alpha = 0, dsb = 0;
     u32 blend = 0, ac = 0, bc = 0, clamp = 0;
+    u32 texture_blend = 0x8200;
     float x = 0, y = 0, extent = 16;
     std::array<float, 4> color{0.5F, 0.25F, 0.75F, 0.6F};
 };
@@ -75,7 +78,7 @@ Result Render(const Draw& draw, bool fast) {
     te.Write32(0x802c, 16);
     te.Write32(0x801c, 0x0002000c);
     te.Write32(0x8020, 0x0001000d);
-    te.Write32(0x8034, kFb + 0x1000U);
+    te.Write32(0x8034, draw.alias_source ? kFb : kFb + 0x1000U);
     te.Write32(0x8038, 16);
     te.Write32(0x8044, kFb + 0x2000U);
     te.Write32(0x804c, 0x00100010);
@@ -96,8 +99,11 @@ Result Render(const Draw& draw, bool fast) {
     te.Write32(0x643c, 0x1605);
     te.Write32(0x640c, 0x4100);
     te.Write32(0x6440, 0x7f123456);
-    te.Write32(0x6410, 0x8200);
+    te.Write32(0x6410, draw.texture_blend);
+    te.Write32(0x642c, 0x000f000f);
     te.Write32(0x6430, 0x000f000f);
+    for (u32 i = 0; i < 256U; ++i)
+        te.WriteTram(i * 4U, i * 0x13579bdfU);
     for (u32 i = 0; i < 0x3000U; ++i)
         *bus.SdramPointer(kFb + i) = static_cast<u8>(i * 37U);
     u32 ptr = kList;
@@ -107,14 +113,19 @@ Result Render(const Draw& draw, bool fast) {
     };
     word(0x200d0002U | (draw.textured ? 0x20000U : 0U));
     for (u32 v = 0; v < 3; ++v) {
-        const auto& c = draw.color;
+        auto c = draw.color;
+        if (draw.varying && v == 1U)
+            c[draw.varying_component] += 0.1F;
+        if (draw.alternate_zero)
+            c.fill(v == 1U ? -0.0F : 0.0F);
+        const float w = draw.varying_w ? 0.25F + static_cast<float>(v) * 0.125F : 0.5F;
         for (const float value :
-             {draw.x + (v == 1 ? draw.extent : 0.0F), draw.y + (v == 2 ? draw.extent : 0.0F),
-              c[0] + (draw.varying && v == 1 ? 0.1F : 0.0F), c[1], c[2], c[3], 0.5F})
+             {draw.x + (v == 1 ? draw.extent : 0.0F), draw.y + (v == 2 ? draw.extent : 0.0F), c[0],
+              c[1], c[2], c[3], w})
             word(std::bit_cast<u32>(value));
         if (draw.textured) {
-            word(0);
-            word(0);
+            word(std::bit_cast<u32>((draw.varying_uv && v == 1U ? 15.0F : 0.0F) * w));
+            word(std::bit_cast<u32>((draw.varying_uv && v == 2U ? 15.0F : 0.0F) * w));
         }
     }
     word(0x10000014U);
@@ -203,7 +214,75 @@ int main() {
         }
     }
 
-    // Each dependency below must keep using the reference pixel pipeline.
+    // Source reads prevent the packed-fill cache, but finite flat primitive
+    // RGBA can still be reused. Exercise changing source pixels, texture UVs
+    // and depth, and compare the complete memory/transaction/timing results.
+    for (const bool wide : {false, true}) {
+        for (u32 op = 0; op < 32U; ++op) {
+            Draw d;
+            d.wide = wide;
+            d.user |= 0x20U | 0x40U;
+            d.dma = 3;
+            d.blend = (op << 3U) | (op % 4U);
+            d.ac = (op * 13U) & 0xffU;
+            d.bc = (op * 23U) & 0xffU;
+            d.alpha = op % 10U;
+            d.dsb = op % 8U;
+            d.clamp = op % 4U;
+            d.textured = (op % 4U) == 1U;
+            d.varying_uv = d.textured;
+            d.texture_blend = 0x2040bU; // Texture RGB * primitive RGB.
+            d.varying_w = true;
+            if (op % 4U == 2U) {
+                d.user |= 0x600U;
+                d.dma |= 12U;
+            }
+            if (op % 5U == 0U)
+                d.user &= ~8U; // Preserve varying destination alpha/SSB.
+            if (op % 7U == 0U)
+                d.discard = 1;
+            d.alias_source = op % 3U == 0U;
+            const auto reference = Render(d, false), fast = Render(d, true);
+            CHECK(fast.stats.fast_path_triangles == 0U);
+            CHECK(fast.memory == reference.memory && fast.dma == reference.dma);
+            CHECK(fast.cycles == reference.cycles && fast.writes == reference.writes);
+            CHECK(fast.interrupts == reference.interrupts);
+            CHECK(fast.status == reference.status &&
+                  fast.destination_status == reference.destination_status);
+            CHECK(fast.read_pointer == reference.read_pointer);
+        }
+    }
+    // All channels must be constant, and nonfinite/tiny-area cases must retain
+    // reference interpolation. Also check signed-zero colors through blending.
+    for (unsigned variant = 0; variant < 8U; ++variant) {
+        Draw d;
+        d.user |= 0x20U | 0x40U;
+        d.dma = 3;
+        if (variant < 4U) {
+            d.varying = true;
+            d.varying_component = variant;
+        }
+        if (variant == 4U)
+            d.color[0] = std::numeric_limits<float>::quiet_NaN();
+        if (variant == 5U)
+            d.color[3] = std::numeric_limits<float>::infinity();
+        if (variant == 6U)
+            d.extent = 0.5F;
+        if (variant == 7U) {
+            d.alternate_zero = true;
+            d.alpha = 3;
+            d.blend = 0x1aU << 3U;
+        }
+        const auto reference = Render(d, false), fast = Render(d, true);
+        CHECK(fast.memory == reference.memory && fast.dma == reference.dma);
+        CHECK(fast.cycles == reference.cycles && fast.writes == reference.writes);
+        CHECK(fast.interrupts == reference.interrupts);
+        CHECK(fast.status == reference.status &&
+              fast.destination_status == reference.destination_status);
+    }
+
+    // These dependencies prevent final packed-pixel reuse. Primitive-color
+    // reuse remains possible for finite flat colors in the general pipeline.
     for (unsigned dependency = 0; dependency < 8; ++dependency) {
         Draw d;
         switch (dependency) {

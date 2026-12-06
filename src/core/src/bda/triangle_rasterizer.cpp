@@ -260,6 +260,14 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     const u32 alpha_select = Reg(0x8078) & 15U;
     const u32 alpha_constant = Reg(0x807c);
     u32 status_flags = 0, interrupt_flags = 0;
+    // Finite, equal vertex colors have zero interpolation slopes. Bounding
+    // the area keeps the reference weights finite, so those zero slopes
+    // cannot turn into NaNs through infinity * zero. Texture coordinates and
+    // depth still need their own interpolation; source reads/blending remain
+    // per pixel even when the primitive RGBA is constant.
+    const bool reuse_primitive = raster_fast_path_enabled_ && flat_color && area >= 1.0F;
+    const Color constant_primitive{a.r, a.g, a.b, a.a};
+    const bool needs_weights = !reuse_primitive || texture_enabled || depth_enabled;
     // A flat fragment with no texture, depth, source read or discard has the
     // same shader result at every sample (including constant-only blending).
     // Let the reference pipeline shade/pack the first surviving sample, then
@@ -267,7 +275,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     // in their original order. Requiring area >= 1 bounds the barycentric
     // weights away from overflow: an infinite weight times a zero slope would
     // otherwise make even a finite flat attribute NaN in the reference path.
-    const bool flat_fill = raster_fast_path_enabled_ && flat_color && area >= 1.0F &&
+    const bool flat_fill = reuse_primitive &&
                            !texture_enabled && !depth_enabled && (user & 0x20U) == 0 &&
                            (discard & 7U) == 0 && color_mask == 15U;
     bool flat_pixel_ready = false;
@@ -317,15 +325,18 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 status_flags |= 1;
                 continue;
             }
-            const float wb = eb / area, wc = ec / area;
+            const float wb = needs_weights ? eb / area : 0.0F;
+            const float wc = needs_weights ? ec / area : 0.0F;
             // Interpolate the differences from the first vertex. A flat
             // attribute then has zero slope and remains exact across a span.
             auto interp = [&](float av, float bv, float cv) {
                 return av + (wb * (bv - av) + wc * (cv - av));
             };
-            Color prim{interp(a.r, b.r, c.r), interp(a.g, b.g, c.g), interp(a.b, b.b, c.b),
-                       interp(a.a, b.a, c.a)},
-                out = prim;
+            const Color prim = reuse_primitive
+                                   ? constant_primitive
+                                   : Color{interp(a.r, b.r, c.r), interp(a.g, b.g, c.g),
+                                           interp(a.b, b.b, c.b), interp(a.a, b.a, c.a)};
+            Color out = prim;
             const float w = interp(a.w, b.w, c.w);
             if (texture_enabled) {
                 float u = interp(a.u, b.u, c.u), v = interp(a.v, b.v, c.v);
