@@ -119,6 +119,18 @@ void PrintGraphicsProfile(const m2::TriangleEngine::RasterStats& stats) {
                   << " triangles=" << row.triangles << " covered_pixels=" << row.covered_pixels
                   << '\n';
     }
+    std::vector<std::pair<std::array<m2::u32, 3>, Te::BlendStats>> blends(stats.blends.begin(),
+                                                                    stats.blends.end());
+    std::sort(blends.begin(), blends.end(), [](const auto& a, const auto& b) {
+        return a.second.general_covered_pixels > b.second.general_covered_pixels;
+    });
+    for (const auto& [control, count] : blends) {
+        std::cout << "  blend a=0x" << std::hex << control[0] << " b=0x" << control[1]
+                  << " alu=0x" << control[2] << std::dec << " triangles=" << count.triangles
+                  << " covered_pixels=" << count.covered_pixels
+                  << " general_covered_pixels=" << count.general_covered_pixels
+                  << " specialized_covered_pixels=" << count.specialized_covered_pixels << '\n';
+    }
 }
 
 void PrintFrameProfile(const m2::MachineProfiler& profiler,

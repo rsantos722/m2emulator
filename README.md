@@ -61,6 +61,11 @@ eligible triangles and their covered samples. Counters survive guest resets. Use
 `--reference-rasterizer` to disable raster fast paths for equal-workload timing
 and hash comparisons against the same binary.
 
+Blend tuples report A/B multiplier controls and the ALU operation/scale, sorted
+by covered samples outside the packed-fill cache (`general_covered_pixels`).
+`specialized_covered_pixels` is the subset eligible for the specialized blend.
+These counts also include samples rejected before shading.
+
 ## License
 
 Licensed under the **GNU General Public License v2.0 or later** (`GPL-2.0-or-later`). See [LICENSE](LICENSE).

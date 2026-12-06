@@ -23,10 +23,12 @@ constexpr u32 kList = 0x40001000U, kFb = 0x40010000U;
 struct Draw {
     bool wide = true, textured = false, varying = false, stats = true;
     bool varying_w = false, varying_uv = false, alternate_zero = false, alias_source = false;
+    bool source_wide = false;
     unsigned varying_component = 0;
     u32 user = 15, dma = 0, discard = 0, alpha = 0, dsb = 0;
     u32 blend = 0, ac = 0, bc = 0, clamp = 0;
     u32 texture_blend = 0x8200;
+    u32 bc_constant = 0x7f789abcU, bc_ssb_constant = 0xff654321U;
     float x = 0, y = 0, extent = 16;
     std::array<float, 4> color{0.5F, 0.25F, 0.75F, 0.6F};
 };
@@ -79,6 +81,7 @@ Result Render(const Draw& draw, bool fast) {
     te.Write32(0x801c, 0x0002000c);
     te.Write32(0x8020, 0x0001000d);
     te.Write32(0x8034, draw.alias_source ? kFb : kFb + 0x1000U);
+    te.Write32(0x8030, draw.source_wide ? 1U : 0U);
     te.Write32(0x8038, 16);
     te.Write32(0x8044, kFb + 0x2000U);
     te.Write32(0x804c, 0x00100010);
@@ -89,8 +92,8 @@ Result Render(const Draw& draw, bool fast) {
     te.Write32(0x805c, 0x7f123456);
     te.Write32(0x8060, 0xffabcdef);
     te.Write32(0x8064, draw.bc);
-    te.Write32(0x8068, 0x7f789abc);
-    te.Write32(0x806c, 0xff654321);
+    te.Write32(0x8068, draw.bc_constant);
+    te.Write32(0x806c, draw.bc_ssb_constant);
     te.Write32(0x8070, draw.blend);
     te.Write32(0x8074, draw.clamp);
     te.Write32(0x8078, draw.alpha);
@@ -162,6 +165,7 @@ int main() {
     CHECK(basic.stats.triangles == 1U && basic.stats.bounding_box_pixels == 256U);
     CHECK(basic.stats.covered_pixels == 136U && basic.stats.fast_path_triangles == 1U);
     CHECK(basic.stats.modes[Te::kRasterFlatColor].covered_pixels == 136U);
+    CHECK(basic.stats.blends.empty());
     CHECK(basic.triangles_after_reset == 1U && basic.triangles_after_clear == 0U);
     CHECK(m2::ReadBe32(basic.memory.data()) == 0x4c8040bfU);
 
@@ -320,10 +324,120 @@ int main() {
         CHECK(fast.status == reference.status &&
               fast.destination_status == reference.destination_status);
     }
+    // VizHouse's dominant non-fill blend is B = source RGB * BC constant,
+    // followed by the copy-B byte truth table. A must not affect RGB. Vary
+    // both pixel formats, texture SSB (selecting BC0/BC1), constants, alpha,
+    // source overlap, depth and scissoring while retaining all transactions.
+    for (const bool wide : {false, true}) {
+        for (const bool source_wide : {false, true}) {
+            for (const u32 ac : {0U, 2U, 0x20U, 0x42U, 0x60U, 0xffU}) {
+                for (unsigned variant = 0; variant < 4U; ++variant) {
+                    Draw d;
+                    d.wide = wide;
+                    d.source_wide = source_wide;
+                    d.user |= 0x20U | 0x40U;
+                    d.dma = 3;
+                    d.ac = ac;
+                    d.bc = 0x20U;
+                    d.blend = 0xd0U;
+                    d.varying = true; // Exercise the new ALU path without RGBA reuse.
+                    d.varying_w = true;
+                    // Alpha can consume quantized RGB, either SSB or source
+                    // alpha. Clamp each source-alpha class the same way.
+                    d.alpha = std::array<u32, 4>{3, 1, 2, 9}[variant];
+                    d.dsb = (ac + variant) % 8U;
+                    d.clamp = variant * 0x15U;
+                    d.alias_source = variant == 3U;
+                    if (variant == 3U)
+                        d.bc_constant = 0x7fffffffU;
+                    if (variant == 1U) {
+                        d.textured = d.varying_uv = true;
+                        d.bc_constant = 0;
+                        d.bc_ssb_constant = 0xffffffffU;
+                    }
+                    if (variant == 2U) {
+                        d.user |= 0x600U | 0x80U;
+                        d.dma |= 12U;
+                    }
+                    if (variant == 3U)
+                        d.user |= 0x100U;
+                    const auto reference = Render(d, false), fast = Render(d, true);
+                    CHECK(fast.memory == reference.memory && fast.dma == reference.dma);
+                    CHECK(fast.interrupts == reference.interrupts);
+                    CHECK(fast.cycles == reference.cycles && fast.writes == reference.writes);
+                    CHECK(fast.status == reference.status &&
+                          fast.destination_status == reference.destination_status);
+                    CHECK(fast.read_pointer == reference.read_pointer);
+                    CHECK(fast.stats.fast_path_triangles == 0U);
+                    const std::array<u32, 3> key{ac, 0x20U, 0xd0U};
+                    CHECK(fast.stats.blends.size() == 1U);
+                    const auto& counted = fast.stats.blends.at(key);
+                    CHECK(counted.triangles == 1U);
+                    CHECK(counted.covered_pixels == fast.stats.covered_pixels);
+                    CHECK(counted.general_covered_pixels == counted.covered_pixels);
+                    CHECK(counted.specialized_covered_pixels == counted.covered_pixels);
+                    CHECK(reference.stats.blends.at(key).specialized_covered_pixels == 0U);
+                }
+            }
+        }
+    }
+    for (unsigned variant = 0; variant < 8U; ++variant) {
+        Draw d;
+        d.source_wide = true;
+        d.user |= 0x20U | 0x40U;
+        d.dma = 3;
+        d.ac = 0x60U;
+        d.bc = 0x20U;
+        d.blend = 0xd0U;
+        if (variant == 0U)
+            d.bc = 0x22U; // Inverted factor: retain the general path.
+        if (variant == 1U)
+            d.blend = 0xd1U; // Half-scale output.
+        if (variant == 2U)
+            d.blend = 0xe0U; // Copy A instead of B.
+        if (variant == 3U)
+            d.user &= ~0x40U; // Blending disabled.
+        if (variant == 4U) {
+            d.ac = 0; // The unused A product becomes NaN.
+            d.color[0] = std::numeric_limits<float>::quiet_NaN();
+        }
+        if (variant == 5U) {
+            d.ac = 0; // Nonfinite alpha cannot affect copied RGB.
+            d.color[3] = std::numeric_limits<float>::infinity();
+        }
+        if (variant == 6U)
+            d.user &= ~8U; // Preserve destination alpha/SSB.
+        if (variant == 7U)
+            d.user &= ~0x20U; // No source read: B receives zero RGB.
+        const auto reference = Render(d, false), fast = Render(d, true);
+        CHECK(fast.memory == reference.memory && fast.dma == reference.dma);
+        CHECK(fast.interrupts == reference.interrupts && fast.cycles == reference.cycles);
+        CHECK(fast.writes == reference.writes && fast.status == reference.status);
+        CHECK(fast.destination_status == reference.destination_status);
+        if (variant < 3U) {
+            const std::array<u32, 3> key{d.ac, d.bc, d.blend};
+            CHECK(fast.stats.blends.at(key).specialized_covered_pixels == 0U);
+        }
+        if (variant == 3U)
+            CHECK(fast.stats.blends.empty());
+    }
+    Draw copy;
+    copy.source_wide = true;
+    copy.user |= 0x20U | 0x40U;
+    copy.bc = 0x20U;
+    copy.blend = 0xd0U;
+    copy.bc_constant = 0x7fffffffU;
+    const auto copied = Render(copy, true);
+    const auto at = (1U * 16U + 1U) * 4U;
+    CHECK((ReadBe32(copied.memory.data() + at) & 0xffffffU) ==
+          (ReadBe32(copied.memory.data() + 0x1000U + at) & 0xffffffU));
+    CHECK(ReadBe32(copied.memory.data() + at) != ReadBe32(copied.memory.data() + at + 4U));
+
     Draw disabled;
     disabled.stats = false;
     const auto unprofiled = Render(disabled, true);
     CHECK(unprofiled.stats.triangles == 0U && unprofiled.stats.covered_pixels == 0U);
+    CHECK(unprofiled.stats.blends.empty());
     CHECK(unprofiled.memory == basic.memory && unprofiled.cycles == basic.cycles);
 
     return EXIT_SUCCESS;

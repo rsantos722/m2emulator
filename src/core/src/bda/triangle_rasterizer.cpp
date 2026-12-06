@@ -256,6 +256,12 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     const Color ac_constant = Unpack(Reg(0x805c)), ac_ssb_constant = Unpack(Reg(0x8060));
     const Color bc_constant = Unpack(Reg(0x8068)), bc_ssb_constant = Unpack(Reg(0x806c));
     const u32 blend_control = Reg(0x8070);
+    // ALU 0x1a's truth table (1010) returns B's quantized byte regardless
+    // of A. B control 0x20 selects source RGB times the constant selected by
+    // fragment SSB; ALU control 0xd0 has no output scaling. Preserve the
+    // multiply -> Byte -> unit conversion, even when the constant is 1.
+    const bool source_copy_blend = raster_fast_path_enabled_ && blend_enabled &&
+                                   bc_control == 0x20U && blend_control == 0xd0U;
     const u32 dsb_control = Reg(0x8050);
     const u32 alpha_select = Reg(0x8078) & 15U;
     const u32 alpha_constant = Reg(0x807c);
@@ -442,7 +448,11 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             else if (alpha_clamp == 2U)
                 src[3] = 0;
             const float texture_alpha = out[3];
-            if (blend_enabled) {
+            if (source_copy_blend) {
+                const Color& factor = out[4] != 0 ? bc_ssb_constant : bc_constant;
+                for (u32 ch = 0; ch < 3; ++ch)
+                    out[ch] = kUnit255[Byte(src[ch] * factor[ch])];
+            } else if (blend_enabled) {
                 const bool ac_ssb = ((ac_control >> 2U) & 3U) == 1;
                 const bool bc_ssb = ((bc_control >> 2U) & 3U) == 1;
                 const u32 op = (blend_control >> 3U) & 31U;
@@ -580,6 +590,13 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             static_cast<u64>(std::max(x1 - x0, 0)) * static_cast<u64>(std::max(y1 - y0, 0));
         ++raster_stats_.modes[mode].triangles;
         raster_stats_.modes[mode].covered_pixels += covered;
+        if (blend_enabled) {
+            auto& blend = raster_stats_.blends[{ac_control, bc_control, blend_control}];
+            ++blend.triangles;
+            blend.covered_pixels += covered;
+            if (!flat_fill) blend.general_covered_pixels += covered;
+            if (source_copy_blend && !flat_fill) blend.specialized_covered_pixels += covered;
+        }
     }
 }
 } // namespace m2

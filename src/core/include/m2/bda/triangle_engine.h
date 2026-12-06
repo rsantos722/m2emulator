@@ -4,6 +4,7 @@
 
 #include <array>
 #include <functional>
+#include <map>
 namespace m2 {
 class AddressBus;
 /// Deterministic Bulldog command processor and software reference renderer.
@@ -18,10 +19,16 @@ class TriangleEngine final : public MmioDevice {
     struct RasterModeStats {
         u64 triangles = 0, covered_pixels = 0;
     };
+    struct BlendStats {
+        u64 triangles = 0, covered_pixels = 0, general_covered_pixels = 0;
+        u64 specialized_covered_pixels = 0;
+    };
     struct RasterStats {
         u64 triangles = 0, bounding_box_pixels = 0, covered_pixels = 0;
         u64 fast_path_triangles = 0, fast_path_pixels = 0;
         std::array<RasterModeStats, 32> modes{};
+        // A multiplier control, B multiplier control, ALU operation/scale.
+        std::map<std::array<u32, 3>, BlendStats> blends;
     };
     explicit TriangleEngine(AddressBus& bus);
     void Reset();
