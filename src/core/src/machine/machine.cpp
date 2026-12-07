@@ -287,19 +287,24 @@ void Machine::CatchUpBatch() noexcept {
     batch_deferred_ = 0;
     // Each deferred cycle is within every device's horizon, so these are the
     // exact equivalents of `cycles` per-cycle calls.
-    if (spec_.dual_cpu) slave_cpu_.SkipIdleCycles(cycles);
+    if (spec_.dual_cpu && !batch_runs_slave_) slave_cpu_.SkipIdleCycles(cycles);
     bda_.GraphicsEngine().AdvanceCycles(cycles);
     bda_.AudioDsp().SkipCpuCycles(cycles, spec_.cpu_clock_hz);
 }
 
-CycleCount Machine::MasterBatchHorizon(CycleCount limit) {
+CycleCount Machine::BatchHorizon(CycleCount limit) {
     CycleCount cycles = std::min(limit, bda_.GraphicsEngine().CyclesBeforeEvent());
     cycles = std::min(cycles, bda_.AudioDsp().CpuCyclesBeforeSample(spec_.cpu_clock_hz));
-    if (spec_.dual_cpu && cycles > 1U) {
-        // Device inputs cannot change until the master reaches a device, so
-        // the slave's interrupt line holds for the whole batch.
+    if (cycles <= 1U) return 0;
+    batch_runs_slave_ = false;
+    if (spec_.dual_cpu) {
+        // Device inputs cannot change until a CPU reaches a device, so the
+        // slave's interrupt line holds for the whole batch.
         slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
-        if (!slave_cpu_.IsIdle()) return 0;
+        if (!slave_cpu_.IsIdle()) {
+            batch_runs_slave_ = true;
+            return cycles;
+        }
         cycles = std::min(cycles, slave_cpu_.IdleCyclesBeforeTimerEvent());
     }
     return cycles > 1U ? cycles : 0U;
@@ -312,6 +317,10 @@ void Machine::FinishCycleAfterMaster() {
         if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
         else slave_cpu_.Step();
     }
+    FinishCycleAfterCpus();
+}
+
+void Machine::FinishCycleAfterCpus() {
     // Step these at each architectural CPU tick: a write in the last
     // tick before a sample edge must affect that edge, never the
     // previous sample in this 64-cycle peripheral slice.
@@ -322,31 +331,53 @@ void Machine::FinishCycleAfterMaster() {
     }
 }
 
-CycleCount Machine::RunMasterBatch(CycleCount limit) {
-    // Between device accesses the master only touches its caches and SDRAM,
-    // which nothing else reads before the horizon. Its interrupt inputs and
+CycleCount Machine::RunBatch(CycleCount limit) {
+    // Between device accesses the CPUs only touch their caches and SDRAM,
+    // which no other device reads before the horizon. Interrupt inputs and
     // the other devices therefore evolve exactly as in per-cycle stepping;
     // their per-cycle work is applied lazily, and before any device access
     // so the device sees the same state it would have at that cycle.
+    // When the slave is busy it steps in lockstep after the master, in the
+    // same order as the per-cycle loop.
     batch_active_ = true;
     batch_device_access_ = false;
     batch_deferred_ = 0;
     CycleCount done = 0;
+    if (!batch_runs_slave_) {
+        while (done < limit) {
+            master_cpu_.Step();
+            ++done;
+            if (batch_device_access_) break;
+            ++batch_deferred_;
+            if (master_cpu_.IsIdle()) break;
+        }
+        batch_active_ = false;
+        // After a device access, earlier cycles were caught up by the hook.
+        CatchUpBatch();
+        if (batch_device_access_) FinishCycleAfterMaster();
+        return done;
+    }
     while (done < limit) {
         master_cpu_.Step();
         ++done;
-        if (batch_device_access_) break;
+        if (batch_device_access_) {
+            batch_active_ = false;
+            FinishCycleAfterMaster();
+            return done;
+        }
+        if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
+        else slave_cpu_.Step();
+        if (batch_device_access_) {
+            batch_active_ = false;
+            FinishCycleAfterCpus();
+            return done;
+        }
         ++batch_deferred_;
-        if (master_cpu_.IsIdle()) break;
+        // Hand back so an idle slave can be fast-forwarded with the master.
+        if (slave_cpu_.IsIdle()) break;
     }
     batch_active_ = false;
-    if (batch_device_access_) {
-        // Earlier cycles were caught up by the hook; finish this one normally.
-        CatchUpBatch();
-        FinishCycleAfterMaster();
-    } else {
-        CatchUpBatch();
-    }
+    CatchUpBatch();
     return done;
 }
 
@@ -360,8 +391,9 @@ void Machine::RunCyclesFast(CycleCount count) {
                 i += skipped - 1U;
                 continue;
             }
-        } else if (const CycleCount horizon = MasterBatchHorizon(count - i); horizon != 0) {
-            i += RunMasterBatch(horizon) - 1U;
+        }
+        if (const CycleCount horizon = BatchHorizon(count - i); horizon != 0) {
+            i += RunBatch(horizon) - 1U;
             continue;
         }
         master_cpu_.Step();

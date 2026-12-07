@@ -4,6 +4,7 @@ add_library(m2core STATIC
   src/bus/address_bus.cpp
   src/cpu/ppc602.cpp
   src/cpu/ppc602_cache.cpp
+  src/cpu/ppc602_dispatch.cpp
   src/cpu/ppc602_integer.cpp
   src/cpu/ppc602_memory.cpp
   src/cpu/ppc602_system.cpp

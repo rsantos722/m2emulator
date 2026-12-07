@@ -263,9 +263,9 @@ u64 Ppc602::Load(u32 ea, unsigned width) {
     }
     u32 pa = 0;
     MemoryAttributes attributes;
-    if (!Translate(ea, false, false, pa, &attributes))
+    if (!TranslateDataFast(ea, false, pa, attributes))
         return 0;
-    if (CheckDataBreakpoint(ea, false))
+    if ((state_.dabr & 0x3U) != 0 && CheckDataBreakpoint(ea, false))
         return 0;
     if (!attributes.cacheable || (state_.hid0 & kDataCacheEnable) == 0) {
         if (attributes.coherent)
@@ -303,9 +303,9 @@ void Ppc602::Store(u32 ea, u64 value, unsigned width) {
     }
     u32 pa = 0;
     MemoryAttributes attributes;
-    if (!Translate(ea, false, true, pa, &attributes))
+    if (!TranslateDataFast(ea, true, pa, attributes))
         return;
-    if (CheckDataBreakpoint(ea, true))
+    if ((state_.dabr & 0x3U) != 0 && CheckDataBreakpoint(ea, true))
         return;
     reservation_valid_ = false;
     const u32 line_address = pa & ~(kCacheLineBytes - 1U);
@@ -366,8 +366,15 @@ u32 Ppc602::FetchInstruction(u32 pa, bool cache_inhibited) {
     auto &block = set.ways[way];
     block.base = base;
     block.valid = true;
-    for (unsigned i = 0; i < block.words.size(); ++i)
-        block.words[i] = bus_.Read32(base + i * 4U, id_);
+    // SDRAM reads have no bus side effects, so copy a block that lies wholly
+    // in SDRAM directly; anything else takes the per-word bus path.
+    if (const u8 *ram = bus_.SdramPointer(base, kCacheLineBytes)) {
+        for (unsigned i = 0; i < block.words.size(); ++i) block.words[i] = ReadBe32(ram + i * 4U);
+    } else {
+        for (unsigned i = 0; i < block.words.size(); ++i)
+            block.words[i] = bus_.Read32(base + i * 4U, id_);
+    }
+    block.handlers = {};
     set.least_recently_used = way ^ 1U;
     cached_instruction_set_ = &set;
     cached_instruction_block_ = &block;
@@ -375,61 +382,27 @@ u32 Ppc602::FetchInstruction(u32 pa, bool cache_inhibited) {
     return block.words[word];
 }
 
-CycleCount Ppc602::Step() {
-    if (state_.halted)
-        return 1;
-    fault_ = false;
-    if ((state_.msr & 0x8000U) != 0) {
-        if (state_.external_irq_pending) {
-            RaiseException(0x500);
-            AdvanceTimersForStep();
-            return 1;
-        }
-        if (state_.decrementer_pending) {
-            state_.decrementer_pending = false;
-            RaiseException(0x900);
-            AdvanceTimersForStep();
-            return 1;
-        }
+u32 Ppc602::FetchDecodedSlow(u32 pa, bool cache_inhibited, OpHandler &handler) {
+    const u32 op = FetchInstruction(pa, cache_inhibited);
+    InstructionBlock *block = cached_instruction_block_;
+    if (!cache_inhibited && (state_.hid0 & kInstructionCacheEnable) != 0 && block != nullptr &&
+        block->valid && block->base == (pa & ~31U)) {
+        return DecodeIntoBlock(*block, (pa >> 2U) & 7U, handler);
     }
-    // MPC602 user manual, section 9.2: MSR[POW] activates the mode
-    // selected by HID0. In doze, instruction dispatch stops but TB/DEC
-    // and bus snooping remain active. Check interrupts first so an enabled
-    // external/decrementer exception wakes the CPU through RaiseException,
-    // which clears POW. Do not reuse halted: that is the reset-held state
-    // and does not advance timers or recognize interrupts.
-    if ((state_.msr & 0x00040000U) != 0 && (state_.hid0 & 0x00800000U) != 0) {
-        AdvanceTimersForStep();
-        return 1;
-    }
-    if ((state_.pc & 3U) != 0) {
-        RaiseException(0x600);
-        AdvanceTimersForStep();
-        return 1;
-    }
-    u32 pa = 0;
-    MemoryAttributes attributes;
-    if (!TranslateInstructionFast(state_.pc, pa, attributes)) {
-        AdvanceTimersForStep();
-        return 1;
-    }
-    // Instruction Address Breakpoint: the 602 compares IABR[0:29] against the
-    // effective address of the next instruction to complete and takes the
-    // exception before that instruction executes. IABR[31] is ignored.
-    if ((state_.iabr & 0x2U) != 0 && ((state_.pc ^ state_.iabr) & 0xFFFFFFFCU) == 0) {
-        RaiseException(0x1300);
-        AdvanceTimersForStep();
-        return 1;
-    }
-    const u32 op = FetchInstructionFast(pa, !attributes.cacheable);
-    const u32 pc = state_.pc;
-    // Trace state is sampled before execution: mtmsr takes effect for the
-    // following instruction, matching the 602's completion-time trace rule.
-    const u32 trace_msr = state_.msr;
-    const unsigned primary = op >> 26U;
+    handler = DecodeMemoized(op);
+    return op;
+}
+u32 Ppc602::DecodeIntoBlock(InstructionBlock &block, unsigned index, OpHandler &handler) noexcept {
+    const u32 op = block.words[index];
+    handler = block.handlers[index] = DecodeMemoized(op);
+    return op;
+}
+
+bool Ppc602::DispatchReference(u32 op) {
     // Dispatch by primary opcode so an instruction does not probe handlers that
     // cannot decode it. Extended (31) opcodes still try integer, memory, then
     // system, matching the order those units claim them.
+    const unsigned primary = op >> 26U;
     bool handled = false;
     if (primary == 31U) {
         const unsigned xo = (op >> 1U) & 1023U;
@@ -483,6 +456,63 @@ CycleCount Ppc602::Step() {
     } else {
         handled = ExecuteInteger(op);
     }
+    return handled;
+}
+CycleCount Ppc602::Step() {
+    if (state_.halted)
+        return 1;
+    fault_ = false;
+    if ((state_.msr & 0x8000U) != 0) {
+        if (state_.external_irq_pending) {
+            RaiseException(0x500);
+            AdvanceTimersForStep();
+            return 1;
+        }
+        if (state_.decrementer_pending) {
+            state_.decrementer_pending = false;
+            RaiseException(0x900);
+            AdvanceTimersForStep();
+            return 1;
+        }
+    }
+    // MPC602 user manual, section 9.2: MSR[POW] activates the mode
+    // selected by HID0. In doze, instruction dispatch stops but TB/DEC
+    // and bus snooping remain active. Check interrupts first so an enabled
+    // external/decrementer exception wakes the CPU through RaiseException,
+    // which clears POW. Do not reuse halted: that is the reset-held state
+    // and does not advance timers or recognize interrupts.
+    if ((state_.msr & 0x00040000U) != 0 && (state_.hid0 & 0x00800000U) != 0) {
+        AdvanceTimersForStep();
+        return 1;
+    }
+    if ((state_.pc & 3U) != 0) {
+        RaiseException(0x600);
+        AdvanceTimersForStep();
+        return 1;
+    }
+    u32 pa = 0;
+    MemoryAttributes attributes;
+    if (!TranslateInstructionFast(state_.pc, pa, attributes)) {
+        AdvanceTimersForStep();
+        return 1;
+    }
+    // Instruction Address Breakpoint: the 602 compares IABR[0:29] against the
+    // effective address of the next instruction to complete and takes the
+    // exception before that instruction executes. IABR[31] is ignored.
+    if ((state_.iabr & 0x2U) != 0 && ((state_.pc ^ state_.iabr) & 0xFFFFFFFCU) == 0) {
+        RaiseException(0x1300);
+        AdvanceTimersForStep();
+        return 1;
+    }
+    OpHandler handler = nullptr;
+    const u32 op = predecode_enabled_ ? FetchDecoded(pa, !attributes.cacheable, handler)
+                                      : FetchInstructionFast(pa, !attributes.cacheable);
+    const u32 pc = state_.pc;
+    // Trace state is sampled before execution: mtmsr takes effect for the
+    // following instruction, matching the 602's completion-time trace rule.
+    const u32 trace_msr = state_.msr;
+    const unsigned primary = op >> 26U;
+    const bool handled = handler != nullptr ? handler(*this, op) : DispatchReference(op);
     if (!handled) {
         std::ostringstream message;
         message << "Unimplemented opcode at PC 0x" << std::hex << std::setw(8) << std::setfill('0')

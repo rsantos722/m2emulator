@@ -14,6 +14,7 @@ m2_add_unit_test(test_cpu_and_machine test_cpu_and_machine.cpp)
 m2_add_unit_test(test_machine_profiler test_machine_profiler.cpp)
 m2_add_unit_test(test_ppc602 test_ppc602.cpp)
 m2_add_unit_test(test_ppc602_doze test_ppc602_doze.cpp)
+m2_add_unit_test(test_ppc602_dispatch test_ppc602_dispatch.cpp)
 
 m2_add_unit_test(test_disc_and_interrupts test_disc_and_interrupts.cpp)
 

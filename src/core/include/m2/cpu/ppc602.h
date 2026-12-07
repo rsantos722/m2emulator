@@ -65,6 +65,9 @@ class Ppc602 : public CacheSnooper {
     Ppc602 &operator=(const Ppc602 &) = delete;
 
     void Reset(bool preserve_instruction_cache = false);
+    /// Diagnostic reference path: false decodes every instruction through the
+    /// original unit-probing dispatcher instead of cached decoded handlers.
+    void SetPredecodeEnabled(bool enabled) noexcept { predecode_enabled_ = enabled; }
     void SetExecutionMode(CpuExecutionMode mode) noexcept { mode_ = mode; }
     [[nodiscard]] CpuExecutionMode ExecutionMode() const noexcept { return mode_; }
 
@@ -130,6 +133,33 @@ class Ppc602 : public CacheSnooper {
     [[nodiscard]] bool DmaSnoopNeeded(PhysAddr address, u32 size, bool write) const override;
 
   private:
+    friend struct Ppc602Handlers;
+    /// Executes one decoded instruction; false means unimplemented.
+    using OpHandler = bool (*)(Ppc602 &, u32 op);
+    /// Maps an instruction word to its handler. Pure function of the word.
+    [[nodiscard]] static OpHandler Decode(u32 op) noexcept;
+    /// Reference dispatcher: probes the units by primary opcode.
+    bool DispatchReference(u32 op);
+    bool predecode_enabled_ = true;
+    /// Unit that claims each primary-31 extended opcode, learned on first use
+    /// by probing in the reference order: 0 unknown, 1 integer, 2 memory,
+    /// 3 system, 4 none. Units decide their claim from the extended opcode
+    /// alone and reject without side effects.
+    std::array<u8, 1024> extended_unit_{};
+    /// Decode() results keyed by instruction word. Decode is a pure function
+    /// of the word, so this needs no invalidation; it saves re-decoding words
+    /// whenever instruction cache refills clear the per-block handlers.
+    struct DecodeMemoEntry {
+        u32 op = 0;
+        OpHandler handler = nullptr;
+    };
+    std::array<DecodeMemoEntry, 4096> decode_memo_{};
+    [[nodiscard]] OpHandler DecodeMemoized(u32 op) noexcept {
+        DecodeMemoEntry &entry = decode_memo_[(op * 0x9E3779B1U) >> 20U];
+        if (entry.handler == nullptr || entry.op != op) entry = {op, Decode(op)};
+        return entry.handler;
+    }
+
     // Accept both const and mutable cache sets so the probe and snoop visit
     // the same lines without updating the cache's replacement state.
     template <typename Sets, typename Visit>
@@ -139,6 +169,9 @@ class Ppc602 : public CacheSnooper {
         std::array<u32, 8> words{};
         u32 base = 0;
         bool valid = false;
+        /// Decoded handlers for words, filled lazily. Words change only when
+        /// the block is filled (which clears these) or reset with the block.
+        std::array<OpHandler, 8> handlers{};
     };
     struct InstructionSet {
         std::array<InstructionBlock, 2> ways{};
@@ -163,6 +196,25 @@ class Ppc602 : public CacheSnooper {
         }
         return FetchInstruction(pa, cache_inhibited);
     }
+    /// FetchInstructionFast plus the word's decoded handler, cached in the
+    /// instruction cache block when the fetch went through the cache.
+    [[nodiscard]] u32 FetchDecoded(u32 pa, bool cache_inhibited, OpHandler &handler) {
+        InstructionBlock *block = cached_instruction_block_;
+        if (!cache_inhibited && (state_.hid0 & kInstructionCacheEnable) != 0 &&
+            block != nullptr && block->valid && block->base == (pa & ~31U)) {
+            cached_instruction_set_->least_recently_used = cached_instruction_way_ ^ 1U;
+            const unsigned index = (pa >> 2U) & 7U;
+            const OpHandler slot = block->handlers[index];
+            const u32 op = block->words[index];
+            if (slot == nullptr) return DecodeIntoBlock(*block, index, handler);
+            handler = slot;
+            return op;
+        }
+        return FetchDecodedSlow(pa, cache_inhibited, handler);
+    }
+    /// Miss path of FetchDecoded: fetch through the cache model or the bus.
+    u32 FetchDecodedSlow(u32 pa, bool cache_inhibited, OpHandler &handler);
+    u32 DecodeIntoBlock(InstructionBlock &block, unsigned index, OpHandler &handler) noexcept;
 
     /// Page/block attributes decoded from BAT, PTE, or HID0[WIMG].
     struct MemoryAttributes {
@@ -305,6 +357,18 @@ class Ppc602 : public CacheSnooper {
             return true;
         }
         return Translate(ea, true, false, pa, &attributes);
+    }
+    /// Data-side equivalent: the cached hit inline, Translate() otherwise.
+    [[nodiscard]] bool TranslateDataFast(u32 ea, bool store, u32 &pa,
+                                         MemoryAttributes &attributes) {
+        const auto &cached = TranslationSlot(ea, false, store);
+        if (cached.valid && cached.generation == translation_generation_ &&
+            cached.ea_page == (ea & 0xFFFFF000U)) {
+            pa = cached.pa_page | (ea & 0xFFFU);
+            attributes = cached.attributes;
+            return true;
+        }
+        return Translate(ea, false, store, pa, &attributes);
     }
 
     std::array<u32, 4> temporary_gpr_{};

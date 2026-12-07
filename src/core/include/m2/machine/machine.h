@@ -94,16 +94,18 @@ private:
     /// Fast-forward through cycles where both CPUs are idle and no per-cycle
     /// device reaches an event. Returns the cycles consumed (0 = step normally).
     CycleCount SkipIdleCycles(CycleCount limit);
-    /// Cycles the master can run ahead of the other per-cycle devices: the
-    /// slave is idle and neither the graphics engine nor the DSPP reaches an
-    /// event. Returns 0 when the cycle must be stepped normally.
-    [[nodiscard]] CycleCount MasterBatchHorizon(CycleCount limit);
-    /// Run up to `limit` master steps (limit from MasterBatchHorizon) and
-    /// return the cycles completed. Stops after a step that reaches a device.
-    CycleCount RunMasterBatch(CycleCount limit);
+    /// Cycles the CPUs can run ahead of the other per-cycle devices: neither
+    /// the graphics engine nor the DSPP reaches an event. Also chooses whether
+    /// the batch steps the slave (busy) or defers it (idle, bounded by its
+    /// timer). Returns 0 when the cycle must be stepped normally.
+    [[nodiscard]] CycleCount BatchHorizon(CycleCount limit);
+    /// Run up to `limit` cycles (limit from BatchHorizon) and return the
+    /// cycles completed. Stops after a step that reaches a device.
+    CycleCount RunBatch(CycleCount limit);
     /// Apply the deferred per-cycle work of the steps run so far in a batch.
     void CatchUpBatch() noexcept;
     void FinishCycleAfterMaster();
+    void FinishCycleAfterCpus();
     static void OnDeviceAccess(void* context);
 
     /// Forward the CDE interrupt line into the BDA only when it changes; the
@@ -134,6 +136,7 @@ private:
     bool cde_irq_asserted_ = false;
     bool batch_active_ = false;
     bool batch_device_access_ = false;
+    bool batch_runs_slave_ = false;
     CycleCount batch_deferred_ = 0;
     u64 frame_count_ = 0;
 };
