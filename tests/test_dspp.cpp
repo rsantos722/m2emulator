@@ -185,6 +185,18 @@ int main() {
     bus.Write32(cpu.pc, 0x90640000U);
     machine.RunCycles(1);
     CHECK(dsp.Read32(0x6044) == 1 && dsp.Read32(0x1080) == 2);
+    // A loop polling the output FIFO depth repeats identically for the rest
+    // of the sample frame and may be skipped, but the tick bound must still
+    // stop it at the same instruction with the same clock. Five-tick pass:
+    // ALU reading 0x3df and an immediate, an untaken branch, a taken one.
+    dsp.Reset();
+    constexpr u16 spin[]{0x4640, 0x83df, 0xc007, 0xfc00, 0xe000};
+    for (u32 i = 0; i < 5; ++i) dsp.Write32(i * 4U, spin[i]);
+    data(0x3f7, 0x2000); dsp.Write32(0x6070, 1);
+    dsp.StepSampleFrame(l, r);  // 302 passes (1510 ticks) plus the 3-tick ALU op.
+    CHECK(dsp.Read32(0x1fdc) == 0x2000U - 1513U && dsp.Read32(0x7000) == 0xfc00);
+    dsp.StepSampleFrame(l, r);  // Two branch ticks, then 302 passes to exactly 1512.
+    CHECK(dsp.Read32(0x1fdc) == 0x2000U - 1513U - 1512U && dsp.Read32(0x7000) == 0x4640);
     std::cout << "DSPP tests passed\n";
     return EXIT_SUCCESS;
 }

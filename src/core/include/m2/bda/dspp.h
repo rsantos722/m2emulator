@@ -76,6 +76,19 @@ private:
         i16 current = 0;
     };
     struct Operand { int address = -1; u16 value = 0; };
+    /// Processor state that decides what a pass through a loop does.
+    struct LoopState {
+        u32 pc;
+        u32 stack_pointer;
+        i32 accumulator;
+        std::array<u32, 4> rbase;
+        std::array<u16, 4> stack;
+        bool negative, zero, carry, overflow, exact;
+        bool operator==(const LoopState&) const = default;
+    };
+    static constexpr u32 kTicksPerSampleFrame = 1512U;
+    void SkipIdleLoop();
+    [[nodiscard]] LoopState CaptureLoopState() const noexcept;
     u16 ReadData(u32 address);
     void WriteData(u32 address, u16 value);
     u16 Fetch();
@@ -99,6 +112,8 @@ private:
     i32 accumulator_ = 0;
     bool negative_ = false, zero_ = false, carry_ = false, overflow_ = false, exact_ = false;
     bool sleeping_ = false;
+    bool loop_closed_ = false;
+    bool loop_volatile_ = false;
     u32 enabled_ = 0, direction_ = 0, eight_bit_ = 0, sqxd_ = 0;
     std::array<u32, 4> interrupt_status_{};
     std::array<u32, 4> interrupt_enable_{};

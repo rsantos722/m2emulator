@@ -67,12 +67,46 @@ void Dspp::StepSampleFrame(i16& left, i16& right) {
         // One DSP tick per CPU clock, including operand fetches. The bound also
         // prevents malformed guest microcode from hanging the host.
         frame_ticks_ = 0;
-        while (frame_ticks_ < 1512U && !sleeping_) Execute();
+        while (frame_ticks_ < kTicksPerSampleFrame && !sleeping_) {
+            Execute();
+            if (loop_closed_) SkipIdleLoop();
+        }
     }
     UpdateInterrupt();
 }
 void Dspp::RenderStereoFrames(std::span<i16> out) {
     for (std::size_t i = 0; i + 1 < out.size(); i += 2) StepSampleFrame(out[i], out[i + 1]);
+}
+void Dspp::SkipIdleLoop() {
+    // A taken backward branch just closed a loop at pc_. Run one more pass
+    // exactly as the caller would. If it returns to the same state without
+    // writing anything or reading a register that changes on its own (clock,
+    // noise, FIFOs), every later pass is identical until the sample frame
+    // ends: guest code cannot change while the frame's microcode runs. Skip
+    // whole passes, leaving the final partial ones to the interpreter so the
+    // tick bound cuts execution at the same instruction.
+    loop_closed_ = false;
+    const LoopState start = CaptureLoopState();
+    const u32 start_ticks = frame_ticks_;
+    loop_volatile_ = false;
+    while (frame_ticks_ < kTicksPerSampleFrame && !sleeping_) {
+        Execute();
+        if (loop_volatile_ || pc_ == start.pc) break;
+    }
+    loop_closed_ = false;
+    if (loop_volatile_ || sleeping_ || frame_ticks_ >= kTicksPerSampleFrame ||
+        !(CaptureLoopState() == start))
+        return;
+    const u32 pass = frame_ticks_ - start_ticks;
+    const u32 passes = (kTicksPerSampleFrame - frame_ticks_) / pass;
+    if (passes < 2) return;
+    const u32 skipped = (passes - 1U) * pass;
+    frame_ticks_ += skipped;
+    clock_ -= skipped;
+}
+Dspp::LoopState Dspp::CaptureLoopState() const noexcept {
+    return {pc_, stack_pointer_, accumulator_, rbase_, stack_,
+            negative_, zero_, carry_, overflow_, exact_};
 }
 u16 Dspp::Fetch() { ++frame_ticks_; --clock_; const u16 word = nmem_[pc_ & 1023U]; pc_ = (pc_ + 1U) & 1023U; return word; }
 u32 Dspp::RegisterAddress(u32 reg) const { return (rbase_[reg / 4U] + reg % 4U) & 1023U; }
@@ -125,7 +159,7 @@ void Dspp::Execute() {
                 case 7: pc_ = (pc_ - 1U) & 1023U; sleeping_ = true; break;
                 default: break;
                 } break;
-            case 1: pc_ = target; break;
+            case 1: loop_closed_ = target < pc_; pc_ = target; break;
             case 2: stack_[stack_pointer_] = static_cast<u16>(pc_); stack_pointer_ = (stack_pointer_ + 1U) & 3U; pc_ = target; break;
             // BFM remains unsupported; ordinary condition branches are decoded below.
             case 4: {
@@ -157,7 +191,7 @@ void Dspp::Execute() {
                     negative_ == overflow_, negative_ == overflow_ && !zero_, carry_ && !zero_, !carry_ || zero_, exact_, !exact_};
                 take = tests[(op >> 10U) & 7U];
             }
-            if (take) pc_ = target;
+            if (take) { loop_closed_ = target < pc_; pc_ = target; }
         }
         return;
     }
@@ -257,6 +291,10 @@ i16 Dspp::PopFifo(std::size_t index) {
 u16 Dspp::ReadData(u32 address) {
     address &= 1023U;
     if (address < kDmemWords) return static_cast<u16>(dmem_[address]);
+    // Input-ready and output-FIFO depth change only at sample-frame edges or
+    // through DSP writes; the other registers above 0x300 change by themselves
+    // or on read.
+    if (address >= 0x300U && address != 0x3deU && address != 0x3dfU) loop_volatile_ = true;
     switch (address) {
     case 0x3de: return input_ready_ ? 2 : 0;
     case 0x3df: return static_cast<u16>(output_fifo_.size());
@@ -282,6 +320,7 @@ u16 Dspp::ReadData(u32 address) {
 }
 void Dspp::WriteData(u32 address, u16 value) {
     address &= 1023U;
+    loop_volatile_ = true;
     if (address < kDmemWords) { dmem_[address] = Signed16(value); return; }
     io_[address] = value;
     switch (address) {

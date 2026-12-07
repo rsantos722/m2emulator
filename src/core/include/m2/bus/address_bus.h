@@ -48,6 +48,15 @@ public:
     void SetBootRom(std::span<const u8> rom_bytes);
     void SetMmioTraceCallback(MmioTraceCallback callback) { mmio_trace_ = std::move(callback); }
 
+    /// Called before any access that misses SDRAM and boot ROM reaches a
+    /// device, so a scheduler running a CPU ahead of the other per-cycle
+    /// devices can bring them up to date first.
+    using DeviceAccessHook = void (*)(void* context);
+    void SetDeviceAccessHook(DeviceAccessHook hook, void* context) noexcept {
+        device_hook_ = hook;
+        device_hook_context_ = context;
+    }
+
     void AttachBda(MmioDevice* bda) noexcept { bda_ = bda; }
     void AttachBridgit(MmioDevice* bridgit) noexcept { bridgit_ = bridgit; }
     void AttachCde(MmioDevice* cde) noexcept { cde_ = cde; }
@@ -101,6 +110,9 @@ public:
     [[nodiscard]] const u8* SdramPointer(PhysAddr addr, std::size_t length = 1) const noexcept;
 
 private:
+    void NotifyDeviceAccess() {
+        if (device_hook_ != nullptr) device_hook_(device_hook_context_);
+    }
     bool TryResolveRomOffset(PhysAddr addr, std::size_t width, std::size_t& out_offset) const noexcept;
 
     std::vector<u8> sdram_;
@@ -115,6 +127,8 @@ private:
     MmioDevice* batt_clock_ = nullptr;
     MmioDevice* board_expansion_ = nullptr;
     MmioTraceCallback mmio_trace_;
+    DeviceAccessHook device_hook_ = nullptr;
+    void* device_hook_context_ = nullptr;
     std::array<CacheSnooper*, 2> snoopers_{};
 };
 

@@ -135,6 +135,7 @@ u8 AddressBus::Read8(PhysAddr addr, CpuId requester) {
     if (TryResolveRomOffset(addr, 1, rom_offset)) {
         return boot_rom_[rom_offset];
     }
+    NotifyDeviceAccess();
     u8 val = 0;
     if (addr <= mem::kBdaEnd && bda_ != nullptr) {
         val = bda_->Read8(addr - mem::kBdaBase, requester);
@@ -171,6 +172,7 @@ u16 AddressBus::Read16(PhysAddr addr, CpuId requester) {
     if (TryResolveRomOffset(addr, 2, rom_offset)) {
         return ReadBe16(boot_rom_.data() + rom_offset);
     }
+    NotifyDeviceAccess();
     u16 val = 0;
     if (addr <= mem::kBdaEnd && bda_ != nullptr) {
         val = bda_->Read16(addr - mem::kBdaBase, requester);
@@ -207,6 +209,7 @@ u32 AddressBus::Read32(PhysAddr addr, CpuId requester) {
     if (TryResolveRomOffset(addr, 4, rom_offset)) {
         return ReadBe32(boot_rom_.data() + rom_offset);
     }
+    NotifyDeviceAccess();
     u32 val = 0;
     if (addr == mem::kWhoAmIBase) {
         if (!dual_cpu_) {
@@ -250,6 +253,7 @@ void AddressBus::Write8(PhysAddr addr, u8 value, CpuId requester) {
         *ram = value;
         return;
     }
+    NotifyDeviceAccess();
     if (mmio_trace_) {
         mmio_trace_(requester, addr, value, 1, true);
     }
@@ -276,6 +280,7 @@ void AddressBus::Write16(PhysAddr addr, u16 value, CpuId requester) {
         WriteBe16(ram, value);
         return;
     }
+    NotifyDeviceAccess();
     if (mmio_trace_) {
         mmio_trace_(requester, addr, value, 2, true);
     }
@@ -302,6 +307,7 @@ void AddressBus::Write32(PhysAddr addr, u32 value, CpuId requester) {
         WriteBe32(ram, value);
         return;
     }
+    NotifyDeviceAccess();
     if (mmio_trace_) {
         mmio_trace_(requester, addr, value, 4, true);
     }

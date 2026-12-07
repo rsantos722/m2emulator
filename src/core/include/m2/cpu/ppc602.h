@@ -113,7 +113,12 @@ class Ppc602 : public CacheSnooper {
 
     [[nodiscard]] CpuId Id() const noexcept { return id_; }
     [[nodiscard]] const Ppc602State &State() const noexcept { return state_; }
-    [[nodiscard]] Ppc602State &MutableState() noexcept { return state_; }
+    /// Direct state access (debugger, tests). The caller may rewrite MSR, HID0
+    /// or MMU registers, so cached translations are dropped.
+    [[nodiscard]] Ppc602State &MutableState() noexcept {
+        InvalidateTranslationCache();
+        return state_;
+    }
 
     /// PowerBus MEI snoop: push modified data back, then invalidate.
     void SnoopInvalidate(PhysAddr address, u32 size) override;
@@ -272,6 +277,17 @@ class Ppc602 : public CacheSnooper {
     static constexpr unsigned kInstructionTranslations = 64;
     std::array<InstructionTranslationEntry, kInstructionTranslations>
         instruction_translations_{};
+    /// Successful data translations, kept apart for loads and stores because
+    /// page protection can allow one and fault the other.
+    std::array<InstructionTranslationEntry, kInstructionTranslations> load_translations_{};
+    std::array<InstructionTranslationEntry, kInstructionTranslations> store_translations_{};
+    [[nodiscard]] InstructionTranslationEntry &TranslationSlot(u32 ea, bool instruction,
+                                                              bool store) noexcept {
+        auto &table = instruction ? instruction_translations_
+                      : store     ? store_translations_
+                                  : load_translations_;
+        return table[(ea >> 12U) & (kInstructionTranslations - 1U)];
+    }
     u64 translation_generation_ = 1;
     void InvalidateTranslationCache() noexcept { ++translation_generation_; }
     [[nodiscard]] bool TranslateInstructionFast(u32 ea, u32 &pa, MemoryAttributes &attributes) {

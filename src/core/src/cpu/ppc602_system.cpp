@@ -66,10 +66,12 @@ u32 Ppc602::ReadSpr(unsigned spr) {
     }
 }
 bool Ppc602::WriteSpr(unsigned spr, u32 v) {
-    // BATs, SDR1, HID0 and the software TLB reload registers all feed
-    // translation; invalidate every cached instruction translation on any SPR
-    // write rather than tracking each register individually.
-    InvalidateTranslationCache();
+    // Of the SPRs, Translate() reads only the BATs and HID0's protection-only
+    // and real-mode WIMG bits. SDR1 and the TLB reload registers reach it
+    // through tlbli/tlbld, which invalidate themselves. Exception handlers
+    // write SPRG constantly, so leave the cache alone for everything else.
+    if ((spr >= 528 && spr <= 543) || (spr == 1008 && ((state_.hid0 ^ v) & 0x8FU) != 0))
+        InvalidateTranslationCache();
     if (spr >= 272 && spr <= 275) {
         state_.sprg[spr - 272] = v;
         return true;

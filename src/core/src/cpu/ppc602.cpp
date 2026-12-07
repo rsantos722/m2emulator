@@ -87,9 +87,12 @@ void Ppc602::Record(u32 value) {
 }
 bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
                        MemoryAttributes *attributes, bool raise_faults, bool cache_zero) {
-    if (instruction && !store) {
-        auto &cached =
-            instruction_translations_[(ea >> 12U) & (kInstructionTranslations - 1U)];
+    // Only successful translations are cached, and every input to them (MSR
+    // translation/privilege bits, BATs, segment registers, TLB entries, HID0)
+    // bumps the generation when written, so a hit reproduces the walk below.
+    // raise_faults and cache_zero only affect the failure paths.
+    if (!(instruction && store)) {
+        const auto &cached = TranslationSlot(ea, instruction, store);
         if (cached.valid && cached.generation == translation_generation_ &&
             cached.ea_page == (ea & 0xFFFFF000U)) {
             pa = cached.pa_page | (ea & 0xFFFU);
@@ -104,17 +107,18 @@ bool Ppc602::Translate(u32 ea, bool instruction, bool store, u32 &pa,
         *attributes = defaults;
     pa = ea;
     const auto remember = [&](const MemoryAttributes &resolved) {
-        if (!instruction || store) return;
-        auto &cached =
-            instruction_translations_[(ea >> 12U) & (kInstructionTranslations - 1U)];
+        if (instruction && store) return;
+        auto &cached = TranslationSlot(ea, instruction, store);
         cached.ea_page = ea & 0xFFFFF000U;
         cached.pa_page = pa & 0xFFFFF000U;
         cached.attributes = resolved;
         cached.generation = translation_generation_;
         cached.valid = true;
     };
-    if ((state_.msr & (instruction ? 0x20U : 0x10U)) == 0)
+    if ((state_.msr & (instruction ? 0x20U : 0x10U)) == 0) {
+        remember(defaults);
         return true;
+    }
     const auto &bat = instruction ? state_.ibat : state_.dbat;
     const bool user = (state_.msr & 0x00804000U) != 0;
     for (unsigned i = 0; i < 8; i += 2) {

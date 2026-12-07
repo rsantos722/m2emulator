@@ -27,6 +27,7 @@ Machine::Machine(const MachineConfig& config)
     bus_.AttachCde(&cde_);
     bus_.AttachBattClock(&cde_.BatteryClock());
     cde_.AttachBus(&bus_);
+    bus_.SetDeviceAccessHook(&Machine::OnDeviceAccess, this);
     bus_.AttachBoardExpansion(board_.get());
     if (spec_.profile == HardwareProfile::KonamiArcade) {
         bda_.AudioDsp().SetOutputMixer([this](i16& left, i16& right) { board_->MixAudio(left, right); });
@@ -273,6 +274,82 @@ CycleCount Machine::SkipIdleCycles(CycleCount limit) {
     return cycles;
 }
 
+void Machine::OnDeviceAccess(void* context) {
+    auto& machine = *static_cast<Machine*>(context);
+    if (!machine.batch_active_) return;
+    machine.batch_device_access_ = true;
+    machine.CatchUpBatch();
+}
+
+void Machine::CatchUpBatch() noexcept {
+    const CycleCount cycles = batch_deferred_;
+    if (cycles == 0) return;
+    batch_deferred_ = 0;
+    // Each deferred cycle is within every device's horizon, so these are the
+    // exact equivalents of `cycles` per-cycle calls.
+    if (spec_.dual_cpu) slave_cpu_.SkipIdleCycles(cycles);
+    bda_.GraphicsEngine().AdvanceCycles(cycles);
+    bda_.AudioDsp().SkipCpuCycles(cycles, spec_.cpu_clock_hz);
+}
+
+CycleCount Machine::MasterBatchHorizon(CycleCount limit) {
+    CycleCount cycles = std::min(limit, bda_.GraphicsEngine().CyclesBeforeEvent());
+    cycles = std::min(cycles, bda_.AudioDsp().CpuCyclesBeforeSample(spec_.cpu_clock_hz));
+    if (spec_.dual_cpu && cycles > 1U) {
+        // Device inputs cannot change until the master reaches a device, so
+        // the slave's interrupt line holds for the whole batch.
+        slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
+        if (!slave_cpu_.IsIdle()) return 0;
+        cycles = std::min(cycles, slave_cpu_.IdleCyclesBeforeTimerEvent());
+    }
+    return cycles > 1U ? cycles : 0U;
+}
+
+void Machine::FinishCycleAfterMaster() {
+    if (spec_.dual_cpu) {
+        slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
+        // The slave dozes almost permanently; skip the full Step() call.
+        if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
+        else slave_cpu_.Step();
+    }
+    // Step these at each architectural CPU tick: a write in the last
+    // tick before a sample edge must affect that edge, never the
+    // previous sample in this 64-cycle peripheral slice.
+    bda_.GraphicsEngine().AdvanceCycles(1);
+    bda_.AudioDsp().AdvanceCpuCycle(spec_.cpu_clock_hz);
+    if (pending_hard_reset_ || pending_soft_reset_) {
+        ProcessPendingResets();
+    }
+}
+
+CycleCount Machine::RunMasterBatch(CycleCount limit) {
+    // Between device accesses the master only touches its caches and SDRAM,
+    // which nothing else reads before the horizon. Its interrupt inputs and
+    // the other devices therefore evolve exactly as in per-cycle stepping;
+    // their per-cycle work is applied lazily, and before any device access
+    // so the device sees the same state it would have at that cycle.
+    batch_active_ = true;
+    batch_device_access_ = false;
+    batch_deferred_ = 0;
+    CycleCount done = 0;
+    while (done < limit) {
+        master_cpu_.Step();
+        ++done;
+        if (batch_device_access_) break;
+        ++batch_deferred_;
+        if (master_cpu_.IsIdle()) break;
+    }
+    batch_active_ = false;
+    if (batch_device_access_) {
+        // Earlier cycles were caught up by the hook; finish this one normally.
+        CatchUpBatch();
+        FinishCycleAfterMaster();
+    } else {
+        CatchUpBatch();
+    }
+    return done;
+}
+
 void Machine::RunCyclesFast(CycleCount count) {
     for (CycleCount i = 0; i < count; ++i) {
         cde_.SetGpio1Input(board_->CdeGpio1Input());
@@ -283,22 +360,12 @@ void Machine::RunCyclesFast(CycleCount count) {
                 i += skipped - 1U;
                 continue;
             }
+        } else if (const CycleCount horizon = MasterBatchHorizon(count - i); horizon != 0) {
+            i += RunMasterBatch(horizon) - 1U;
+            continue;
         }
         master_cpu_.Step();
-        if (spec_.dual_cpu) {
-            slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
-            // The slave dozes almost permanently; skip the full Step() call.
-            if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
-            else slave_cpu_.Step();
-        }
-        // Step these at each architectural CPU tick: a write in the last
-        // tick before a sample edge must affect that edge, never the
-        // previous sample in this 64-cycle peripheral slice.
-        bda_.GraphicsEngine().AdvanceCycles(1);
-        bda_.AudioDsp().AdvanceCpuCycle(spec_.cpu_clock_hz);
-        if (pending_hard_reset_ || pending_soft_reset_) {
-            ProcessPendingResets();
-        }
+        FinishCycleAfterMaster();
     }
 }
 
