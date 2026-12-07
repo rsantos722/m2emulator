@@ -136,8 +136,7 @@ void TriangleEngine::Control(u32 value, u32 data) {
     }
     UpdateInterrupts();
 }
-void TriangleEngine::AdvanceCycles(CycleCount cycles) {
-    if (executing_ || (!running_ && work_cycles_ == 0)) return;
+void TriangleEngine::AdvanceCyclesSlow(CycleCount cycles) {
     while (cycles != 0) {
         // Drain the pipeline before fetching another word, so SYNC, INT and
         // PAUSE cannot overtake texture/raster work. No idle credit is banked.

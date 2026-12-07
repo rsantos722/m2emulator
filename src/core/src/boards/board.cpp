@@ -32,7 +32,7 @@ private:
 /// BioBus device 5 and exposes its interrupt at the board interrupt register.
 class PanasonicBoard final : public BoardExpansion {
 public:
-    explicit PanasonicBoard(HardwareProfile profile) : profile_(profile) {}
+    explicit PanasonicBoard(HardwareProfile profile) : profile_(profile) { RefreshGpio1(); }
 
     void Reset() override {
         status_reg_ = 0;
@@ -45,6 +45,7 @@ public:
         sram_gpio_ = {};
         interrupt_registers_ = {};
         serial_ = {};
+        RefreshGpio1();
     }
     [[nodiscard]] HardwareProfile Profile() const noexcept override { return profile_; }
     [[nodiscard]] std::string_view Name() const noexcept override {
@@ -60,17 +61,16 @@ public:
     [[nodiscard]] u32 BioBusMediaBlock() const noexcept override {
         return HasAtapi() && drive_.HasMedia() ? 0x104U : 0; // DEV5_BLOCK | DEV5_DIPIR
     }
-    [[nodiscard]] bool CdeGpio1Input() const noexcept override {
-        return HasAtapi() && !(IdeInterruptPending() && (interrupt_registers_[2] & 0x40U));
-    }
     bool MountDisc(const std::shared_ptr<const DiscImage>& disc) override {
         if (!HasAtapi()) return false;
         drive_.MountDisc(disc);
+        RefreshGpio1();
         return true;
     }
     bool ChangeDisc(const std::shared_ptr<const DiscImage>& disc) override {
         if (!HasAtapi()) return false;
         if (disc) drive_.InsertDisc(disc); else drive_.EjectDisc();
+        RefreshGpio1();
         return true;
     }
     bool LoadHardDisk(const std::filesystem::path& path, std::string& error) override {
@@ -79,7 +79,9 @@ public:
             error = "The SuperDisk drive occupies the secondary IDE position";
             return false;
         }
-        return disk_.Load(path, error);
+        const bool loaded = disk_.Load(path, error);
+        RefreshGpio1();
+        return loaded;
     }
     bool LoadFloppy(const std::filesystem::path& path, std::string& error) override {
         if (!HasAtapi()) return BoardExpansion::LoadFloppy(path, error);
@@ -87,7 +89,9 @@ public:
             error = "The hard disk occupies the secondary IDE position";
             return false;
         }
-        return floppy_.LoadFloppy(path, error);
+        const bool loaded = floppy_.LoadFloppy(path, error);
+        RefreshGpio1();
+        return loaded;
     }
     bool LoadSramDisk(std::span<const u8> image) override {
         if (!HasAtapi() || image.size() != kSramDiskSize) return false;
@@ -97,6 +101,46 @@ public:
     [[nodiscard]] std::span<const u8> SramDiskImage() const override { return sram_; }
 
     u8 Read8(PhysAddr offset, CpuId cpu) override {
+        const u8 value = Read8Impl(offset, cpu);
+        RefreshGpio1();
+        return value;
+    }
+    void Write8(PhysAddr offset, u8 value, CpuId cpu) override {
+        Write8Impl(offset, value, cpu);
+        RefreshGpio1();
+    }
+    u16 Read16(PhysAddr offset, CpuId cpu) override {
+        const u16 value = Read16Impl(offset, cpu);
+        RefreshGpio1();
+        return value;
+    }
+    void Write16(PhysAddr offset, u16 value, CpuId cpu) override {
+        Write16Impl(offset, value, cpu);
+        RefreshGpio1();
+    }
+
+    u32 Read32(PhysAddr offset, CpuId) override {
+        if (MapsSram(offset, 4))
+            return (sram_gpio_[0] & kSramReadDisable) ? 0 : ReadBe32(sram_.data() + (offset - kSramBase));
+        if (!HasAtapi() && offset == 0x00000000U) {
+            return status_reg_;
+        }
+        return 0;
+    }
+
+    void Write32(PhysAddr offset, u32 value, CpuId) override {
+        if (MapsSram(offset, 4)) {
+            if ((sram_gpio_[1] & kSramWriteProtect) == 0)
+                WriteBe32(sram_.data() + (offset - kSramBase), value);
+            return;
+        }
+        if (!HasAtapi() && offset == 0x00000000U) {
+            status_reg_ = value;
+        }
+    }
+
+private:
+    u8 Read8Impl(PhysAddr offset, CpuId cpu) {
         if (HasAtapi()) {
             if (!sram_.empty()) {
                 if (MapsSram(offset, 1))
@@ -128,7 +172,7 @@ public:
         }
         return MmioDevice::Read8(offset, cpu);
     }
-    void Write8(PhysAddr offset, u8 value, CpuId cpu) override {
+    void Write8Impl(PhysAddr offset, u8 value, CpuId cpu) {
         if (HasAtapi()) {
             if (!sram_.empty()) {
                 if (MapsSram(offset, 1)) {
@@ -169,7 +213,7 @@ public:
         }
         MmioDevice::Write8(offset, value, cpu);
     }
-    u16 Read16(PhysAddr offset, CpuId cpu) override {
+    u16 Read16Impl(PhysAddr offset, CpuId cpu) {
         if (MapsSram(offset, 2))
             return (sram_gpio_[0] & kSramReadDisable) ? 0 : ReadBe16(sram_.data() + (offset - kSramBase));
         if (HasAtapi() && (offset == kIdeBase || (offset >= kIdeFifo && offset < kIdeFifoEnd))) {
@@ -179,7 +223,7 @@ public:
         }
         return MmioDevice::Read16(offset, cpu);
     }
-    void Write16(PhysAddr offset, u16 value, CpuId cpu) override {
+    void Write16Impl(PhysAddr offset, u16 value, CpuId cpu) {
         if (MapsSram(offset, 2)) {
             if ((sram_gpio_[1] & kSramWriteProtect) == 0)
                 WriteBe16(sram_.data() + (offset - kSramBase), value);
@@ -194,31 +238,15 @@ public:
         }
     }
 
-    u32 Read32(PhysAddr offset, CpuId) override {
-        if (MapsSram(offset, 4))
-            return (sram_gpio_[0] & kSramReadDisable) ? 0 : ReadBe32(sram_.data() + (offset - kSramBase));
-        if (!HasAtapi() && offset == 0x00000000U) {
-            return status_reg_;
-        }
-        return 0;
-    }
-
-    void Write32(PhysAddr offset, u32 value, CpuId) override {
-        if (MapsSram(offset, 4)) {
-            if ((sram_gpio_[1] & kSramWriteProtect) == 0)
-                WriteBe32(sram_.data() + (offset - kSramBase), value);
-            return;
-        }
-        if (!HasAtapi() && offset == 0x00000000U) {
-            status_reg_ = value;
-        }
-    }
-
-private:
     [[nodiscard]] bool MapsSram(PhysAddr offset, u32 width) const noexcept {
         return offset >= kSramBase && offset - kSramBase + width <= sram_.size();
     }
     [[nodiscard]] bool HasAtapi() const noexcept { return profile_ == HardwareProfile::FZ35S; }
+    // CDE GPIO1 reads low while the IDE interrupt is pending and enabled.
+    void RefreshGpio1() noexcept {
+        SetCdeGpio1Input(HasAtapi() &&
+                         !(IdeInterruptPending() && (interrupt_registers_[2] & 0x40U)));
+    }
     [[nodiscard]] bool IdeInterruptPending() const noexcept {
         return drive_.InterruptPending() || (disk_.Present() && disk_.InterruptPending()) ||
                (floppy_.HasFloppyDrive() && floppy_.InterruptPending());

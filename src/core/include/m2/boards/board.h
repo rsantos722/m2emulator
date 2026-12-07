@@ -63,7 +63,16 @@ public:
     [[nodiscard]] virtual u32 SystemConfigStraps() const noexcept { return 0; }
     [[nodiscard]] virtual u32 BioBusDeviceDetect() const noexcept { return 0; }
     [[nodiscard]] virtual u32 BioBusMediaBlock() const noexcept { return 0; }
-    [[nodiscard]] virtual bool CdeGpio1Input() const noexcept { return false; }
+    /// CDE GPIO1 input level. The machine samples this every CPU cycle, so
+    /// boards publish changes through SetCdeGpio1Input() from the calls that
+    /// can change the line instead of recomputing it on every read.
+    [[nodiscard]] bool CdeGpio1Input() const noexcept { return cde_gpio1_input_; }
+
+protected:
+    void SetCdeGpio1Input(bool high) noexcept { cde_gpio1_input_ = high; }
+
+private:
+    bool cde_gpio1_input_ = false;
 };
 
 std::unique_ptr<BoardExpansion> CreateBoardExpansion(HardwareProfile profile);

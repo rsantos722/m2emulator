@@ -33,7 +33,16 @@ class TriangleEngine final : public MmioDevice {
     explicit TriangleEngine(AddressBus& bus);
     void Reset();
     /// Advance by CPU clocks (Bulldog/PowerBus runs at half this rate).
-    void AdvanceCycles(CycleCount cycles);
+    void AdvanceCycles(CycleCount cycles) {
+        // Called every CPU cycle. Keep the idle and pipeline-drain cases
+        // inline; they are exactly the slow path's early returns.
+        if (executing_ || (!running_ && work_cycles_ == 0)) return;
+        if (work_cycles_ > cycles) {
+            work_cycles_ -= cycles;
+            return;
+        }
+        AdvanceCyclesSlow(cycles);
+    }
     void SetInterruptCallback(std::function<void(u32, u32)> callback) {
         interrupt_ = std::move(callback);
     }
@@ -52,6 +61,7 @@ class TriangleEngine final : public MmioDevice {
     void SetRasterFastPathEnabled(bool enabled) noexcept { raster_fast_path_enabled_ = enabled; }
 
   private:
+    void AdvanceCyclesSlow(CycleCount cycles);
     struct Vertex {
         float x = 0, y = 0, r = 1, g = 1, b = 1, a = 1, w = 1, u = 0, v = 0;
     };
