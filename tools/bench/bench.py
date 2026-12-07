@@ -22,7 +22,7 @@ DEFAULT_BASELINE = "build/bench/baseline.json"
 BENCH_RE = re.compile(
     r"^BENCH frames=(\d+) cycles=(\d+) "
     r"wall_s=([0-9]+(?:\.[0-9]+)?) fps=([0-9]+(?:\.[0-9]+)?) "
-    r"realtime_pct=([0-9]+(?:\.[0-9]+)?)$"
+    r"realtime_pct=([0-9]+(?:\.[0-9]+)?)(?: warmup=(\d+))?$"
 )
 HASH_RE = re.compile(
     r"^HASH video=([0-9a-f]{16}) audio=([0-9a-f]{16}) state=([0-9a-f]{16})$"
@@ -48,6 +48,7 @@ def parse_output(stdout: str) -> tuple[dict, dict] | tuple[None, None]:
                 "wall_s": float(match.group(3)),
                 "fps": float(match.group(4)),
                 "realtime_pct": float(match.group(5)),
+                "warmup": int(match.group(6) or 0),
             }
         elif line.startswith("HASH "):
             match = HASH_RE.match(line)
@@ -93,7 +94,7 @@ def load_baseline(path: Path) -> dict | None:
 
 
 def run_title(
-    cli_path: Path, title: dict, frames: int, repeats: int
+    cli_path: Path, title: dict, frames: int, repeats: int, warmup: int = 0
 ) -> tuple[list[dict], str | None]:
     command = [
         str(cli_path),
@@ -103,6 +104,9 @@ def run_title(
         "--frames",
         str(frames),
     ]
+    if warmup:
+        command += ["--warmup", str(warmup)]
+    measured = frames - warmup
     runs: list[dict] = []
     for repeat in range(repeats):
         print(
@@ -130,8 +134,11 @@ def run_title(
             return runs, "no BENCH line in output"
         if hashes is None:
             return runs, "no HASH line in output"
-        if bench["frames"] != frames:
-            return runs, f"reported {bench['frames']} frames, expected {frames}"
+        if bench["frames"] != measured or bench["warmup"] != warmup:
+            return runs, (
+                f"reported {bench['frames']} frames after warmup {bench['warmup']}, "
+                f"expected {measured} after warmup {warmup}"
+            )
         runs.append({"bench": bench, "hashes": hashes})
     return runs, None
 
@@ -141,6 +148,8 @@ def build_payload(cli_value: str, commit: str, rows: list[dict]) -> dict:
     for row in rows:
         titles[row["name"]] = {
             "frames": row["frames"],
+            "warmup": row["warmup"],
+            "inputs": row["inputs"],
             "wall_s": round(row["wall_s"], 6),
             "fps": round(row["fps"], 4),
             "realtime_pct": round(row["realtime_pct"], 4),
@@ -148,6 +157,13 @@ def build_payload(cli_value: str, commit: str, rows: list[dict]) -> dict:
             "hashes": row["hashes"],
         }
     return {"cli": cli_value, "commit": commit, "titles": titles}
+
+
+def frame_label(row: dict) -> str:
+    """Frame column: total frames, with the timed range when warmup is used."""
+    if row["warmup"]:
+        return f"{row['warmup']}-{row['frames']}"
+    return str(row["frames"])
 
 
 def write_json(path: Path, payload: dict) -> None:
@@ -165,6 +181,27 @@ def main() -> int:
     parser.add_argument("--rom", required=True, metavar="PATH", help="boot ROM or ROM ZIP path")
     parser.add_argument("--disc", metavar="PATH", help="optional disc image path")
     parser.add_argument("--frames", required=True, type=int, metavar="N", help="frames to execute")
+    parser.add_argument(
+        "--warmup",
+        type=int,
+        default=0,
+        metavar="N",
+        help="run N frames before timing starts, e.g. to skip boot and menus (default: 0)",
+    )
+    parser.add_argument(
+        "--input",
+        action="append",
+        default=[],
+        metavar="SPEC",
+        help="controller pulse passed to m2emu-cli --input (repeatable)",
+    )
+    parser.add_argument(
+        "--gun",
+        action="append",
+        default=[],
+        metavar="SPEC",
+        help="Konami gun pulse passed to m2emu-cli --gun (repeatable)",
+    )
     parser.add_argument(
         "--repeat", type=int, default=1, metavar="N", help="runs per title (default: 1)"
     )
@@ -189,6 +226,8 @@ def main() -> int:
         parser.error("--frames must be at least 1")
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
+    if args.warmup < 0 or args.warmup >= args.frames:
+        parser.error("--warmup must be at least 0 and less than --frames")
 
     cli_path = resolve(args.cli)
     if not cli_path.is_file():
@@ -205,6 +244,12 @@ def main() -> int:
     for asset in (args.rom, args.disc):
         if asset is not None and not resolve(asset).is_file():
             parser.error(f"media file not found: {asset}")
+    inputs: list[str] = []
+    for spec in args.input:
+        inputs += ["--input", spec]
+    for spec in args.gun:
+        inputs += ["--gun", spec]
+    launch_args += inputs
     titles = [{"name": args.name, "args": launch_args}]
 
     baseline_path = resolve(args.baseline)
@@ -221,7 +266,7 @@ def main() -> int:
 
     for title in titles:
         frames = args.frames
-        runs, error = run_title(cli_path, title, frames, args.repeat)
+        runs, error = run_title(cli_path, title, frames, args.repeat, args.warmup)
         if error is not None or not runs:
             print(f"error: {title['name']} failed: {error}", file=sys.stderr)
             failed = True
@@ -241,8 +286,17 @@ def main() -> int:
         hash_status = "no-baseline"
         changed: list[str] = []
         if isinstance(base_entry, dict):
-            same_frames = base_entry.get("frames") == frames
-            if same_frames:
+            # Older baselines predate warmup and inputs; they ran neither.
+            base_warmup = base_entry.get("warmup", 0)
+            base_inputs = base_entry.get("inputs", [])
+            mismatch = []
+            if base_entry.get("frames") != frames:
+                mismatch.append(f"baseline {base_entry.get('frames')} frames")
+            if base_warmup != args.warmup:
+                mismatch.append(f"baseline warmup {base_warmup}")
+            if base_inputs != inputs:
+                mismatch.append("baseline inputs differ")
+            if not mismatch:
                 base_wall = base_entry.get("wall_s")
                 if (
                     isinstance(base_wall, (int, float))
@@ -265,12 +319,10 @@ def main() -> int:
                     )
                     failed = True
             else:
-                hash_status = (
-                    f"NOT COMPARABLE (baseline {base_entry.get('frames')} frames)"
-                )
+                hash_status = f"NOT COMPARABLE ({', '.join(mismatch)})"
                 print(
-                    f"warning: {title['name']} baseline recorded at "
-                    f"{base_entry.get('frames')} frames (current: {frames}); "
+                    f"warning: {title['name']} baseline launch differs "
+                    f"({', '.join(mismatch)}); "
                     "speedup and hash comparison skipped",
                     file=sys.stderr,
                 )
@@ -290,6 +342,8 @@ def main() -> int:
             {
                 "name": title["name"],
                 "frames": frames,
+                "warmup": args.warmup,
+                "inputs": inputs,
                 "wall_s": bench["wall_s"],
                 "fps": bench["fps"],
                 "realtime_pct": bench["realtime_pct"],
@@ -301,13 +355,13 @@ def main() -> int:
         )
 
     print(
-        f"{'title':<12} {'frames':>7} {'wall s':>9} {'fps':>8} "
+        f"{'title':<12} {'frames':>11} {'wall s':>9} {'fps':>8} "
         f"{'realtime %':>10} {'speedup':>9}  hashes"
     )
     for row in rows:
         speedup = f"{row['speedup']:.3f}x" if row["speedup"] is not None else "-"
         print(
-            f"{row['name']:<12} {row['frames']:>7} {row['wall_s']:>9.3f} "
+            f"{row['name']:<12} {frame_label(row):>11} {row['wall_s']:>9.3f} "
             f"{row['fps']:>8.2f} {row['realtime_pct']:>10.2f} {speedup:>9}  "
             f"{row['hash_status']}"
         )

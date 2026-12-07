@@ -123,6 +123,79 @@ class BenchTests(unittest.TestCase):
             "--rom", str(self.rom), "--disc", str(disc), "--frames", "600",
         ])
 
+    def test_warmup_and_inputs_reach_the_cli(self) -> None:
+        output = (
+            "BENCH frames=500 cycles=50000 wall_s=8.0000 fps=62.50 realtime_pct=1.00"
+            " warmup=100\n"
+            + "HASH video=" + "0" * 16 + " audio=" + "1" * 16
+            + " state=" + "2" * 16 + "\n"
+        )
+        with mock.patch.object(
+            bench.subprocess, "run",
+            return_value=mock.Mock(returncode=0, stdout=output),
+        ) as execute:
+            with mock.patch.object(sys, "argv", [
+                "bench.py", "--cli", str(self.cli), "--name", "race",
+                "--profile", "fz35s", "--rom", str(self.rom), "--frames", "600",
+                "--warmup", "100", "--input", "10:A:6", "--input", "20:A:600",
+                "--baseline", str(self.baseline_path),
+                "--save-baseline", str(self.baseline_path),
+            ]), mock.patch.object(bench, "git_commit", return_value="test"), \
+                 redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()):
+                self.assertEqual(bench.main(), 0)
+        self.assertEqual(execute.call_args.args[0], [
+            str(self.cli), "--bench", "--hash", "--profile", "fz35s",
+            "--rom", str(self.rom), "--input", "10:A:6", "--input", "20:A:600",
+            "--frames", "600", "--warmup", "100",
+        ])
+        self.assertIn("100-600", stdout.getvalue())
+        entry = json.loads(self.baseline_path.read_text(encoding="utf-8"))["titles"]["race"]
+        self.assertEqual(entry["warmup"], 100)
+        self.assertEqual(entry["inputs"], ["--input", "10:A:6", "--input", "20:A:600"])
+
+    def test_cli_frame_count_must_exclude_warmup(self) -> None:
+        output = (
+            "BENCH frames=600 cycles=60000 wall_s=8.0000 fps=75.00 realtime_pct=1.00\n"
+            + "HASH video=" + "0" * 16 + " audio=" + "1" * 16
+            + " state=" + "2" * 16 + "\n"
+        )
+        with mock.patch.object(
+            bench.subprocess, "run",
+            return_value=mock.Mock(returncode=0, stdout=output),
+        ), redirect_stderr(io.StringIO()):
+            runs, error = bench.run_title(
+                self.cli, {"name": "race", "args": []}, 600, 1, warmup=100
+            )
+        self.assertEqual(runs, [])
+        self.assertIn("expected 500 after warmup 100", error)
+
+    def test_warmup_must_be_less_than_frames(self) -> None:
+        with self.assertRaises(SystemExit) as error:
+            self.invoke(["--warmup", "600"])
+        self.assertEqual(error.exception.code, 2)
+
+    def test_different_inputs_are_not_comparable(self) -> None:
+        self.write_baseline(600, 32.0, hashes(video=VIDEO_A))
+
+        result, stdout, stderr = self.invoke(
+            ["--input", "10:A:6"], runs=[run(600, 8.0, hashes(video=VIDEO_B))]
+        )
+
+        self.assertEqual(result, 0, stderr)
+        self.assertIn("NOT COMPARABLE (baseline inputs differ)", stdout)
+        self.assertNotIn("HASH MISMATCH", stderr)
+
+    def test_different_warmup_is_not_comparable(self) -> None:
+        self.write_baseline(600, 32.0, hashes())
+
+        result, stdout, stderr = self.invoke(
+            ["--warmup", "100"], runs=[run(500, 8.0)]
+        )
+
+        self.assertEqual(result, 0, stderr)
+        self.assertIn("NOT COMPARABLE (baseline warmup 0)", stdout)
+        self.assertNotIn("4.000x", stdout)
+
     def test_missing_rom_is_an_error(self) -> None:
         with self.assertRaises(SystemExit) as error:
             self.invoke(["--rom", str(self.temp / "missing.bin")])

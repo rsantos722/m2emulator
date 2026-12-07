@@ -5,6 +5,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <vector>
 namespace m2 {
 class AddressBus;
 /// Deterministic Bulldog command processor and software reference renderer.
@@ -16,16 +17,18 @@ class TriangleEngine final : public MmioDevice {
     // covered samples include scissor/depth/discard rejects and cost two clocks.
     static constexpr u32 kRasterTextured = 1, kRasterBlended = 2, kRasterDepth = 4,
                          kRasterSourceRead = 8, kRasterFlatColor = 16;
+    // host_ns is the host time spent rasterizing, measured only while
+    // statistics are enabled.
     struct RasterModeStats {
-        u64 triangles = 0, covered_pixels = 0;
+        u64 triangles = 0, covered_pixels = 0, host_ns = 0;
     };
     struct BlendStats {
         u64 triangles = 0, covered_pixels = 0, general_covered_pixels = 0;
-        u64 specialized_covered_pixels = 0;
+        u64 specialized_covered_pixels = 0, host_ns = 0;
     };
     struct RasterStats {
         u64 triangles = 0, bounding_box_pixels = 0, covered_pixels = 0;
-        u64 fast_path_triangles = 0, fast_path_pixels = 0;
+        u64 fast_path_triangles = 0, fast_path_pixels = 0, host_ns = 0;
         std::array<RasterModeStats, 32> modes{};
         // A multiplier control, B multiplier control, ALU operation/scale.
         std::map<std::array<u32, 3>, BlendStats> blends;
@@ -84,6 +87,8 @@ class TriangleEngine final : public MmioDevice {
         std::array<u32, 4> level_base{};
         Color constant0{}, constant1{};
         bool packed16 = false, packed32 = false, point_only = false, needs_pip = true;
+        /// Texels of 1..8 bits are cached by raw field value; see texel_cache_.
+        bool texel_cache = false;
     };
     u32& Reg(u32 offset) { return registers_[(offset & 0xfffcU) / 4U]; }
     void UpdateInterrupts();
@@ -108,6 +113,28 @@ class TriangleEngine final : public MmioDevice {
     std::array<u32, 16384> registers_{};
     std::array<u8, kTramSizeBytes> tram_{};
     std::array<Vertex, 3> retained_{};
+    /// Per-triangle cache of packed results for constant-fragment blends,
+    /// keyed by the raw source pixel. A stamp of zero is never current, and
+    /// the stamp advances per triangle so stale entries need no clearing.
+    struct BlendMemoEntry {
+        u32 key = 0, value = 0, stamp = 0;
+    };
+    static constexpr std::size_t kBlendMemoEntries = 4096;
+    [[nodiscard]] static std::size_t BlendMemoSlot(u32 raw) noexcept {
+        return ((raw * 0x9E3779B1U) >> 20U) & (kBlendMemoEntries - 1U);
+    }
+    std::vector<BlendMemoEntry> blend_memo_;
+    /// Per-triangle routed texel colors keyed by the raw TRAM field. With at
+    /// most eight bits per texel, SSB, alpha, color/index and the PIP and
+    /// constant routing all derive from that field and triangle-constant
+    /// registers. PrepareTexture advances the stamp; zero is never current.
+    struct TexelCacheEntry {
+        Color color{};
+        u32 stamp = 0;
+    };
+    mutable std::array<TexelCacheEntry, 256> texel_cache_{};
+    mutable u32 texel_cache_stamp_ = 0;
+    u32 blend_memo_stamp_ = 0;
     u32 retained_count_ = 0;
     u32 active_header_ = 0, remaining_ = 0, register_offset_ = 0;
     u32 vertex_words_ = 0, buffered_words_ = 0;

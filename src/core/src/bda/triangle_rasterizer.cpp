@@ -2,6 +2,7 @@
 #include "m2/bus/address_bus.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 namespace m2 {
 namespace {
@@ -95,6 +96,12 @@ TriangleEngine::TextureState TriangleEngine::PrepareTexture() const {
         // footprint handling (including nonfinite footprints).
         state.point_only = state.lod == 0U && ((state.filter_word >> 4U) & 7U) != 2U &&
                            ((state.filter_word >> 10U) & 7U) != 2U;
+        state.texel_cache = !state.packed16 && !state.packed32 && state.bits >= 1U &&
+                            state.bits <= 8U;
+        if (state.texel_cache && ++texel_cache_stamp_ == 0) {
+            texel_cache_.fill({});
+            texel_cache_stamp_ = 1;
+        }
     }
     return state;
 }
@@ -130,6 +137,19 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
             at += n;
             return (value >> (available - n)) & ((1U << n) - 1U);
         };
+        TexelCacheEntry* cached = nullptr;
+        if (state.texel_cache) {
+            // A field of at most eight bits spans at most two bytes. Read
+            // it with the reference reader's per-byte TRAM wrap.
+            constexpr u32 tram_mask = static_cast<u32>(kTramSizeBytes - 1U);
+            const u32 byte = at >> 3U;
+            const u32 window =
+                (static_cast<u32>(tram_[byte & tram_mask]) << 8U) | tram_[(byte + 1U) & tram_mask];
+            const u32 raw = (window >> (16U - (at & 7U) - bits)) & ((1U << bits) - 1U);
+            cached = &texel_cache_[raw];
+            if (cached->stamp == texel_cache_stamp_)
+                return cached->color;
+        }
         Color tex{1, 1, 1, 1, 0};
         u32 sb = 0, index = 0;
         if (state.packed16 || state.packed32) {
@@ -184,6 +204,10 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
         tex[3] = pa == 0 ? constant[3] : pa == 2 ? pip[3] : tex[3];
         const u32 ps = (state.control >> 14U) & 7U;
         tex[4] = ps == 0 ? constant[4] : ps == 2 ? pip[4] : tex[4];
+        if (cached) {
+            cached->color = tex;
+            cached->stamp = texel_cache_stamp_;
+        }
         return tex;
     };
     if (!std::isfinite(u) || !std::isfinite(v) || std::abs(u) > 1048576.0F ||
@@ -279,6 +303,22 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     TextureState texture_state{};
     if (texture_enabled) texture_state = PrepareTexture();
     const Color texture_constant0 = Unpack(Reg(0x6448)), texture_constant1 = Unpack(Reg(0x644c));
+    // TAB color combine, decoded once. Operand selects 0..5 read primitive
+    // alpha/RGB, texture alpha/RGB, then constant alpha/RGB; 6 and 7 also
+    // read constant RGB.
+    struct CombineOperand {
+        u32 group = 0;
+        bool per_channel = false;
+    };
+    const auto combine_operand = [](u32 select) {
+        const u32 clamped = std::min(select, 5U);
+        return CombineOperand{clamped >> 1U, (clamped & 1U) != 0};
+    };
+    const u32 combine_mode = (tab >> 9U) & 3U;
+    const bool combine_multiply = (tab & 0x20000U) != 0;
+    const CombineOperand combine_first = combine_operand(tab & 7U),
+                         combine_second = combine_operand((tab >> 3U) & 7U),
+                         combine_third = combine_operand((tab >> 6U) & 7U);
     const bool perspective_correct = (Reg(0x4000) & 4U) == 0;
     const int scissor_x0 = static_cast<int>((Reg(0x801c) >> 16U) & 2047U);
     const int scissor_x1 = static_cast<int>(Reg(0x801c) & 2047U);
@@ -305,6 +345,9 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
         a.r == b.r && a.r == c.r && a.g == b.g && a.g == c.g &&
         a.b == b.b && a.b == c.b && a.a == b.a && a.a == c.a;
     const auto raster_start_cycles = work_cycles_;
+    const auto raster_start_time = raster_stats_enabled_
+                                       ? std::chrono::steady_clock::now()
+                                       : std::chrono::steady_clock::time_point{};
     const u32 alpha_clamp_ctl = Reg(0x8074);
     const u32 source_base = 0x40000000U | (Reg(0x8034) & 0x3fffffffU);
     const bool source_32bpp = (Reg(0x8030) & 1U) != 0;
@@ -372,7 +415,61 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     const int depth_end_x = std::min(x1, static_cast<int>(depth_width) - depth_x);
     const bool depth_snoop_write = depth_write && depth_dma_write;
     constexpr u32 source_mirror = 0x01000000U;
+    // A sample is covered when no edge rejects it. The test below is the
+    // reference rule; spans only skip samples it would reject.
+    const bool top_bc = top(b, c), top_ca = top(c, a), top_ab = top(a, b);
+    auto passes = [&](const Vertex& p, const Vertex& q, bool top_pq, int x, float py) {
+        const float e = edge(p, q, static_cast<float>(x), py);
+        return !(e < 0) && !(e == 0 && !top_pq);
+    };
+    // Each edge value is (q.x-p.x)*(py-p.y) - (q.y-p.y)*(px-p.x). With
+    // contraction disabled every operation is a correctly rounded, monotonic
+    // function of px, so along a scanline an edge passes a prefix or a suffix
+    // of the samples. Binary-search each boundary with the exact same test,
+    // narrowing [lo, hi) to the samples all three edges accept.
+    auto narrow = [&](int& lo, int& hi, const Vertex& p, const Vertex& q, bool top_pq,
+                      float py) {
+        if (lo >= hi) return;
+        const bool first = passes(p, q, top_pq, lo, py);
+        const bool last = passes(p, q, top_pq, hi - 1, py);
+        if (first && last) return;
+        if (!first && !last) {
+            hi = lo;
+            return;
+        }
+        int pass_x = first ? lo : hi - 1, fail_x = first ? hi - 1 : lo;
+        while (pass_x - fail_x > 1 || fail_x - pass_x > 1) {
+            const int mid = pass_x + (fail_x - pass_x) / 2;
+            if (passes(p, q, top_pq, mid, py)) pass_x = mid;
+            else fail_x = mid;
+        }
+        if (first) hi = fail_x;
+        else lo = pass_x;
+    };
+    const bool coverage_spans = raster_fast_path_enabled_;
+    // With a constant untextured fragment and every color channel written,
+    // the packed pixel is a pure function of the raw source pixel: the
+    // discard test, blend, DSB and alpha selection read only the fragment,
+    // the source and triangle constants. Remember results per source value;
+    // reads, DMA notifications and writes still happen at every sample.
+    const bool memo_blend = raster_fast_path_enabled_ && reuse_primitive && !texture_enabled &&
+                            source_enabled && color_mask == 15U;
+    if (memo_blend) {
+        if (blend_memo_.empty()) blend_memo_.resize(kBlendMemoEntries);
+        if (++blend_memo_stamp_ == 0) {
+            std::fill(blend_memo_.begin(), blend_memo_.end(), BlendMemoEntry{});
+            blend_memo_stamp_ = 1;
+        }
+    }
     for (int y = y0; y < y1; ++y) {
+        int span_x0 = x0, span_x1 = x1;
+        if (coverage_spans) {
+            const float py = static_cast<float>(y);
+            narrow(span_x0, span_x1, b, c, top_bc, py);
+            narrow(span_x0, span_x1, c, a, top_ca, py);
+            narrow(span_x0, span_x1, a, b, top_ab, py);
+            if (span_x0 >= span_x1) continue;
+        }
         // Unsigned arithmetic preserves the reference address wrap, including
         // negative source/depth offsets. Keep coordinate validity checks at
         // the access sites; these bases alone do not authorize a bus access.
@@ -425,13 +522,14 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 else bus_.Write16(addr, static_cast<u16>(value));
             }
         };
-        for (int x = x0; x < x1; ++x) {
+        for (int x = span_x0; x < span_x1; ++x) {
             // CLT coordinates put integer positions at sample centers.
             // Frame2D emits a point as (x,y), (x+1,y), (x,y+1).
             const float px = static_cast<float>(x), py = static_cast<float>(y);
             const float ea = edge(b, c, px, py), eb = edge(c, a, px, py), ec = edge(a, b, px, py);
-            if (ea < 0 || eb < 0 || ec < 0 || (ea == 0 && !top(b, c)) || (eb == 0 && !top(c, a)) ||
-                (ec == 0 && !top(a, b)))
+            if (!coverage_spans &&
+                (ea < 0 || eb < 0 || ec < 0 || (ea == 0 && !top_bc) || (eb == 0 && !top_ca) ||
+                 (ec == 0 && !top_ab)))
                 continue;
             // One covered sample per Bulldog clock. Rendering remains an
             // atomic deterministic operation; its pipeline latency gates the
@@ -486,31 +584,51 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 const float footprint = std::max(std::abs(next_u - u), std::abs(next_v - v));
                 const Color tex = Texture(u, v, footprint, texture_state);
                 const Color& constant = tex[4] != 0 ? texture_constant1 : texture_constant0;
-                auto select = [&](u32 s, u32 ch) {
-                    switch (s) {
-                    case 0:
-                        return prim[3];
-                    case 1:
-                        return prim[ch];
-                    case 2:
-                        return tex[3];
-                    case 3:
-                        return tex[ch];
-                    case 4:
-                        return constant[3];
-                    default:
-                        return constant[ch];
+                if (!raster_fast_path_enabled_) {
+                    // Reference TAB combine, decoded per sample.
+                    auto select = [&](u32 s, u32 ch) {
+                        switch (s) {
+                        case 0:
+                            return prim[3];
+                        case 1:
+                            return prim[ch];
+                        case 2:
+                            return tex[3];
+                        case 3:
+                            return tex[ch];
+                        case 4:
+                            return constant[3];
+                        default:
+                            return constant[ch];
+                        }
+                    };
+                    for (u32 ch = 0; ch < 3; ++ch) {
+                        const u32 mode = (tab >> 9U) & 3U;
+                        const float first = select(tab & 7U, ch),
+                                    second = select((tab >> 3U) & 7U, ch),
+                                    third = select((tab >> 6U) & 7U, ch);
+                        out[ch] = mode == 0               ? prim[ch]
+                                  : mode == 1             ? tex[ch]
+                                  : (tab & 0x20000U) != 0 ? first * second
+                                                          : first * (1 - third) + second * third;
                     }
-                };
-                for (u32 ch = 0; ch < 3; ++ch) {
-                    const u32 mode = (tab >> 9U) & 3U;
-                    const float first = select(tab & 7U, ch), second = select((tab >> 3U) & 7U, ch),
-                                third = select((tab >> 6U) & 7U, ch);
-                    out[ch] = mode == 0               ? prim[ch]
-                              : mode == 1             ? tex[ch]
-                              : (tab & 0x20000U) != 0 ? first * second
-                                                      : first * (1 - third) + second * third;
-                }
+                } else if (combine_mode == 1U) {
+                    for (u32 ch = 0; ch < 3; ++ch) out[ch] = tex[ch];
+                } else if (combine_mode >= 2U) {
+                    const Color* const groups[3] = {&prim, &tex, &constant};
+                    auto pick = [&](CombineOperand operand, u32 ch) {
+                        return (*groups[operand.group])[operand.per_channel ? ch : 3U];
+                    };
+                    for (u32 ch = 0; ch < 3; ++ch) {
+                        const float first = pick(combine_first, ch), second = pick(combine_second, ch);
+                        if (combine_multiply) {
+                            out[ch] = first * second;
+                        } else {
+                            const float third = pick(combine_third, ch);
+                            out[ch] = first * (1 - third) + second * third;
+                        }
+                    }
+                } // Mode 0 keeps the primitive color already in out.
                 out[4] = tex[4];
                 const u32 am = (tab >> 15U) & 3U;
                 auto as = [&](u32 s) { return s == 0 ? prim[3] : s == 1 ? tex[3] : constant[3]; };
@@ -557,13 +675,15 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 }
             }
             Color src{};
+            BlendMemoEntry* memo_entry = nullptr;
             if (source_enabled) {
                 const int sx = x + source_x;
                 if (sx >= 0 && sy >= 0) {
+                    u32 raw;
                     if (direct) {
                         const u8* cell =
                             source_span.data + static_cast<u32>(x - source_first_x) * source_bytes;
-                        src = source_32bpp ? Unpack(ReadBe32(cell)) : Unpack16(ReadBe16(cell));
+                        raw = source_32bpp ? ReadBe32(cell) : ReadBe16(cell);
                     } else {
                         u32 sa = fast_addresses
                                      ? source_row + static_cast<u32>(x) * source_bytes
@@ -574,8 +694,20 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                             bus_.SdramPointer(sa - source_mirror, source_bytes))
                             sa -= source_mirror;
                         if (source_dma_read) bus_.DmaRead(sa, source_bytes);
-                        src = source_32bpp ? Unpack(bus_.Read32(sa)) : Unpack16(bus_.Read16(sa));
+                        raw = source_32bpp ? bus_.Read32(sa) : bus_.Read16(sa);
                     }
+                    if (memo_blend) {
+                        memo_entry = &blend_memo_[BlendMemoSlot(raw)];
+                        if (memo_entry->stamp == blend_memo_stamp_ && memo_entry->key == raw) {
+                            if (!color_cell && color_dma_write) bus_.DmaWrite(addr, color_bytes);
+                            write_color(color_cell, addr, memo_entry->value);
+                            status_flags |= 1;
+                            continue;
+                        }
+                        memo_entry->key = raw;
+                        memo_entry->stamp = 0;
+                    }
+                    src = source_32bpp ? Unpack(raw) : Unpack16(static_cast<u16>(raw));
                 }
             }
             // DBSRCALPHACNTL independently clamps zero, fractional and one
@@ -682,6 +814,10 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                     }
                 }
                 write_color(color_cell, addr, val);
+                if (memo_entry) {
+                    memo_entry->value = val;
+                    memo_entry->stamp = blend_memo_stamp_;
+                }
                 if (flat_fill) {
                     flat_pixel = val;
                     flat_pixel_ready = true;
@@ -703,6 +839,10 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                     }
                 }
                 write_color(color_cell, addr, val);
+                if (memo_entry) {
+                    memo_entry->value = val;
+                    memo_entry->stamp = blend_memo_stamp_;
+                }
                 if (flat_fill) {
                     flat_pixel = val;
                     flat_pixel_ready = true;
@@ -716,6 +856,11 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     Reg(0x24) |= interrupt_flags;
     if (raster_stats_enabled_) {
         const u64 covered = (work_cycles_ - raster_start_cycles) / 2U;
+        const auto host_ns = static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - raster_start_time)
+                .count());
+        raster_stats_.host_ns += host_ns;
         const u32 mode = (texture_enabled ? kRasterTextured : 0U) |
                          (blend_enabled ? kRasterBlended : 0U) |
                          (depth_enabled ? kRasterDepth : 0U) |
@@ -731,10 +876,12 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             static_cast<u64>(std::max(x1 - x0, 0)) * static_cast<u64>(std::max(y1 - y0, 0));
         ++raster_stats_.modes[mode].triangles;
         raster_stats_.modes[mode].covered_pixels += covered;
+        raster_stats_.modes[mode].host_ns += host_ns;
         if (blend_enabled) {
             auto& blend = raster_stats_.blends[{ac_control, bc_control, blend_control}];
             ++blend.triangles;
             blend.covered_pixels += covered;
+            blend.host_ns += host_ns;
             if (!flat_fill) blend.general_covered_pixels += covered;
             if (source_copy_blend && !flat_fill) blend.specialized_covered_pixels += covered;
         }

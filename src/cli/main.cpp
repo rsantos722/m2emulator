@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <iostream>
 #include <string_view>
 #include <string>
@@ -66,6 +67,7 @@ void PrintUsage() {
         << "  --swap-disc <frame>:<path>                Insert a disc at a frame (repeatable)\n"
         << "  --frames <N>                              Frames to execute (default: 1)\n"
         << "  --bench                                   Time the emulation loop and print BENCH stats\n"
+        << "  --warmup <N>                              Run N frames before timing or profiling starts\n"
         << "  --frame-profile <coarse|detail>           Report host time per emulator subsystem\n"
         << "      coarse: per-slice peripherals plus the whole CPU core\n"
         << "      detail: splits the CPU core into CPU, graphics engine and audio DSP\n"
@@ -107,7 +109,15 @@ void PrintGraphicsProfile(const m2::TriangleEngine::RasterStats& stats) {
               << " bbox_pixels=" << stats.bounding_box_pixels
               << " covered_pixels=" << stats.covered_pixels
               << " fast_triangles=" << stats.fast_path_triangles
-              << " fast_covered_pixels=" << stats.fast_path_pixels << '\n';
+              << " fast_covered_pixels=" << stats.fast_path_pixels
+              << " host_ms=" << stats.host_ns / 1000000U << '\n';
+    // Host cost per covered pixel; includes triangle setup and rejected rows.
+    const auto ns_per_pixel = [](m2::u64 ns, m2::u64 pixels) {
+        std::ostringstream text;
+        text << std::fixed << std::setprecision(1)
+             << (pixels == 0 ? 0.0 : static_cast<double>(ns) / static_cast<double>(pixels));
+        return text.str();
+    };
     for (std::size_t mode = 0; mode < stats.modes.size(); ++mode) {
         const auto& row = stats.modes[mode];
         if (row.triangles == 0) continue;
@@ -117,7 +127,8 @@ void PrintGraphicsProfile(const m2::TriangleEngine::RasterStats& stats) {
                   << ((mode & Te::kRasterDepth) ? " depth" : "")
                   << ((mode & Te::kRasterSourceRead) ? " source-read" : "")
                   << " triangles=" << row.triangles << " covered_pixels=" << row.covered_pixels
-                  << '\n';
+                  << " host_ms=" << row.host_ns / 1000000U
+                  << " ns_per_pixel=" << ns_per_pixel(row.host_ns, row.covered_pixels) << '\n';
     }
     std::vector<std::pair<std::array<m2::u32, 3>, Te::BlendStats>> blends(stats.blends.begin(),
                                                                     stats.blends.end());
@@ -129,7 +140,10 @@ void PrintGraphicsProfile(const m2::TriangleEngine::RasterStats& stats) {
                   << " alu=0x" << control[2] << std::dec << " triangles=" << count.triangles
                   << " covered_pixels=" << count.covered_pixels
                   << " general_covered_pixels=" << count.general_covered_pixels
-                  << " specialized_covered_pixels=" << count.specialized_covered_pixels << '\n';
+                  << " specialized_covered_pixels=" << count.specialized_covered_pixels
+                  << " host_ms=" << count.host_ns / 1000000U
+                  << " ns_per_pixel=" << ns_per_pixel(count.host_ns, count.covered_pixels)
+                  << '\n';
     }
 }
 
@@ -309,6 +323,7 @@ int main(int argc, char** argv) {
     bool flightstick = false, lightgun = false;
     bool mouse_connected = false;
     m2::u64 frames_to_run = 1;
+    m2::u64 warmup_frames = 0;
     m2::u64 steps_to_run = 0;
     bool use_steps = false;
     bool diag_port = false;
@@ -448,6 +463,10 @@ int main(int argc, char** argv) {
             use_steps = true;
             continue;
         }
+        if (arg == "--warmup" && (i + 1) < argc) {
+            warmup_frames = static_cast<m2::u64>(std::strtoull(argv[++i], nullptr, 10));
+            continue;
+        }
         if (arg == "--bench") {
             bench = true;
             continue;
@@ -471,6 +490,10 @@ int main(int argc, char** argv) {
 
     if (use_steps && (!inputs.empty() || !mouse_inputs.empty() || !gun_pulses.empty() || !media_events.empty())) {
         std::cerr << "--input, --mouse-input, --gun and media events require frame execution\n";
+        return EXIT_FAILURE;
+    }
+    if (warmup_frames != 0 && (use_steps || warmup_frames >= frames_to_run)) {
+        std::cerr << "--warmup requires frame execution with --frames greater than the warmup\n";
         return EXIT_FAILURE;
     }
     if (!gun_pulses.empty() && config.profile != m2::HardwareProfile::KonamiArcade) {
@@ -614,29 +637,37 @@ int main(int argc, char** argv) {
     };
 
     m2::u64 frames_executed = 0;
-    machine.Bulldog().GraphicsEngine().SetRasterStatsEnabled(graphics_profile);
     m2::u64 emulated_cycles = 0;
-    if (frame_profile) {
-        machine.Profiler().Enable({frame_profile_detail});
-    }
     // Attribute frame time by sampling the profiler's phase tag from another
     // thread. Host clocks cannot resolve single PPC602 steps (~20-40 ns), so
     // sampling is used instead of per-call timers.
     std::array<std::uint64_t, m2::kProfileZoneCount> phase_samples{};
     std::atomic<bool> stop_sampler{false};
     std::thread sampler;
-    if (frame_profile) {
-        sampler = std::thread([&machine, &phase_samples, &stop_sampler] {
-            while (!stop_sampler.load(std::memory_order_relaxed)) {
-                const auto index =
-                    static_cast<std::size_t>(machine.Profiler().Phase());
-                if (index < m2::kProfileZoneCount) ++phase_samples[index];
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
-            }
-        });
-    }
     std::chrono::steady_clock::time_point bench_start{};
-    if (bench) bench_start = std::chrono::steady_clock::now();
+    // Timing, profiling and raster statistics cover only the frames after the
+    // warmup, so a benchmark can skip boot and menus to measure gameplay.
+    m2::u64 measured_frames_base = 0;
+    m2::u64 measured_cycles_base = 0;
+    const auto begin_measurement = [&]() {
+        measured_frames_base = frames_executed;
+        measured_cycles_base = emulated_cycles;
+        machine.Bulldog().GraphicsEngine().ClearRasterStats();
+        machine.Bulldog().GraphicsEngine().SetRasterStatsEnabled(graphics_profile);
+        if (frame_profile) {
+            machine.Profiler().Enable({frame_profile_detail});
+            sampler = std::thread([&machine, &phase_samples, &stop_sampler] {
+                while (!stop_sampler.load(std::memory_order_relaxed)) {
+                    const auto index =
+                        static_cast<std::size_t>(machine.Profiler().Phase());
+                    if (index < m2::kProfileZoneCount) ++phase_samples[index];
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
+                }
+            });
+        }
+        if (bench) bench_start = std::chrono::steady_clock::now();
+    };
+    if (warmup_frames == 0) begin_measurement();
     if (use_steps) {
         while (steps_to_run != 0) {
             const auto chunk = std::min<m2::u64>(steps_to_run, 1000000U);
@@ -645,6 +676,7 @@ int main(int argc, char** argv) {
         }
     } else {
         for (m2::u64 f = 0; f < frames_to_run; ++f) {
+            if (warmup_frames != 0 && f == warmup_frames) begin_measurement();
             for (const auto& event : media_events) {
                 if (event.frame != f) continue;
                 if (event.disc) machine.InsertDisc(event.disc); else machine.EjectDisc();
@@ -718,18 +750,22 @@ int main(int argc, char** argv) {
     }
     if (bench || hash_output) std::cout << '\n';
     if (bench) {
+        const m2::u64 measured_frames = frames_executed - measured_frames_base;
+        const m2::u64 measured_cycles = emulated_cycles - measured_cycles_base;
         const double fps = wall_seconds > 0.0
-            ? static_cast<double>(frames_executed) / wall_seconds
+            ? static_cast<double>(measured_frames) / wall_seconds
             : 0.0;
-        const double emulated_seconds = static_cast<double>(emulated_cycles) /
+        const double emulated_seconds = static_cast<double>(measured_cycles) /
                                         static_cast<double>(spec.cpu_clock_hz);
         const double realtime_pct = wall_seconds > 0.0
             ? 100.0 * emulated_seconds / wall_seconds
             : 0.0;
-        std::cout << "BENCH frames=" << frames_executed << " cycles=" << emulated_cycles
+        std::cout << "BENCH frames=" << measured_frames << " cycles=" << measured_cycles
                   << std::fixed << std::setprecision(4) << " wall_s=" << wall_seconds
                   << std::setprecision(2) << " fps=" << fps
-                  << " realtime_pct=" << realtime_pct << '\n';
+                  << " realtime_pct=" << realtime_pct;
+        if (warmup_frames != 0) std::cout << " warmup=" << warmup_frames;
+        std::cout << '\n';
     }
     if (frame_profile) {
         PrintFrameProfile(machine.Profiler(), phase_samples, frame_profile_detail);

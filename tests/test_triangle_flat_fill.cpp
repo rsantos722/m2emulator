@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #define CHECK(c)                                                                                   \
@@ -40,6 +41,9 @@ struct Draw {
     float texture_u = 0, texture_v = 0, texture_du = 15, texture_dv = 15;
     u32 bc_constant = 0x7f789abcU, bc_ssb_constant = 0xff654321U;
     float x = 0, y = 0, extent = 16;
+    // Explicit screen positions (x0, y0, x1, y1, x2, y2) replace the right
+    // triangle built from x, y and extent.
+    std::optional<std::array<float, 6>> positions;
     std::array<float, 4> color{0.5F, 0.25F, 0.75F, 0.6F};
 };
 struct Event {
@@ -123,6 +127,8 @@ Result Render(const Draw& draw, bool fast) {
     te.Write32(0x643c, draw.texture_format);
     te.Write32(0x640c, draw.texture_control);
     te.Write32(0x6440, 0x7f123456);
+    te.Write32(0x6448, 0x5a3c7e12); // TAB constants: alpha differs from RGB.
+    te.Write32(0x644c, 0xc6e1b4d8);
     te.Write32(0x6410, draw.texture_blend);
     te.Write32(0x642c, draw.texture_max);
     te.Write32(0x6430, draw.texture_mask);
@@ -150,9 +156,11 @@ Result Render(const Draw& draw, bool fast) {
         if (draw.alternate_zero)
             c.fill(v == 1U ? -0.0F : 0.0F);
         const float w = draw.varying_w ? 0.25F + static_cast<float>(v) * 0.125F : 0.5F;
-        for (const float value :
-             {draw.x + (v == 1 ? draw.extent : 0.0F), draw.y + (v == 2 ? draw.extent : 0.0F), c[0],
-              c[1], c[2], c[3], w})
+        const float px = draw.positions ? (*draw.positions)[v * 2U]
+                                        : draw.x + (v == 1 ? draw.extent : 0.0F);
+        const float py = draw.positions ? (*draw.positions)[v * 2U + 1U]
+                                        : draw.y + (v == 2 ? draw.extent : 0.0F);
+        for (const float value : {px, py, c[0], c[1], c[2], c[3], w})
             word(std::bit_cast<u32>(value));
         if (draw.textured) {
             word(std::bit_cast<u32>(
@@ -551,7 +559,11 @@ int main() {
     // general sampler through palette routing, filters, mip selection, TRAM
     // wrapping, and nearby formats that must retain the generic bit reader.
     for (const u32 format :
-         {0x1605U, 0x1e78U, 0x1e05U, 0x1405U, 0x1e88U, 0x608U, 0x1effU, 0x1c78U}) {
+         {0x1605U, 0x1e78U, 0x1e05U, 0x1405U, 0x1e88U, 0x608U, 0x1effU, 0x1c78U,
+          // Fields of eight bits or fewer use the routed-texel cache: indexed
+          // 1/4/6/8 bits, SSB + index, alpha only, alpha + SSB + index, and
+          // literal 2-bit color.
+          0x401U, 0x404U, 0x406U, 0x408U, 0x604U, 0x830U, 0xe24U, 0x1402U}) {
         for (const u32 routing : {0x4900U, 0x4200U, 0x5100U, 0x8900U, 0U, 0x1ff00U}) {
             for (u32 variant = 0; variant < 4U; ++variant) {
                 Draw d;
@@ -575,6 +587,85 @@ int main() {
                 CHECK(fast.writes == reference.writes && fast.status == reference.status);
                 CHECK(fast.destination_status == reference.destination_status);
                 CHECK(fast.read_pointer == reference.read_pointer);
+            }
+        }
+    }
+
+    // Arbitrary triangles: slivers, both windings, vertices off screen and
+    // edges through exact sample centers, where the top-left rule decides
+    // ownership. Scanline spans must cover exactly the reference samples.
+    u32 seed = 0x2468aceU;
+    auto next = [&seed]() {
+        seed = seed * 1664525U + 1013904223U;
+        return seed >> 8U;
+    };
+    for (unsigned shape = 0; shape < 240U; ++shape) {
+        std::array<float, 6> positions{};
+        for (unsigned i = 0; i < 6U; ++i) {
+            const float whole = static_cast<float>(next() % 21U) - 2.0F;
+            // Mostly integer or half-integer positions to force edge ties.
+            const u32 fraction = next() % 8U;
+            positions[i] = whole + (fraction < 4U ? 0.0F
+                                    : fraction < 6U ? 0.5F
+                                                    : static_cast<float>(next() % 1000U) / 1000.0F);
+        }
+        if (shape % 12U == 0U) { // Near-degenerate sliver.
+            positions[4] = positions[2] + 0.001F;
+            positions[5] = positions[3] + 0.002F;
+        }
+        Draw d;
+        d.positions = positions;
+        d.dma = 1;
+        switch (shape % 4U) {
+        case 0: // Packed flat fill.
+            break;
+        case 1: // Flat source-read blend (fade overlay state).
+            d.user |= 0x20U | 0x40U;
+            d.dma = 3;
+            d.ac = 0x70U;
+            d.bc = 0x2U;
+            d.blend = 0xe0U;
+            d.source_wide = (shape & 8U) != 0;
+            break;
+        case 2: // Depth plus source-read blending.
+            d.user |= 0x20U | 0x40U | 0x600U;
+            d.dma = 15;
+            d.ac = 0x60U;
+            d.bc = 0x20U;
+            d.varying_w = true;
+            break;
+        default: // Textured, varying color and depth.
+            d.textured = d.varying_uv = d.varying = d.varying_w = true;
+            d.user |= 0x600U;
+            d.dma = 13;
+            break;
+        }
+        const auto reference = Render(d, false), fast = Render(d, true);
+        CHECK(fast.memory == reference.memory && fast.dma == reference.dma);
+        CHECK(fast.interrupts == reference.interrupts && fast.cycles == reference.cycles);
+        CHECK(fast.writes == reference.writes && fast.status == reference.status);
+        CHECK(fast.destination_status == reference.destination_status);
+        CHECK(fast.stats.covered_pixels == reference.stats.covered_pixels);
+        CHECK(fast.stats.bounding_box_pixels == reference.stats.bounding_box_pixels);
+    }
+
+    // TAB color combine: every mode, multiply and lerp, and every operand
+    // select (6 and 7 alias constant RGB), with varying primitive color and
+    // SSB-selected texture constants.
+    for (u32 mode = 0; mode < 4U; ++mode) {
+        for (u32 select = 0; select < 8U; ++select) {
+            for (const bool multiply : {false, true}) {
+                Draw d;
+                d.textured = d.varying_uv = d.varying = d.varying_w = true;
+                d.texture_format = 0x604U; // SSB + 4-bit index: both constants.
+                d.texture_control = 0x4900U;
+                d.varying_component = select % 4U;
+                d.texture_blend = (mode << 9U) | select | (((select + 3U) & 7U) << 3U) |
+                                  (((select + 5U) & 7U) << 6U) | (multiply ? 0x20000U : 0U) |
+                                  (2U << 15U) | ((select & 3U) << 11U);
+                const auto reference = Render(d, false), fast = Render(d, true);
+                CHECK(fast.memory == reference.memory && fast.dma == reference.dma);
+                CHECK(fast.cycles == reference.cycles && fast.interrupts == reference.interrupts);
             }
         }
     }
