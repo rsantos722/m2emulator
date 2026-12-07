@@ -43,6 +43,13 @@ class TriangleEngine final : public MmioDevice {
         }
         AdvanceCyclesSlow(cycles);
     }
+    /// Cycles AdvanceCycles() can consume on its inline paths alone, without
+    /// fetching a word or completing an instruction.
+    [[nodiscard]] CycleCount CyclesBeforeEvent() const noexcept {
+        if (executing_) return 0;
+        if (!running_ && work_cycles_ == 0) return ~CycleCount{0};
+        return work_cycles_ != 0 ? work_cycles_ - 1U : 0;
+    }
     void SetInterruptCallback(std::function<void(u32, u32)> callback) {
         interrupt_ = std::move(callback);
     }

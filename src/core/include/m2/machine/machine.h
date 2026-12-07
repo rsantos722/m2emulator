@@ -91,6 +91,9 @@ private:
 
     void RunCyclesFast(CycleCount count);
     void RunCyclesDetailed(CycleCount count);
+    /// Fast-forward through cycles where both CPUs are idle and no per-cycle
+    /// device reaches an event. Returns the cycles consumed (0 = step normally).
+    CycleCount SkipIdleCycles(CycleCount limit);
 
     /// Forward the CDE interrupt line into the BDA only when it changes; the
     /// line is clear on almost every cycle.

@@ -84,6 +84,33 @@ class Ppc602 : public CacheSnooper {
 
     void SetExternalInterrupt(bool asserted) noexcept { state_.external_irq_pending = asserted; }
 
+    /// True when Step() would do nothing but advance the timers: held in
+    /// reset, or dozing with no enabled external/decrementer wake-up pending.
+    /// Mirrors the checks at the top of Step().
+    [[nodiscard]] bool IsIdle() const noexcept {
+        if (state_.halted) return true;
+        if ((state_.msr & 0x00040000U) == 0 || (state_.hid0 & 0x00800000U) == 0) return false;
+        return (state_.msr & 0x8000U) == 0 ||
+               (!state_.external_irq_pending && !state_.decrementer_pending);
+    }
+    /// Idle steps that can be skipped before the decrementer underflows. The
+    /// step that underflows is included: its wake-up is seen by the next Step().
+    [[nodiscard]] CycleCount IdleCyclesBeforeTimerEvent() const noexcept {
+        if (state_.halted) return ~CycleCount{0};
+        return tb_countdown_ + static_cast<CycleCount>(state_.dec) * tb_divider_;
+    }
+    /// Equivalent to `cycles` calls to Step() while IsIdle() holds.
+    void SkipIdleCycles(CycleCount cycles) noexcept {
+        if (state_.halted) return;  // Reset-held: Step() advances nothing.
+        if (cycles < tb_countdown_) {
+            tb_countdown_ -= static_cast<u32>(cycles);
+            return;
+        }
+        const CycleCount rest = cycles - tb_countdown_;
+        tb_countdown_ = tb_divider_ - static_cast<u32>(rest % tb_divider_);
+        Tick(1U + rest / tb_divider_);
+    }
+
     [[nodiscard]] CpuId Id() const noexcept { return id_; }
     [[nodiscard]] const Ppc602State &State() const noexcept { return state_; }
     [[nodiscard]] Ppc602State &MutableState() noexcept { return state_; }

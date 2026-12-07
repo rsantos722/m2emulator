@@ -250,15 +250,46 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
     profiler_.SetPhase(ProfileZone::Count);
 }
 
+CycleCount Machine::SkipIdleCycles(CycleCount limit) {
+    // While both CPUs are idle nothing reaches the bus, so interrupt inputs
+    // and devices stay frozen apart from the per-cycle timers below. Stop
+    // before any of them would produce an event and let the normal path run
+    // that cycle, so results match stepping one cycle at a time.
+    // Callers check master_cpu_.IsIdle() first.
+    CycleCount cycles = std::min(limit, master_cpu_.IdleCyclesBeforeTimerEvent());
+    if (spec_.dual_cpu) {
+        // The master is idle, so its Step() cannot change this input.
+        slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
+        if (!slave_cpu_.IsIdle()) return 0;
+        cycles = std::min(cycles, slave_cpu_.IdleCyclesBeforeTimerEvent());
+    }
+    cycles = std::min(cycles, bda_.GraphicsEngine().CyclesBeforeEvent());
+    cycles = std::min(cycles, bda_.AudioDsp().CpuCyclesBeforeSample(spec_.cpu_clock_hz));
+    if (cycles == 0) return 0;
+    master_cpu_.SkipIdleCycles(cycles);
+    if (spec_.dual_cpu) slave_cpu_.SkipIdleCycles(cycles);
+    bda_.GraphicsEngine().AdvanceCycles(cycles);
+    bda_.AudioDsp().SkipCpuCycles(cycles, spec_.cpu_clock_hz);
+    return cycles;
+}
+
 void Machine::RunCyclesFast(CycleCount count) {
     for (CycleCount i = 0; i < count; ++i) {
         cde_.SetGpio1Input(board_->CdeGpio1Input());
         SyncCdeInterrupt();
         master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
+        if (master_cpu_.IsIdle()) {
+            if (const CycleCount skipped = SkipIdleCycles(count - i); skipped != 0) {
+                i += skipped - 1U;
+                continue;
+            }
+        }
         master_cpu_.Step();
         if (spec_.dual_cpu) {
             slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
-            slave_cpu_.Step();
+            // The slave dozes almost permanently; skip the full Step() call.
+            if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
+            else slave_cpu_.Step();
         }
         // Step these at each architectural CPU tick: a write in the last
         // tick before a sample edge must affect that edge, never the
@@ -281,13 +312,22 @@ void Machine::RunCyclesDetailed(CycleCount count) {
         SyncCdeInterrupt();
         master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
 
+        if (master_cpu_.IsIdle()) {
+            profiler_.SetPhase(ProfileZone::CpuIdle);
+            if (const CycleCount skipped = SkipIdleCycles(count - i); skipped != 0) {
+                i += skipped - 1U;
+                continue;
+            }
+        }
+
         profiler_.SetPhase(ProfileZone::MasterCpu);
         master_cpu_.Step();
 
         profiler_.SetPhase(ProfileZone::SlaveCpu);
         if (spec_.dual_cpu) {
             slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
-            slave_cpu_.Step();
+            if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
+            else slave_cpu_.Step();
         }
 
         profiler_.SetPhase(ProfileZone::GraphicsEngine);

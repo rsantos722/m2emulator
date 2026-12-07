@@ -119,6 +119,59 @@ int main() {
         CHECK((s.msr & kPow) == 0U && s.pc == m2::mem::kPpcResetVector);
     }
 
+    // Machine fast-forwards idle cycles with SkipIdleCycles(); it must leave
+    // the timers exactly as the same number of Step() calls would, at every
+    // divider phase and across a decrementer underflow.
+    for (const m2::u32 divider : {1U, 3U, 4U}) {
+        for (const m2::u32 dec : {0U, 1U, 5U, 1000U}) {
+            for (const m2::u32 phase : {0U, 1U, 2U}) {
+                Fixture stepped, skipped;
+                for (auto* f : {&stepped, &skipped}) {
+                    f->cpu.SetTimeBaseDivider(divider);
+                    f->Enter(kPow); // EE clear: an underflow latches without waking.
+                    f->cpu.RunCycles(phase);
+                    f->cpu.MutableState().dec = dec;
+                    CHECK(f->cpu.IsIdle());
+                }
+                const m2::CycleCount bound = skipped.cpu.IdleCyclesBeforeTimerEvent();
+                for (const m2::CycleCount cycles : {m2::CycleCount{1}, m2::CycleCount{2}, bound}) {
+                    stepped.cpu.RunCycles(cycles);
+                    skipped.cpu.SkipIdleCycles(cycles);
+                    const auto& x = stepped.cpu.State();
+                    const auto& y = skipped.cpu.State();
+                    CHECK(x.tb == y.tb && x.dec == y.dec);
+                    CHECK(x.decrementer_pending == y.decrementer_pending);
+                    CHECK(x.pc == y.pc);
+                }
+            }
+        }
+    }
+
+    {
+        // The bound includes the underflowing step, so that step is skipped
+        // and the next Step() takes the decrementer exception.
+        Fixture f;
+        f.cpu.SetTimeBaseDivider(3);
+        f.Enter();
+        auto& s = f.cpu.MutableState();
+        s.dec = 2;
+        const auto bound = f.cpu.IdleCyclesBeforeTimerEvent();
+        f.cpu.SkipIdleCycles(bound - 1U);
+        CHECK(!s.decrementer_pending && f.cpu.IsIdle());
+        f.cpu.SkipIdleCycles(1);
+        CHECK(s.decrementer_pending && !f.cpu.IsIdle());
+        f.cpu.Step();
+        CHECK(s.pc == m2::mem::kSdramBase + 0x900U);
+
+        // Reset-held CPUs are idle and their timers do not run.
+        Fixture held;
+        held.cpu.MutableState().halted = true;
+        const auto tb = held.cpu.State().tb;
+        CHECK(held.cpu.IsIdle());
+        held.cpu.SkipIdleCycles(100);
+        CHECK(held.cpu.State().tb == tb);
+    }
+
     {
         // Dozing CPUs still participate in DMA snoops: dirty cache data is
         // written back before DMA reads it, without waking instruction dispatch.

@@ -21,6 +21,7 @@ enum class ProfileZone : std::size_t {
     Interrupts,
     GraphicsEngine,
     AudioDsp,
+    CpuIdle,
     Bridgit,
     Cde,
     Board,

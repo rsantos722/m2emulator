@@ -44,6 +44,19 @@ public:
         cycle_remainder_ += kSampleRateHz;
         if (cycle_remainder_ >= cpu_clock_hz) AdvanceCycles(0, cpu_clock_hz);
     }
+    /// AdvanceCpuCycle() calls that only accumulate, before the one that
+    /// reaches the next sample edge.
+    [[nodiscard]] CycleCount CpuCyclesBeforeSample(u32 cpu_clock_hz) const noexcept {
+        if (cpu_clock_hz == 0) return ~CycleCount{0};
+        if (cycle_remainder_ >= cpu_clock_hz) return 0;
+        const CycleCount needed = cpu_clock_hz - cycle_remainder_;
+        return (needed + kSampleRateHz - 1U) / kSampleRateHz - 1U;
+    }
+    /// Equivalent to `cycles` AdvanceCpuCycle() calls, `cycles` being at most
+    /// CpuCyclesBeforeSample().
+    void SkipCpuCycles(CycleCount cycles, u32 cpu_clock_hz) noexcept {
+        if (cpu_clock_hz != 0) cycle_remainder_ += cycles * kSampleRateHz;
+    }
     std::vector<i16> DrainStereoSamples();
     void SetInterruptCallback(std::function<void(bool)> callback) { interrupt_callback_ = std::move(callback); }
 

@@ -11,6 +11,7 @@ constexpr const char* kZoneNames[] = {
     "interrupts",
     "graphics_engine",
     "audio_dsp",
+    "cpu_idle",
     "bridgit",
     "cde",
     "board",
@@ -34,7 +35,7 @@ const char* ProfileZoneName(ProfileZone zone) noexcept {
 bool ProfileZoneIsPerCycle(ProfileZone zone) noexcept {
     return zone == ProfileZone::MasterCpu || zone == ProfileZone::SlaveCpu ||
            zone == ProfileZone::Interrupts || zone == ProfileZone::GraphicsEngine ||
-           zone == ProfileZone::AudioDsp;
+           zone == ProfileZone::AudioDsp || zone == ProfileZone::CpuIdle;
 }
 
 void MachineProfiler::Enable(MachineProfilerConfig config) noexcept {
