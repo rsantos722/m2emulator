@@ -35,6 +35,23 @@ int Signed12(u32 v) {
     const int n = static_cast<int>(v & 4095U);
     return n >= 2048 ? n - 4096 : n;
 }
+
+struct PixelSpan {
+    u8* data = nullptr;
+    u32 address = 0, size = 0;
+
+    bool CanAccessDirectly(const AddressBus& bus, bool snoop, bool write) const {
+        return size == 0 || (data != nullptr && (!snoop || !bus.DmaSnoopNeeded(address, size, write)));
+    }
+};
+
+PixelSpan ResolvePixelSpan(AddressBus& bus, u32 row, int first, int end, u32 bytes) {
+    if (first >= end)
+        return {};
+    const u32 size = static_cast<u32>(end - first) * bytes;
+    const u32 address = row + static_cast<u32>(first) * bytes;
+    return {bus.SdramPointer(address, size), address, size};
+}
 } // namespace
 TriangleEngine::TextureState TriangleEngine::PrepareTexture() const {
     TextureState state;
@@ -321,8 +338,8 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     // A flat fragment with no texture, depth, source read or discard has the
     // same shader result at every sample (including constant-only blending).
     // Let the reference pipeline shade/pack the first surviving sample, then
-    // reuse that value. Keep coverage, scissoring, DMA snoops and bus writes
-    // in their original order. Requiring area >= 1 bounds the barycentric
+    // reuse that value. Keep coverage, scissoring and memory accesses in
+    // their original order. Requiring area >= 1 bounds the barycentric
     // weights away from overflow: an infinite weight times a zero slope would
     // otherwise make even a finite flat attribute NaN in the reference path.
     const bool flat_fill = reuse_primitive &&
@@ -349,39 +366,65 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     const bool fast_addresses = raster_fast_path_enabled_;
     const u32 color_bytes = color_32bpp ? 4U : 2U;
     const u32 source_bytes = source_32bpp ? 4U : 2U;
+    const bool source_enabled = (user & 0x20U) != 0;
+    const int source_first_x = std::max(x0, -source_x);
+    const int depth_first_x = std::max(x0, -depth_x);
+    const int depth_end_x = std::min(x1, static_cast<int>(depth_width) - depth_x);
+    const bool depth_snoop_write = depth_write && depth_dma_write;
+    constexpr u32 source_mirror = 0x01000000U;
     for (int y = y0; y < y1; ++y) {
         // Unsigned arithmetic preserves the reference address wrap, including
         // negative source/depth offsets. Keep coordinate validity checks at
         // the access sites; these bases alone do not authorize a bus access.
         const u32 color_row = color_base + static_cast<u32>(y) * color_stride * color_bytes;
+        const int zy = y + depth_y, sy = y + source_y;
         const u32 depth_row =
-            depth_base + (static_cast<u32>(y + depth_y) * depth_width +
+            depth_base + (static_cast<u32>(zy) * depth_width +
                           static_cast<u32>(depth_x)) * 2U;
         u32 source_row =
-            source_base + (static_cast<u32>(y + source_y) * source_stride +
+            source_base + (static_cast<u32>(sy) * source_stride +
                            static_cast<u32>(source_x)) * source_bytes;
-        bool source_row_resolved = false;
-        if (fast_addresses && (user & 0x20U) != 0 && y + source_y >= 0) {
-            const int first_x = std::max(x0, -source_x);
-            if (first_x < x1) {
-                const u32 first = source_row + static_cast<u32>(first_x) * source_bytes;
-                const u32 length = static_cast<u32>(x1 - first_x) * source_bytes;
-                const u32 last = first + length - 1U;
-                // A span contained in one 16 MiB bank cannot cross the
-                // workaround bit or wrap the address space. SDRAM is one
-                // contiguous range: if its first pixel is beyond RAM, all
-                // later pixels are too. Boundary spans retain per-pixel checks.
-                if ((first >> 24U) == (last >> 24U)) {
-                    if ((first & 0x01000000U) == 0 || bus_.SdramPointer(first, length)) {
-                        source_row_resolved = true;
-                    } else if (!bus_.SdramPointer(first, source_bytes) &&
-                               bus_.SdramPointer(first & ~0x01000000U, length)) {
-                        source_row -= 0x01000000U;
-                        source_row_resolved = true;
+        PixelSpan color_span, depth_span, source_span;
+        if (fast_addresses) {
+            color_span = ResolvePixelSpan(bus_, color_row, x0, x1, color_bytes);
+            if (depth_enabled && static_cast<u32>(zy) < depth_height)
+                depth_span = ResolvePixelSpan(bus_, depth_row, depth_first_x, depth_end_x, 2U);
+            if (source_enabled && sy >= 0) {
+                source_span = ResolvePixelSpan(bus_, source_row, source_first_x, x1, source_bytes);
+                const u32 first = source_span.address;
+                // Apply Portfolio's 16 MiB workaround to the entire span
+                // only if the first pixel is outside RAM and the span stays
+                // in the same bank. Otherwise resolve the mirror per pixel.
+                if (!source_span.data && (first & source_mirror) != 0 &&
+                    (first >> 24U) == ((first + source_span.size - 1U) >> 24U) &&
+                    !bus_.SdramPointer(first, source_bytes)) {
+                    if (u8* mirror = bus_.SdramPointer(first - source_mirror, source_span.size)) {
+                        source_span = {mirror, first - source_mirror, source_span.size};
+                        source_row -= source_mirror;
                     }
                 }
             }
         }
+        // A scanline can contain rejected fragments, and its buffers may
+        // alias. Only bypass the bus when all accesses stay in RAM and no
+        // snoop can alter memory or cache state. This keeps writebacks at
+        // their original pixel when they can affect a later fragment.
+        const bool direct = color_span.data != nullptr &&
+                            color_span.CanAccessDirectly(bus_, color_dma_write, true) &&
+                            depth_span.CanAccessDirectly(bus_, depth_dma_read || depth_snoop_write,
+                                                        depth_snoop_write) &&
+                            source_span.CanAccessDirectly(bus_, source_dma_read, false);
+        u32 direct_writes = 0;
+        const auto write_color = [&](u8* cell, u32 addr, u32 value) {
+            if (cell) {
+                if (color_32bpp) WriteBe32(cell, value);
+                else WriteBe16(cell, static_cast<u16>(value));
+                direct_writes += color_dma_write ? 2U : 1U;
+            } else {
+                if (color_32bpp) bus_.Write32(addr, value);
+                else bus_.Write16(addr, static_cast<u16>(value));
+            }
+        };
         for (int x = x0; x < x1; ++x) {
             // CLT coordinates put integer positions at sample centers.
             // Frame2D emits a point as (x,y), (x+1,y), (x,y+1).
@@ -401,14 +444,15 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 interrupt_flags |= 0x800;
                 continue;
             }
+            const u32 color_offset = static_cast<u32>(x - x0) * color_bytes;
+            u8* color_cell = direct ? color_span.data + color_offset : nullptr;
+            const u32 addr = fast_addresses
+                                 ? color_row + static_cast<u32>(x) * color_bytes
+                                 : color_base + (static_cast<u32>(y) * color_stride +
+                                                 static_cast<u32>(x)) * color_bytes;
             if (flat_pixel_ready) {
-                const u32 pixel = static_cast<u32>(y) * color_stride + static_cast<u32>(x);
-                const u32 addr = fast_addresses
-                                     ? color_row + static_cast<u32>(x) * color_bytes
-                                     : color_base + pixel * color_bytes;
-                if (color_dma_write) bus_.DmaWrite(addr, color_32bpp ? 4U : 2U);
-                if (color_32bpp) bus_.Write32(addr, flat_pixel);
-                else bus_.Write16(addr, static_cast<u16>(flat_pixel));
+                if (!color_cell && color_dma_write) bus_.DmaWrite(addr, color_bytes);
+                write_color(color_cell, addr, flat_pixel);
                 status_flags |= 1;
                 continue;
             }
@@ -478,52 +522,60 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 ((discard & 2U) != 0 && out[0] == 0 && out[1] == 0 && out[2] == 0))
                 continue;
             if (depth_enabled) {
-                const int zx = x + depth_x, zy = y + depth_y;
+                const int zx = x + depth_x;
                 if (zx < 0 || zy < 0 || static_cast<u32>(zx) >= depth_width ||
                     static_cast<u32>(zy) >= depth_height) {
                     if ((discard & 8U) != 0)
                         continue;
                 } else {
-                    const u32 addr =
+                    const u32 za =
                         fast_addresses
                             ? depth_row + static_cast<u32>(x) * 2U
                             : depth_base + (static_cast<u32>(zy) * depth_width + static_cast<u32>(zx)) * 2U;
                     const u32 significand =
                         static_cast<u32>(std::min(Unit(w) * depth_scale, 16383.0F));
                     const u16 z = static_cast<u16>((depth_range << 14U) | significand);
-                    if (depth_dma_read) bus_.DmaRead(addr, 2);
-                    const u32 incoming = depth_value(z), stored = depth_value(bus_.Read16(addr));
+                    u8* cell = direct ? depth_span.data + static_cast<u32>(x - depth_first_x) * 2U
+                                      : nullptr;
+                    if (!cell && depth_dma_read) bus_.DmaRead(za, 2);
+                    const u32 incoming = depth_value(z);
+                    const u32 stored = depth_value(cell ? ReadBe16(cell) : bus_.Read16(za));
                     // Compare represented reciprocal depths. A larger 1/W
                     // is closer, so it uses the DBZCNTL "smaller Z" bits.
                     const u32 shift = incoming > stored ? 0U : incoming == stored ? 2U : 4U;
                     if (depth_write && ((depth_control >> (shift + 1U)) & 1U) != 0) {
-                        if (depth_dma_write) bus_.DmaWrite(addr, 2);
-                        bus_.Write16(addr, z);
+                        if (cell) {
+                            WriteBe16(cell, z);
+                            direct_writes += depth_dma_write ? 2U : 1U;
+                        } else {
+                            if (depth_dma_write) bus_.DmaWrite(za, 2);
+                            bus_.Write16(za, z);
+                        }
                     }
                     if (depth_test && ((depth_control >> shift) & 1U) == 0)
                         continue;
                 }
             }
-            const u32 pixel = static_cast<u32>(y) * color_stride + static_cast<u32>(x);
-            const u32 addr = fast_addresses
-                                 ? color_row + static_cast<u32>(x) * color_bytes
-                                 : color_base + pixel * color_bytes;
             Color src{};
-            if ((user & 0x20U) != 0) {
-                const int sx = x + source_x, sy = y + source_y;
+            if (source_enabled) {
+                const int sx = x + source_x;
                 if (sx >= 0 && sy >= 0) {
-                    const u32 sp = static_cast<u32>(sy) * source_stride + static_cast<u32>(sx);
-                    u32 sa = fast_addresses
-                                 ? source_row + static_cast<u32>(x) * source_bytes
-                                 : source_base + sp * source_bytes;
-                    // Portfolio's first-silicon workaround adds 16 MiB to DB source DMA
-                    // addresses.
-                    if (!source_row_resolved && (sa & 0x01000000U) != 0 &&
-                        !bus_.SdramPointer(sa, source_32bpp ? 4U : 2U) &&
-                        bus_.SdramPointer(sa & ~0x01000000U, source_32bpp ? 4U : 2U))
-                        sa &= ~0x01000000U;
-                    if (source_dma_read) bus_.DmaRead(sa, source_32bpp ? 4U : 2U);
-                    src = source_32bpp ? Unpack(bus_.Read32(sa)) : Unpack16(bus_.Read16(sa));
+                    if (direct) {
+                        const u8* cell =
+                            source_span.data + static_cast<u32>(x - source_first_x) * source_bytes;
+                        src = source_32bpp ? Unpack(ReadBe32(cell)) : Unpack16(ReadBe16(cell));
+                    } else {
+                        u32 sa = fast_addresses
+                                     ? source_row + static_cast<u32>(x) * source_bytes
+                                     : source_base + (static_cast<u32>(sy) * source_stride +
+                                                      static_cast<u32>(sx)) * source_bytes;
+                        if (!source_span.data && (sa & source_mirror) != 0 &&
+                            !bus_.SdramPointer(sa, source_bytes) &&
+                            bus_.SdramPointer(sa - source_mirror, source_bytes))
+                            sa -= source_mirror;
+                        if (source_dma_read) bus_.DmaRead(sa, source_bytes);
+                        src = source_32bpp ? Unpack(bus_.Read32(sa)) : Unpack16(bus_.Read16(sa));
+                    }
                 }
             }
             // DBSRCALPHACNTL independently clamps zero, fractional and one
@@ -610,14 +662,14 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 out[3] = kUnit255[(alpha_constant >> (ssb ? 0U : 16U)) & 255U];
             } else
                 out[3] = alpha_select == 2U ? src[3] : alpha_select == 3U ? out[0] : texture_alpha;
-            if (color_dma_write) bus_.DmaWrite(addr, color_32bpp ? 4U : 2U);
+            if (!color_cell && color_dma_write) bus_.DmaWrite(addr, color_bytes);
             if (color_32bpp) {
                 u32 val;
                 if (color_mask == 15U) {
                     val = (Byte(out[0]) << 16U) | (Byte(out[1]) << 8U) | Byte(out[2]) |
                           ((static_cast<u32>(Unit(out[3]) * 127.0F) | (dsb ? 128U : 0U)) << 24U);
                 } else {
-                    val = bus_.Read32(addr);
+                    val = color_cell ? ReadBe32(color_cell) : bus_.Read32(addr);
                     for (u32 ch = 0; ch < 4; ++ch) {
                         const u32 bit = ch == 3 ? 8U : 4U >> ch,
                                   shift = ch == 3 ? 24U : 16U - ch * 8U;
@@ -629,7 +681,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                                    << shift);
                     }
                 }
-                bus_.Write32(addr, val);
+                write_color(color_cell, addr, val);
                 if (flat_fill) {
                     flat_pixel = val;
                     flat_pixel_ready = true;
@@ -640,7 +692,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                     val = ((Byte(out[0]) >> 3U) << 10U) | ((Byte(out[1]) >> 3U) << 5U) |
                           (Byte(out[2]) >> 3U) | (dsb ? 0x8000U : 0U);
                 } else {
-                    val = bus_.Read16(addr);
+                    val = color_cell ? ReadBe16(color_cell) : bus_.Read16(addr);
                     for (u32 ch = 0; ch < 3; ++ch)
                         if ((color_mask & (4U >> ch)) != 0) {
                             const u32 shift = 10U - ch * 5U;
@@ -650,7 +702,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                         val = (val & 0x7fffU) | (dsb ? 0x8000U : 0U);
                     }
                 }
-                bus_.Write16(addr, static_cast<u16>(val));
+                write_color(color_cell, addr, val);
                 if (flat_fill) {
                     flat_pixel = val;
                     flat_pixel_ready = true;
@@ -658,6 +710,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             }
             status_flags |= 1;
         }
+        bus_.RecordSdramWrites(direct_writes);
     }
     Reg(0x8010) |= status_flags;
     Reg(0x24) |= interrupt_flags;

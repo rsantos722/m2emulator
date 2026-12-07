@@ -1103,6 +1103,8 @@ int main() {
         DualCacheFixture dual;
         dual.slave.MutableState().hid0 = kHidDce;
         DualCacheFixture::Store(dual.slave, dual.bus, data, 0x11223344);
+        CHECK(dual.bus.DmaSnoopNeeded(data, 4, false));
+        CHECK(dual.bus.Read32(data) == 0); // The probe leaves the slave's dirty line alone.
         CHECK(DualCacheFixture::Load(dual.master, dual.bus, data) == 0x11223344);
         DualCacheFixture::Store(dual.slave, dual.bus, data + 4, 0x55667788);
         dual.master.MutableState().hid0 |= kWimgI;
@@ -1117,11 +1119,16 @@ int main() {
         const u32 edge = mem::kSdramBase + mem::kSdram8MiB - 32;
         for (u32 line : {data, data + 32, edge}) cache.Store(line, line);
         const auto generation = cache.bus.WriteGeneration();
+        CHECK(!cache.bus.DmaSnoopNeeded(data, 0, true));
+        CHECK(!cache.bus.DmaSnoopNeeded(data - 2, 2, true));
+        CHECK(cache.bus.DmaSnoopNeeded(data + 31, 2, false));
         cache.bus.DmaWrite(data, 0);
         cache.bus.DmaRead(data, 0);
         CHECK(cache.bus.WriteGeneration() == generation && cache.bus.Read32(data) == 0);
         cache.bus.DmaRead(data + 1, 32);
         CHECK(cache.bus.Read32(data) == data && cache.bus.Read32(data + 32) == data + 32);
+        CHECK(!cache.bus.DmaSnoopNeeded(data + 31, 2, false));
+        CHECK(cache.bus.DmaSnoopNeeded(data + 31, 2, true)); // Clean but still resident.
         cache.bus.DmaWrite(edge + 31, 2); // partial overlap at end of installed RAM
         CHECK(cache.bus.Read32(edge) == edge);
         cache.Store(data, 0x55);
@@ -1131,6 +1138,7 @@ int main() {
         CHECK(cache.bus.Read32(data) == 0x55);
         cache.Store(data, 0x66);
         cache.s().hid0 = 0;
+        CHECK(!cache.bus.DmaSnoopNeeded(data, 4, true));
         cache.bus.DmaWrite(data, 4);
         CHECK(cache.bus.Read32(data) == 0x55);
         cache.s().hid0 = kHidDce;

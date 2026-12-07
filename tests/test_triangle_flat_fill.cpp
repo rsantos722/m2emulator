@@ -24,6 +24,7 @@ struct Draw {
     bool wide = true, textured = false, varying = false, stats = true;
     bool varying_w = false, varying_uv = false, alternate_zero = false, alias_source = false;
     bool source_wide = false;
+    bool inert_snooper = false;
     unsigned varying_component = 0;
     bool address_case = false;
     u32 ram_size = 1024U * 1024U;
@@ -49,7 +50,13 @@ struct Event {
 struct Snooper : CacheSnooper {
     AddressBus& bus;
     std::vector<Event> events;
-    explicit Snooper(AddressBus& b) : bus(b) {}
+    bool inert;
+    mutable unsigned probes = 0;
+    Snooper(AddressBus& b, bool inert_) : bus(b), inert(inert_) {}
+    bool DmaSnoopNeeded(PhysAddr, u32, bool) const override {
+        ++probes;
+        return !inert;
+    }
     void SnoopInvalidate(PhysAddr, u32) override {}
     void SnoopDmaWrite(PhysAddr addr, u32 size) override {
         events.push_back({addr, size, size == 2 ? bus.Read16(addr) : bus.Read32(addr), true});
@@ -63,6 +70,7 @@ struct Result {
     std::vector<Event> dma;
     std::vector<std::array<u64, 3>> interrupts;
     u64 cycles = 0, writes = 0;
+    unsigned snoop_probes = 0;
     u64 triangles_after_reset = 0, triangles_after_clear = 0;
     u32 status = 0, destination_status = 0, read_pointer = 0;
     TriangleEngine::RasterStats stats;
@@ -72,7 +80,7 @@ Result Render(const Draw& draw, bool fast) {
     AddressBus bus;
     bus.ConfigureRam(draw.ram_size);
     TriangleEngine te(bus);
-    Snooper snooper(bus);
+    Snooper snooper(bus, draw.inert_snooper);
     bus.AttachCacheSnooper(CpuId::Master, &snooper);
     te.SetRasterFastPathEnabled(fast);
     te.SetRasterStatsEnabled(draw.stats);
@@ -169,6 +177,7 @@ Result Render(const Draw& draw, bool fast) {
     const auto* begin = bus.SdramPointer(snapshot_base, snapshot_size);
     result.memory.assign(begin, begin + snapshot_size);
     result.dma = std::move(snooper.events);
+    result.snoop_probes = snooper.probes;
     result.status = te.Read32(0x24);
     result.destination_status = te.Read32(0x8010);
     result.read_pointer = te.InstructionReadPointer();
@@ -456,6 +465,29 @@ int main() {
     CHECK((ReadBe32(copied.memory.data() + at) & 0xffffffU) ==
           (ReadBe32(copied.memory.data() + 0x1000U + at) & 0xffffffU));
     CHECK(ReadBe32(copied.memory.data() + at) != ReadBe32(copied.memory.data() + at + 4U));
+
+    // Direct SDRAM access must keep depth, source and masked color order,
+    // even with overlapping buffers, unaligned pixels and a mirrored source.
+    // The probes scale with scanlines while the reference snoops each pixel.
+    for (const bool wide : {false, true}) {
+        Draw d = copy;
+        d.wide = wide;
+        d.color_base = kFb + 1;
+        d.source_base = d.color_base + 0x01000000U;
+        d.source_origin = 0x0fff0000U;
+        d.depth_origin = 0x0ffe0001U;
+        d.depth_size = 0x000e000fU;
+        d.dma = 15;
+        d.user = 0x6e7;
+        d.inert_snooper = true;
+        const auto reference = Render(d, false), fast = Render(d, true);
+        CHECK(fast.memory == reference.memory);
+        CHECK(fast.writes == reference.writes && fast.cycles == reference.cycles);
+        CHECK(fast.interrupts == reference.interrupts);
+        CHECK(fast.destination_status == reference.destination_status);
+        CHECK(fast.dma.empty() && reference.dma.size() > 16U * 3U);
+        CHECK(fast.snoop_probes > 0 && fast.snoop_probes <= 16U * 3U);
+    }
 
     // Address arithmetic must retain unsigned wrap and signed offsets, even
     // across the source workaround bank and RAM boundaries. Compare every

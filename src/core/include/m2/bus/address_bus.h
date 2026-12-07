@@ -33,6 +33,10 @@ public:
     /// the device observes the latest CPU stores; the block may stay resident
     /// and clean.
     virtual void SnoopDmaRead(PhysAddr address, u32 size) = 0;
+
+    /// Whether a DMA snoop can write back or invalidate a cache block.
+    /// Snoopers without a side-effect-free probe retain the normal DMA path.
+    [[nodiscard]] virtual bool DmaSnoopNeeded(PhysAddr, u32, bool) const { return true; }
 };
 
 /// Physical 32-bit big-endian PowerBus address router for the M2 architecture.
@@ -89,6 +93,14 @@ public:
     /// A DMA master is about to read `size` bytes from system memory. Snoop the
     /// transfer so every processor cache writes modified data back first.
     void DmaRead(PhysAddr address, u32 size);
+
+    /// Probe a range without flushing or invalidating anything. An atomic
+    /// SDRAM transfer can omit per-access snoops if every cache returns false.
+    [[nodiscard]] bool DmaSnoopNeeded(PhysAddr address, u32 size, bool write) const;
+
+    /// Account for direct SDRAM writes and their DMA notifications. The
+    /// reservation generation must be current before the next CPU access.
+    void RecordSdramWrites(u32 count) noexcept { write_generation_ += count; }
 
     u8 Read8(PhysAddr addr, CpuId requester = CpuId::Master);
     u16 Read16(PhysAddr addr, CpuId requester = CpuId::Master);

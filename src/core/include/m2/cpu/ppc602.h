@@ -127,8 +127,13 @@ class Ppc602 : public CacheSnooper {
     void SnoopDmaWrite(PhysAddr address, u32 size) override;
     /// PowerBus DMA read snoop: push modified data back to memory.
     void SnoopDmaRead(PhysAddr address, u32 size) override;
+    [[nodiscard]] bool DmaSnoopNeeded(PhysAddr address, u32 size, bool write) const override;
 
   private:
+    // Accept both const and mutable cache sets so the probe and snoop visit
+    // the same lines without updating the cache's replacement state.
+    template <typename Sets, typename Visit>
+    static bool VisitSnoopLines(Sets& sets, PhysAddr address, u32 size, Visit visit);
     void SnoopDataCache(PhysAddr address, u32 size, bool invalidate);
     struct InstructionBlock {
         std::array<u32, 8> words{};

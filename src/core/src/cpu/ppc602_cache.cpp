@@ -71,31 +71,50 @@ void Ppc602::SnoopDmaRead(PhysAddr address, u32 size) {
     SnoopDataCache(address, size, false);
 }
 
+template <typename Sets, typename Visit>
+bool Ppc602::VisitSnoopLines(Sets& sets, PhysAddr address, u32 size, Visit visit) {
+    const u64 first = address & ~(kCacheLineBytes - 1U);
+    const u64 end = std::min(u64{address} + size, u64{1} << 32U);
+    const auto visit_set = [&](auto& set) {
+        for (auto& line : set.ways) {
+            if (line.valid && line.tag >= first && line.tag < end && visit(line))
+                return true;
+        }
+        return false;
+    };
+    // Short transfers visit only their sets. Large DMA transfers inspect the
+    // 128 resident tags once, rather than walking megabytes of empty addresses.
+    if (end - first < kDataCacheSets * kCacheLineBytes) {
+        for (u64 tag = first; tag < end; tag += kCacheLineBytes) {
+            if (visit_set(sets[DataCacheSetIndex(static_cast<u32>(tag))]))
+                return true;
+        }
+    } else {
+        for (auto& set : sets) {
+            if (visit_set(set))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool Ppc602::DmaSnoopNeeded(PhysAddr address, u32 size, bool write) const {
+    return (state_.hid0 & kDataCacheEnable) != 0 && size != 0 &&
+           VisitSnoopLines(data_cache_, address, size,
+                           [write](const DataCacheLine& line) { return write || line.dirty; });
+}
+
 void Ppc602::SnoopDataCache(PhysAddr address, u32 size, bool invalidate) {
     // GBL controls snooping, not the M attribute of the access that filled a
     // line. Disabling DCE suppresses snooping even for resident dirty lines.
     if ((state_.hid0 & kDataCacheEnable) == 0 || size == 0)
         return;
-    const u64 first = address & ~(kCacheLineBytes - 1U);
-    const u64 end = std::min(u64{address} + size, u64{1} << 32U);
-    const auto snoop_set = [&](DataCacheSet &set) {
-        for (auto &line : set.ways) {
-            if (!line.valid || line.tag < first || line.tag >= end)
-                continue;
-            WriteBackDataCacheLine(line);
-            if (invalidate)
-                line.valid = false;
-        }
-    };
-    // Short transfers visit only their sets. Large DMA transfers inspect the
-    // 128 resident tags once, rather than walking megabytes of empty addresses.
-    if (end - first < kDataCacheSets * kCacheLineBytes) {
-        for (u64 tag = first; tag < end; tag += kCacheLineBytes)
-            snoop_set(data_cache_[DataCacheSetIndex(static_cast<u32>(tag))]);
-    } else {
-        for (auto &set : data_cache_)
-            snoop_set(set);
-    }
+    VisitSnoopLines(data_cache_, address, size, [&](DataCacheLine& line) {
+        WriteBackDataCacheLine(line);
+        if (invalidate)
+            line.valid = false;
+        return false;
+    });
 }
 
 void Ppc602::ExecuteCacheBlockOperation(u32 ea, bool write_back, bool invalidate) {

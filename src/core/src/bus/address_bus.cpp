@@ -72,6 +72,14 @@ void AddressBus::DmaRead(PhysAddr address, u32 size) {
     }
 }
 
+bool AddressBus::DmaSnoopNeeded(PhysAddr address, u32 size, bool write) const {
+    for (const CacheSnooper* snooper : snoopers_) {
+        if (snooper != nullptr && snooper->DmaSnoopNeeded(address, size, write))
+            return true;
+    }
+    return false;
+}
+
 void AddressBus::ConfigureRam(u32 ram_size_bytes) {
     sdram_.assign(ram_size_bytes, 0);
 }
