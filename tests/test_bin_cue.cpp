@@ -58,6 +58,53 @@ int main() {
     CHECK(disc->ReadRawSector(6, raw) && raw == music);
     std::array<u8, DiscImage::kSectorSize> cooked{};
     CHECK(disc->ReadSector(1, cooked) && cooked[0] == 16 && cooked.back() == 15);
+
+    {
+        // ISO data track plus WAVE audio, as in redump-style "GQ639" sets.
+        std::array<u8, DiscImage::kSectorSize> iso_sector{};
+        iso_sector.fill(0x42);
+        {
+            std::ofstream iso(root / "Data.iso", std::ios::binary);
+            for (int i = 0; i < 3; ++i)
+                CHECK(iso.write(reinterpret_cast<const char*>(iso_sector.data()), static_cast<std::streamsize>(iso_sector.size())));
+        }
+        {
+            // An extra LIST chunk before "data" and a partial tail frame.
+            const auto le = [](std::ofstream& out, u32 value, int bytes) {
+                for (int i = 0; i < bytes; ++i) out.put(static_cast<char>((value >> (8 * i)) & 0xffU));
+            };
+            const u32 pcm = 2 * DiscImage::kRawSectorSize + 100;
+            std::ofstream wav(root / "Song.wav", std::ios::binary);
+            wav << "RIFF"; le(wav, 4 + 24 + 12 + 8 + pcm, 4); wav << "WAVE";
+            wav << "fmt "; le(wav, 16, 4); le(wav, 1, 2); le(wav, 2, 2); le(wav, 44100, 4); le(wav, 176400, 4); le(wav, 4, 2); le(wav, 16, 2);
+            wav << "LIST"; le(wav, 3, 4); wav << "abc"; wav.put(0);
+            wav << "data"; le(wav, pcm, 4);
+            for (int i = 0; i < 2; ++i)
+                CHECK(wav.write(reinterpret_cast<const char*>(music.data()), static_cast<std::streamsize>(music.size())));
+            for (u32 i = 0; i < 100; ++i) wav.put(0);
+            CHECK(wav.good());
+        }
+        const auto mixed = root / "Mixed.cue";
+        {
+            std::ofstream cue(mixed);
+            cue << "FILE \"Data.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n"
+                   "FILE \"Song.wav\" WAVE\n  TRACK 02 AUDIO\n    PREGAP 00:00:01\n    INDEX 01 00:00:00\n";
+        }
+        DiscImage iso_disc;
+        CHECK(iso_disc.Load(mixed, error));
+        CHECK(iso_disc.SectorCount() == 3 + 1 + 2 && iso_disc.Tracks().size() == 2);
+        CHECK(iso_disc.Tracks()[1].pregap_lba == 3 && iso_disc.Tracks()[1].index_lba == 4);
+        CHECK(iso_disc.ReadSector(2, cooked) && cooked == iso_sector);
+        CHECK(iso_disc.ReadRawSector(1, raw) && raw[15] == 1 && raw[16] == 0x42);  // Synthesized Mode 1 header.
+        CHECK(iso_disc.ReadRawSector(5, raw) && raw == music);
+        std::array<i16, DiscImage::kAudioFramesPerSector * 2> pcm_out{};
+        CHECK(iso_disc.ReadAudioSector(4, pcm_out) && pcm_out[0] == 1000 && pcm_out[1] == -2000);
+        {
+            std::ofstream cue(mixed);
+            cue << "FILE \"Song.wav\" WAVE\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
+        }
+        CHECK(!iso_disc.Load(mixed, error));  // WAVE files hold audio only.
+    }
     CHECK(!disc->ReadSector(4, cooked));
     std::array<i16, DiscImage::kAudioFramesPerSector * 2> pcm{};
     CHECK(disc->ReadAudioSector(4, pcm) && pcm[0] == 1000 && pcm[1] == -2000);

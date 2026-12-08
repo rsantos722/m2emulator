@@ -4,7 +4,9 @@ namespace m2::frontend {
 struct SoftwareEntry {
     // Exact fingerprint matches independently; otherwise volume_labels and arcade_sets are ANDed (alternatives within one key are OR).
     std::vector<std::string> volume_labels, arcade_sets, fingerprints;
-    std::string title, region, notes, arcade_rom_set, boot_rom_set, required_media;
+    // nvram_set names the MAME set whose factory EEPROM/timekeeper belongs to
+    // this exact disc version; empty when MAME ships no defaults for it.
+    std::string title, region, notes, arcade_rom_set, boot_rom_set, nvram_set, required_media;
     LaunchConfigOverrides recommended;
 };
 class SoftwareDatabase {
@@ -20,6 +22,7 @@ SoftwareDatabase LoadSoftwareDatabase(const std::filesystem::path& config_dir = 
                                     const std::filesystem::path& executable_dir = {});
 // Search the media location and library folders for a
 // complete boot ROM. A donor set is accepted when a title-specific set is incomplete.
+std::filesystem::path FindKonamiNvramSet(const GlobalSettings&, const MediaFingerprint&, const std::string& set);
 std::filesystem::path FindKonamiBootRom(const GlobalSettings&, const MediaFingerprint&,
                                         const std::string& set, const std::string& donor = {});
 LaunchConfig ResolveMediaLaunchConfig(const GlobalSettings&, const MediaFingerprint&,

@@ -37,7 +37,8 @@
       "arcade_set": [
         "polystar"
       ],
-      "arcade_rom_set": "polystar"
+      "arcade_rom_set": "polystar",
+      "nvram_set": "polystar"
     },
     {
       "title": "Tobe! Polystars (JAA)",
@@ -51,7 +52,8 @@
         "Tobe! Polystars JAA",
         "623jaa02"
       ],
-      "arcade_rom_set": "polystar"
+      "arcade_rom_set": "polystar",
+      "nvram_set": "polystar"
     },
     {
       "title": "Tobe! Polystars (poly-wip4 prototype)",
@@ -75,7 +77,8 @@
       "arcade_set": [
         "btltryst"
       ],
-      "arcade_rom_set": "btltryst"
+      "arcade_rom_set": "btltryst",
+      "nvram_set": "btltryst"
     },
     {
       "title": "Battle Tryst (btltrysta ROM Set)",
@@ -88,7 +91,8 @@
       "arcade_set": [
         "btltrysta"
       ],
-      "arcade_rom_set": "btltryst"
+      "arcade_rom_set": "btltryst",
+      "nvram_set": "btltrysta"
     },
     {
       "title": "Battle Tryst (JAC)",
@@ -102,7 +106,8 @@
         "Battle Tryst JAC",
         "636jac02"
       ],
-      "arcade_rom_set": "btltryst"
+      "arcade_rom_set": "btltryst",
+      "nvram_set": "btltryst"
     },
     {
       "title": "Battle Tryst (JAA)",
@@ -116,7 +121,8 @@
         "Battle Tryst JAA",
         "636jaa02"
       ],
-      "arcade_rom_set": "btltryst"
+      "arcade_rom_set": "btltryst",
+      "nvram_set": "btltrysta"
     },
     {
       "title": "Battle Tryst (AAA)",
@@ -156,7 +162,8 @@
       "arcade_set": [
         "heatof11"
       ],
-      "arcade_rom_set": "heatof11"
+      "arcade_rom_set": "heatof11",
+      "nvram_set": "heatof11"
     },
     {
       "title": "Heat of Eleven '98 (EAA)",
@@ -172,7 +179,8 @@
         "Heat of Eleven '98 EAA",
         "703eaa02"
       ],
-      "arcade_rom_set": "heatof11"
+      "arcade_rom_set": "heatof11",
+      "nvram_set": "heatof11"
     },
     {
       "title": "World Soccer Championship (JAA)",
@@ -200,7 +208,8 @@
       "arcade_set": [
         "totlvice"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice"
     },
     {
       "title": "Total Vice (totlvicd ROM Set)",
@@ -266,7 +275,8 @@
         "Total Vice EBA",
         "639eba01"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice"
     },
     {
       "title": "Total Vice (EAC)",
@@ -308,7 +318,8 @@
       },
       "arcade_set": [
         "Total Vice JAD",
-        "639jad01"
+        "639jad01",
+        "GQ639_1997_JAD"
       ],
       "arcade_rom_set": "totlvice"
     },
@@ -353,7 +364,8 @@
       },
       "arcade_set": [
         "Total Vice UAC",
-        "639uac01"
+        "639uac01",
+        "GQ639_1997_UAC"
       ],
       "arcade_rom_set": "totlvice"
     },
@@ -368,7 +380,8 @@
       "arcade_set": [
         "evilngt"
       ],
-      "arcade_rom_set": "evilngt"
+      "arcade_rom_set": "evilngt",
+      "nvram_set": "evilngt"
     },
     {
       "title": "Evil Night (UBA)",
@@ -383,6 +396,7 @@
         "810uba02"
       ],
       "arcade_rom_set": "evilngt",
+      "nvram_set": "evilngt",
       "boot_rom_set": "btltryst"
     },
     {
@@ -411,7 +425,8 @@
       "arcade_set": [
         "hellngt"
       ],
-      "arcade_rom_set": "hellngt"
+      "arcade_rom_set": "hellngt",
+      "nvram_set": "hellngt"
     },
     {
       "title": "Hell Night (EAA)",
@@ -427,6 +442,7 @@
         "810eaa02"
       ],
       "arcade_rom_set": "hellngt",
+      "nvram_set": "hellngt",
       "boot_rom_set": "btltryst"
     },
     {

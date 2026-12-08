@@ -164,6 +164,33 @@ int main() {
     SoftwareEntry hell_entry;hell_entry.title="Hell";hell_entry.arcade_rom_set="hellngt";hell_entry.boot_rom_set="btltryst";hell_entry.recommended.preset=HardwarePreset::KonamiArcade;
     GlobalSettings partial_global;partial_global.library_dirs={partial.string()};
     CHECK(ResolveMediaLaunchConfig(partial_global,hell,&hell_entry).boot_rom==(partial/"btltryst.zip").string());
+    {
+        // NVRAM defaults come from the set named by nvram_set, by MAME member name and size.
+        const auto sets=dir/"nvsets";std::filesystem::create_directory(sets);
+        Write(sets/"btltrysta.zip",Zip({{"m48t58y",Bytes(8192,0x44),true},{"93c46.7k",Bytes(64,0),false}}));
+        Write(sets/"heatof11.zip",Zip({{"636a01.8q",Bytes(2*1024*1024,0x5a),true},{"93c46.7k",Bytes(128,0x55),false},{"dallas.5e",Bytes(8192,0x66),true}}));
+        Write(sets/"hellngt.zip",Zip({{"m48t58y.u1",Bytes(4096,0),false}}));
+        Bytes eeprom,timekeeper;
+        CHECK(LoadKonamiNvramDefaults(sets/"heatof11.zip",eeprom,timekeeper) && eeprom==Bytes(128,0x55) && timekeeper==Bytes(8192,0x66));
+        CHECK(LoadKonamiNvramDefaults(sets/"btltrysta.zip",eeprom,timekeeper) && eeprom.empty() && timekeeper==Bytes(8192,0x44));
+        CHECK(LoadKonamiNvramDefaults(sets/"hellngt.zip",eeprom,timekeeper) && eeprom.empty() && timekeeper.empty());
+        CHECK(!LoadKonamiNvramDefaults(sets/"missing.zip",eeprom,timekeeper));
+        GlobalSettings nv;nv.library_dirs={sets.string()};
+        MediaFingerprint jaa;jaa.path=dir/"elsewhere"/"Battle Tryst JAA.cue";
+        SoftwareEntry jaa_entry;jaa_entry.title="JAA";jaa_entry.arcade_rom_set="btltryst";jaa_entry.nvram_set="btltrysta";jaa_entry.recommended.preset=HardwarePreset::KonamiArcade;
+        CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_defaults==(sets/"btltrysta.zip").string());
+        jaa_entry.nvram_set.clear();
+        CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_defaults.empty());  // No MAME defaults: start blank.
+        MediaFingerprint heat_zip;heat_zip.path=sets/"heatof11.zip";heat_zip.media_kind=MediaKind::ArcadeZip;
+        SoftwareEntry heat_set;heat_set.title="Heat Set";heat_set.nvram_set="heatof11";
+        CHECK(ResolveMediaLaunchConfig({},heat_zip,&heat_set).nvram_defaults==heat_zip.path.string());
+    }
+    // Launching a partial set directly boots from a donor instead of itself.
+    MediaFingerprint hell_zip;hell_zip.path=partial/"hellngt.zip";hell_zip.media_kind=MediaKind::ArcadeZip;
+    SoftwareEntry hell_set;hell_set.title="Hell Set";hell_set.arcade_rom_set="hellngt";hell_set.recommended.preset=HardwarePreset::KonamiArcade;
+    CHECK(ResolveMediaLaunchConfig(partial_global,hell_zip,&hell_set).boot_rom==(partial/"btltryst.zip").string());
+    MediaFingerprint tryst_zip;tryst_zip.path=partial/"btltryst.zip";tryst_zip.media_kind=MediaKind::ArcadeZip;
+    CHECK(ResolveMediaLaunchConfig({},tryst_zip,nullptr).boot_rom==tryst_zip.path.string());
     MediaFingerprint poly;poly.path=partial/"Tobe Polystars JAA.chd";
     SoftwareEntry poly_entry;poly_entry.title="Poly";poly_entry.arcade_rom_set="polystar";poly_entry.recommended.preset=HardwarePreset::KonamiArcade;
     CHECK(ResolveMediaLaunchConfig(partial_global,poly,&poly_entry).boot_rom==(partial/"totlvice.zip").string());

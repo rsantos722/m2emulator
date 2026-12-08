@@ -34,5 +34,42 @@ int main(int argc,char** argv) {
         c.nvram_path="explicit";c.eeprom_path="explicit";c.sram_path="explicit";ApplyIsolatedSavePaths(c,dir,id,true);CHECK(c.nvram_path=="explicit"&&c.eeprom_path=="explicit"&&c.sram_path=="explicit");
     }
     CHECK(FingerprintMedia(dir).media_kind==MediaKind::Folder);
+    {
+        // DevKit /remote roots, SDK .image discs, and CUE-referenced ISO tracks.
+        const auto scan=dir/"scan";
+        std::filesystem::create_directories(scan/"remote"/"System.m2"/"Boot");
+        std::filesystem::create_directories(scan/"remote"/"Examples");
+        std::filesystem::create_directories(scan/"plain");
+        std::filesystem::create_directories(scan/"disc");
+        const auto put=[](const std::filesystem::path& p,const std::string& data){std::ofstream f(p,std::ios::binary);f<<data;};
+        put(scan/"remote"/"System.m2"/"Boot"/"kernel","k");
+        put(scan/"remote"/"Examples"/"inner.iso",image);
+        put(scan/"plain"/"notes.txt","x");
+        put(scan/"sdk.image",image);
+        put(scan/"disc"/"Game_T01.ISO",image);put(scan/"disc"/"Game_T02.wav","RIFF");
+        put(scan/"disc"/"Game.cue","FILE \"Game_T01.ISO\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n"
+                                   "FILE \"Game_T02.wav\" WAVE\n TRACK 02 AUDIO\n INDEX 01 00:00:00\n");
+        const auto found=ScanLibraryDirectories({scan.string()});
+        CHECK(found.size()==3);
+        CHECK(found[0].path.filename()=="Game.cue" && found[0].media_kind==MediaKind::Disc);
+        CHECK(found[1].path.filename()=="remote" && found[1].media_kind==MediaKind::Folder);
+        CHECK(found[2].path.filename()=="sdk.image" && found[2].media_kind==MediaKind::Disc && found[2].display_name=="TITLE");
+    }
+    {
+        MediaFingerprint gmc;gmc.fingerprint="f00d";gmc.volume_label="GMC";
+        CHECK(HardDiskKey(gmc)=="GMC");
+        gmc.volume_label="CD-ROM";CHECK(HardDiskKey(gmc)=="f00d");
+        gmc.volume_label="";CHECK(HardDiskKey(gmc)=="f00d");
+        gmc.volume_label="A B/C";CHECK(HardDiskKey(gmc)=="A_B_C");
+        LaunchConfig c;
+        CHECK(ProvideHardDisk(c,dir/"saves","GMC",error));
+        const auto disk=dir/"saves"/"hard_disks"/"GMC.img";
+        CHECK(c.hard_disk_path==disk.string() && std::filesystem::file_size(disk)==64U*1024U*1024U);
+        {std::ofstream f(disk,std::ios::binary|std::ios::in);f.put('Z');}
+        LaunchConfig again;CHECK(ProvideHardDisk(again,dir/"saves","GMC",error));
+        {std::ifstream f(disk,std::ios::binary);CHECK(f.get()=='Z');}  // An existing disk is never recreated.
+        c.hard_disk_path="explicit.img";CHECK(ProvideHardDisk(c,dir/"saves","GMC",error)&&c.hard_disk_path=="explicit.img");
+        LaunchConfig bad;CHECK(!ProvideHardDisk(bad,dir/"saves","../escape",error)&&bad.hard_disk_path.empty());
+    }
     return 0;
 }

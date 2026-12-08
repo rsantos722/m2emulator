@@ -111,12 +111,14 @@ private:
     frontend::InputBindings InheritedInputBindings() const;
     bool SaveTitle();
     frontend::LaunchConfigOverrides StoredOverrides(bool sparse = true) const;
+    bool ProvideHardDisk();
 
     std::vector<std::string> generated_paths_;
     std::string title_id_, profile_name_, profile_id_, media_display_name_;
     bool custom_ = false;
     bool confirm_close_ = false;
     std::optional<frontend::SoftwareEntry> advisory_;
+    std::string hard_disk_key_;
     frontend::LaunchConfig recommended_;
     frontend::LaunchConfigOverrides pending_overrides_;
     std::filesystem::path settings_;

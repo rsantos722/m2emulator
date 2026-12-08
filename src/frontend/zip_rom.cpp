@@ -128,4 +128,15 @@ bool LoadBootRomAsset(const std::filesystem::path& path, Bytes& boot, Bytes& ymz
         boot=selected->bytes; return true;
     } catch (const std::exception& e) { boot.clear(); ymz.clear(); error=e.what(); return false; }
 }
+bool LoadKonamiNvramDefaults(const std::filesystem::path& path,std::vector<std::uint8_t>& eeprom,std::vector<std::uint8_t>& timekeeper) {
+    eeprom.clear(); timekeeper.clear();
+    try {
+        for (const auto& m : ReadZip(path)) {
+            // MAME member names: 93c46.7k; m48t58, m48t58y, m48t58y.9n, dallas.5e.
+            if (m.name.find("93c46")!=std::string::npos && m.bytes.size()==128) eeprom=m.bytes;
+            else if ((m.name.find("m48t58")!=std::string::npos || m.name=="dallas.5e") && m.bytes.size()==8192) timekeeper=m.bytes;
+        }
+        return true;
+    } catch (const std::exception&) { eeprom.clear(); timekeeper.clear(); return false; }
+}
 }

@@ -63,6 +63,9 @@ public:
     std::filesystem::path nvram_path;
     std::filesystem::path sram_disk_path;
     std::filesystem::path eeprom_path, timekeeper_path;
+    // Factory images from the title's MAME set. They seed a save that is
+    // missing or still blank; an existing save the game has written always wins.
+    std::vector<m2::u8> eeprom_default, timekeeper_default;
 
     bool Load(Machine& machine) {
         auto& storage = machine.SystemCde().Microslot();
@@ -102,8 +105,8 @@ public:
                 return false;
             }
         }
-        return LoadArcade(machine.Board(), ArcadeMemory::Eeprom, eeprom_path, eeprom_) &&
-               LoadArcade(machine.Board(), ArcadeMemory::Timekeeper, timekeeper_path, timekeeper_);
+        return LoadArcade(machine.Board(), ArcadeMemory::Eeprom, eeprom_path, eeprom_default, eeprom_) &&
+               LoadArcade(machine.Board(), ArcadeMemory::Timekeeper, timekeeper_path, timekeeper_default, timekeeper_);
     }
 
     bool Save(Machine& machine) const {
@@ -136,8 +139,16 @@ private:
         std::vector<u8> initial;
         bool exists = false;
     };
+    // An erased 93C46 reads 0xFF; a fresh M48T58 is zero outside its clock
+    // registers (0x1FF8-0x1FFF), which tick even when nothing was saved.
+    static bool IsBlank(ArcadeMemory kind, std::span<const u8> image) {
+        if (kind == ArcadeMemory::Eeprom)
+            return std::all_of(image.begin(), image.end(), [](u8 b) { return b == 0xff; });
+        const auto data = image.first(std::min<std::size_t>(image.size(), 0x1ff8U));
+        return std::all_of(data.begin(), data.end(), [](u8 b) { return b == 0; });
+    }
     static bool LoadArcade(BoardExpansion& board, ArcadeMemory kind, const std::filesystem::path& path,
-                           ArcadeBacking& backing) {
+                           const std::vector<u8>& seed, ArcadeBacking& backing) {
         if (path.empty()) return true;
         const auto factory = board.ArcadeMemoryImage(kind);
         if (factory.empty()) {
@@ -145,7 +156,12 @@ private:
             return false;
         }
         backing.initial.assign(factory.begin(), factory.end());
-        if (!LoadBacking(path, backing.initial, backing.exists) || !board.LoadArcadeMemory(kind, backing.initial)) {
+        const bool loaded = LoadBacking(path, backing.initial, backing.exists);
+        if (loaded && seed.size() == backing.initial.size() && IsBlank(kind, backing.initial)) {
+            backing.initial = seed;
+            backing.exists = false;  // Persist the seeded image on the next save.
+        }
+        if (!loaded || !board.LoadArcadeMemory(kind, backing.initial)) {
             std::cerr << "Invalid " << factory.size() << "-byte arcade memory image: " << path << '\n';
             return false;
         }

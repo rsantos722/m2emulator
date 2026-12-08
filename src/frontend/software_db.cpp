@@ -58,11 +58,13 @@ bool SoftwareDatabase::Load(const std::filesystem::path& path,std::string& error
             if (e.volume_labels.empty() && e.arcade_sets.empty() && e.fingerprints.empty()) throw std::runtime_error("Software entry requires a matching key");
             e.title=j.at("title").get<std::string>(); e.region=j.value("region",""); e.notes=j.value("notes",""); e.arcade_rom_set=j.value("arcade_rom_set","");
             e.boot_rom_set=j.value("boot_rom_set","");
+            e.nvram_set=j.value("nvram_set","");
             e.required_media=j.value("required_media","");
             if (e.title.empty()) throw std::runtime_error("Software entry requires a non-empty title");
             if (!seen_titles.insert(Lower(e.title)).second) throw std::runtime_error("Duplicate software entry title: " + e.title);
             if (!ValidSetStem(e.arcade_rom_set)) throw std::runtime_error("arcade_rom_set must be a ZIP stem");
             if (!ValidSetStem(e.boot_rom_set)) throw std::runtime_error("boot_rom_set must be a ZIP stem");
+            if (!ValidSetStem(e.nvram_set)) throw std::runtime_error("nvram_set must be a ZIP stem");
             if (!e.required_media.empty() && e.required_media!="hard_disk" && e.required_media!="superdisk" && e.required_media!="storage_card")
                 throw std::runtime_error("required_media must be hard_disk, superdisk or storage_card");
             if (j.contains("recommended") && !Deserialize(j["recommended"].dump(),e.recommended,error)) throw std::runtime_error(error);
@@ -106,8 +108,10 @@ SoftwareDatabase LoadSoftwareDatabase(const std::filesystem::path& config,const 
     }
     return {};
 }
-std::filesystem::path FindKonamiBootRom(const GlobalSettings& global,const MediaFingerprint& media,
-                                        const std::string& set,const std::string& donor) {
+namespace {
+// Konami set folders: beside the media (and one level up) and in each library
+// folder, including the conventional bootroms/, roms/ and konami/ subfolders.
+std::vector<std::filesystem::path> KonamiSetDirectories(const GlobalSettings& global,const MediaFingerprint& media) {
     std::vector<std::filesystem::path> dirs;
     const auto parent=media.path.parent_path();
     for (const auto& base : {parent,parent.parent_path()}) {
@@ -128,6 +132,21 @@ std::filesystem::path FindKonamiBootRom(const GlobalSettings& global,const Media
         AddDirectory(dirs,lib);
         AddDirectory(dirs,lib.parent_path()/"bootroms"/"konami");
     }
+    return dirs;
+}
+}
+std::filesystem::path FindKonamiNvramSet(const GlobalSettings& global,const MediaFingerprint& media,const std::string& set) {
+    if (set.empty()) return {};
+    if (media.media_kind==MediaKind::ArcadeZip && media.path.stem()==set) return media.path;
+    for (const auto& dir : KonamiSetDirectories(global,media)) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(dir/(set+".zip"),ec)) return dir/(set+".zip");
+    }
+    return {};
+}
+std::filesystem::path FindKonamiBootRom(const GlobalSettings& global,const MediaFingerprint& media,
+                                        const std::string& set,const std::string& donor) {
+    const auto dirs=KonamiSetDirectories(global,media);
     std::vector<std::string> sets;
     const auto add_set=[&](const std::string& value) {
         if (value.empty() || std::find(sets.begin(),sets.end(),value)!=sets.end()) return;
@@ -166,12 +185,15 @@ LaunchConfig ResolveMediaLaunchConfig(const GlobalSettings& global,const MediaFi
     if (media.media_kind==MediaKind::Folder) c.remote_dir=media.path.string();
     else if (media.media_kind==MediaKind::Disc) c.disc_path=media.path.string();
     if (c.preset==HardwarePreset::KonamiArcade && c.boot_rom.empty()) {
-        if (media.media_kind==MediaKind::ArcadeZip) c.boot_rom=media.path.string();
+        // A ZIP boots itself only when it carries a complete boot ROM. Partial
+        // sets (hellngt holds just its timekeeper) fall back to a donor set.
+        if (media.media_kind==MediaKind::ArcadeZip && IsKonamiBootRom(media.path)) c.boot_rom=media.path.string();
         else {
             const auto set=entry && !entry->arcade_rom_set.empty()?entry->arcade_rom_set:media.path.stem().string();
             c.boot_rom=FindKonamiBootRom(global,media,set,entry?entry->boot_rom_set:std::string{}).string();
         }
     }
+    if (c.preset==HardwarePreset::KonamiArcade && entry) c.nvram_defaults=FindKonamiNvramSet(global,media,entry->nvram_set).string();
     return c;
 }
 }

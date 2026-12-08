@@ -493,6 +493,8 @@ int main(int argc, char* argv[]) {
         persistence.nvram_path = launch.nvram_path; persistence.storage_path = launch.storage_card_path;
         persistence.storage_rom_path = launch.storage_card_rom_path; persistence.sram_disk_path = launch.sram_path;
         persistence.eeprom_path = launch.eeprom_path; persistence.timekeeper_path = launch.timekeeper_path;
+        if (!launch.nvram_defaults.empty())
+            m2::frontend::LoadKonamiNvramDefaults(launch.nvram_defaults, persistence.eeprom_default, persistence.timekeeper_default);
         // Flush before opening the replacement backing to retain current writes.
         if (machine_started && !persistent_memory.Save(*machine)) { shell.ShowError("Cannot save persistent memory"); return false; }
         if (!persistence.Load(*next) || !m2::frontend::LoadYmzRom(*next, launch.ymz_rom_path, zip_ymz)) { shell.ShowError("Cannot load persistent memory or YMZ ROM"); return false; }

@@ -88,5 +88,49 @@ int main() {
     CHECK(!third.Board().LoadSramDisk(std::array<u8, 1>{0}));
     Machine kiosk({HardwareProfile::KioskM2X});
     CHECK(!kiosk.Board().LoadSramDisk(third.Board().SramDiskImage()));
+
+    // Konami factory NVRAM seeds a missing or blank save, never a written one.
+    {
+        std::vector<u8> eeprom(128, 0x11), timekeeper(8192, 0);
+        timekeeper[0x10] = 0x22;
+        const auto image = [](Machine& m, ArcadeMemory kind) {
+            const auto span = m.Board().ArcadeMemoryImage(kind);
+            return std::vector<u8>(span.begin(), span.end());
+        };
+        frontend::PersistentMemory arcade;
+        arcade.eeprom_path = path / "eeprom.bin";
+        arcade.timekeeper_path = path / "timekeeper.bin";
+        arcade.eeprom_default = eeprom;
+        arcade.timekeeper_default = timekeeper;
+        Machine fresh({HardwareProfile::KonamiArcade});
+        CHECK(arcade.Load(fresh));
+        CHECK(image(fresh, ArcadeMemory::Eeprom) == eeprom);
+        CHECK(image(fresh, ArcadeMemory::Timekeeper)[0x10] == 0x22);
+        CHECK(arcade.Save(fresh));  // The seed is written out even though the game never touched it.
+        CHECK(std::filesystem::file_size(arcade.eeprom_path) == 128);
+
+        // A save the game has written is kept, even with defaults available.
+        {
+            std::vector<u8> written(128, 0x33);
+            std::ofstream out(arcade.eeprom_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(written.data()), 128);
+        }
+        Machine kept({HardwareProfile::KonamiArcade});
+        CHECK(arcade.Load(kept) && image(kept, ArcadeMemory::Eeprom)[0] == 0x33);
+
+        // A blank (erased) save left by an earlier run is replaced by the seed.
+        {
+            std::vector<u8> erased(128, 0xff);
+            std::ofstream out(arcade.eeprom_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(erased.data()), 128);
+        }
+        Machine reseeded({HardwareProfile::KonamiArcade});
+        CHECK(arcade.Load(reseeded) && image(reseeded, ArcadeMemory::Eeprom) == eeprom);
+
+        // A wrong-sized save is still an error rather than silently replaced.
+        { std::ofstream out(arcade.eeprom_path, std::ios::binary | std::ios::trunc); out << "short"; }
+        Machine broken({HardwareProfile::KonamiArcade});
+        CHECK(!arcade.Load(broken));
+    }
     return EXIT_SUCCESS;
 }

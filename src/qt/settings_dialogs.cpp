@@ -27,7 +27,7 @@
 namespace m2::qt {
 namespace {
 const QString rom_filter = "ROM images (*.bin *.rom *.flash *.zip);;All files (*)";
-const QString disc_filter = "Disc images (*.iso *.cue *.toc *.chd);;All files (*)";
+const QString disc_filter = "Disc images (*.iso *.cue *.toc *.chd *.image);;All files (*)";
 const QString disk_filter = "Disk images (*.img *.hdd *.fdd *.raw);;All files (*)";
 
 struct PathOptions {

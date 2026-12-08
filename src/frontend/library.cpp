@@ -76,7 +76,10 @@ MediaFingerprint FingerprintMedia(const std::filesystem::path& path) {
                 if (std::regex_search(line,match,file)) {
                     const auto track=path.parent_path()/(match[1].matched?match[1].str():match[2].str());
                     line.replace(static_cast<std::size_t>(match.position()),static_cast<std::size_t>(match.length()),"FILE");
-                    if (seen.insert(track).second && !Header(track,h,r)) h.Add("unreadable-track");
+                    if (seen.insert(track).second) {
+                        r.track_files.push_back(track);
+                        if (!Header(track,h,r)) h.Add("unreadable-track");
+                    }
                 }
                 const auto first=line.find_first_not_of(" \t\r"); if (first!=line.npos) h.Add(Trim(line.substr(first)));
             }
@@ -110,14 +113,34 @@ std::vector<MediaFingerprint> ScanLibraryDirectories(const std::vector<std::stri
         std::error_code ec;
         for (std::filesystem::recursive_directory_iterator it(dir,std::filesystem::directory_options::skip_permission_denied,ec),end; it!=end && !ec; it.increment(ec)) {
             if (it.depth()>=8) it.disable_recursion_pending();
+            if (it->is_directory(ec)) {
+                // A DevKit /remote root carries the OS in System.m2. List the root
+                // itself and skip its contents, which are SDK files, not titles.
+                std::error_code dir_ec;
+                if (!std::filesystem::is_directory(it->path()/"System.m2",dir_ec)) continue;
+                it.disable_recursion_pending();
+                const auto canonical=std::filesystem::weakly_canonical(it->path(),dir_ec); if (dir_ec || !seen.insert(canonical).second) continue;
+                auto media=FingerprintMedia(canonical); if (media.error.empty()) out.push_back(std::move(media));
+                continue;
+            }
             if (!it->is_regular_file(ec)) continue;
             const auto ext=Lower(it->path().extension().string());
             // BIN/IMG are track companions, never standalone scanner entries.
-            if (ext!=".iso"&&ext!=".cue"&&ext!=".toc"&&ext!=".chd"&&ext!=".zip") continue;
+            // .image is the SDK's cooked Opera CD image (test.cdrom.image).
+            if (ext!=".iso"&&ext!=".cue"&&ext!=".toc"&&ext!=".chd"&&ext!=".zip"&&ext!=".image") continue;
             const auto canonical=std::filesystem::weakly_canonical(it->path(),ec); if (ec || !seen.insert(canonical).second) continue;
             auto media=FingerprintMedia(canonical); if (media.error.empty()) out.push_back(std::move(media));
         }
     }
+    // A cooked .iso data track named by a CUE/TOC is part of that disc, not a
+    // separate title (BIN/IMG companions are already skipped by extension).
+    std::set<std::filesystem::path> companions;
+    for (const auto& media:out)
+        for (const auto& track:media.track_files) {
+            std::error_code ec; const auto canonical=std::filesystem::weakly_canonical(track,ec);
+            if (!ec) companions.insert(canonical);
+        }
+    std::erase_if(out,[&](const auto& media){return companions.contains(media.path);});
     std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.path<b.path;}); return out;
 }
 bool LoadTitleOverride(const std::filesystem::path& d,const std::string& id,LaunchConfigOverrides& c,std::string& e) { if (!Safe(id)) {e="Invalid title identifier";return false;} return LoadProfile(d/"titles"/(id+".json"),c,e); }
@@ -149,6 +172,26 @@ void ApplyIsolatedSavePaths(LaunchConfig& c,const std::filesystem::path& root,co
     const auto set=[&](std::string& field,const char* name){if(field.empty()) field=(dir/name).string();};
     if (c.preset==HardwarePreset::KonamiArcade) {set(c.eeprom_path,"eeprom.bin");set(c.timekeeper_path,"timekeeper.bin");}
     else {set(c.nvram_path,"nvram.bin"); if (!c.storage_card_rom_path.empty()) set(c.storage_card_path,"storage_card.bin"); if(c.preset==HardwarePreset::FZ35S) set(c.sram_path,"sram.bin");}
+}
+std::string HardDiskKey(const MediaFingerprint& media) {
+    std::string key;
+    for (const char raw:media.volume_label) {
+        const auto c=static_cast<unsigned char>(raw);
+        key+=std::isalnum(c)||c=='-'||c=='_'?static_cast<char>(c):'_';
+    }
+    if (key.empty() || Lower(key)=="cd-rom" || !Safe(key)) return media.fingerprint;
+    return key;
+}
+bool ProvideHardDisk(LaunchConfig& c,const std::filesystem::path& root,const std::string& key,std::string& e) {
+    if (!c.hard_disk_path.empty()) return true;
+    if (!Safe(key)) { e="Invalid hard disk identifier"; return false; }
+    const auto path=root/"hard_disks"/(key+".img");
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(),ec);
+    if (ec) { e=ec.message(); return false; }
+    // Same default size as Create Blank IDE HDD; the file is written sparse.
+    if (!std::filesystem::exists(path,ec) && !CreateBlankHardDiskImage(path,64,e)) return false;
+    c.hard_disk_path=path.string(); return true;
 }
 const char* PresetName(HardwarePreset p) {switch(p) {case HardwarePreset::FZ35S:return "FZ-35S";case HardwarePreset::FZ21S:return "FZ-21S";case HardwarePreset::DevKit16MB:return "DevKit 16 MB";case HardwarePreset::KonamiArcade:return "Konami";}return "Unknown";}
 }

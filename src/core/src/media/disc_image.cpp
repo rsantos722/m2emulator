@@ -7,6 +7,8 @@
 #include <sstream>
 #include <fstream>
 #include <limits>
+#include <string_view>
+#include <utility>
 namespace m2 {
 namespace {
 bool ReadAt(std::ifstream& file, u64 position, std::span<u8> destination) {
@@ -26,6 +28,40 @@ std::optional<u32> ParseMsf(std::string_view time) {
     if (pair(3) >= 60 || pair(6) >= 75) return {};
     return (pair(0) * 60 + pair(3)) * 75 + pair(6);
 }
+
+u32 ReadLe(std::span<const u8> bytes) {
+    u32 value = 0;
+    for (std::size_t i = bytes.size(); i-- > 0;) value = (value << 8U) | bytes[i];
+    return value;
+}
+
+// Locate the PCM payload of a RIFF/WAVE file as (byte offset, byte length).
+// Only CD-DA layout is accepted: PCM, two channels, 44.1 kHz, 16 bits.
+std::optional<std::pair<u64, u64>> FindWavePcm(std::ifstream& file, u64 length) {
+    std::array<u8, 12> riff{};
+    if (length < riff.size() || !ReadAt(file, 0, riff) ||
+        std::string_view(reinterpret_cast<const char*>(riff.data()), 4) != "RIFF" ||
+        std::string_view(reinterpret_cast<const char*>(riff.data()) + 8, 4) != "WAVE") return {};
+    bool format_ok = false;
+    for (u64 position = riff.size(); position + 8 <= length;) {
+        std::array<u8, 8> header{};
+        if (!ReadAt(file, position, header)) return {};
+        const std::string_view id(reinterpret_cast<const char*>(header.data()), 4);
+        const u64 size = ReadLe(std::span(header).subspan(4));
+        const u64 body = position + 8;
+        if (id == "fmt ") {
+            std::array<u8, 16> fmt{};
+            if (size < fmt.size() || !ReadAt(file, body, fmt)) return {};
+            format_ok = ReadLe(std::span(fmt).first(2)) == 1 && ReadLe(std::span(fmt).subspan(2, 2)) == 2 &&
+                        ReadLe(std::span(fmt).subspan(4, 4)) == 44100 && ReadLe(std::span(fmt).subspan(14, 2)) == 16;
+        } else if (id == "data") {
+            if (!format_ok) return {};
+            return std::pair{body, std::min(size, length - body)};
+        }
+        position = body + size + (size & 1U);  // Chunks are word aligned.
+    }
+    return {};
+}
 }  // namespace
 
 bool DiscImage::LoadCue(const std::filesystem::path& path, std::string& error, Medium medium) {
@@ -36,7 +72,11 @@ bool DiscImage::LoadCue(const std::filesystem::path& path, std::string& error, M
     };
     struct CueFile {
         std::ifstream stream;
-        u32 sectors;
+        u64 data_offset;  // WAVE files start their PCM after the RIFF chunks.
+        u64 data_bytes;
+        bool wave;
+        u32 sector_size = 0;  // Fixed by the file's first TRACK.
+        u32 sectors = 0;
         std::vector<CueTrack> tracks;
     };
     std::ifstream cue(path);
@@ -59,22 +99,39 @@ bool DiscImage::LoadCue(const std::filesystem::path& path, std::string& error, M
         fields >> keyword;
         if (keyword == "FILE") {
             std::string filename, format;
-            if (!(fields >> std::quoted(filename) >> format) || format != "BINARY" ||
+            if (!(fields >> std::quoted(filename) >> format) || (format != "BINARY" && format != "WAVE") ||
                 (!files.empty() && files.back().tracks.empty())) return invalid();
             auto bin_path = path.parent_path() / filename;
             std::ifstream bin(bin_path, std::ios::binary | std::ios::ate);
             if (!bin) { error = "Cannot open CUE data file: " + bin_path.string(); return false; }
             const auto length = bin.tellg();
-            if (length <= 0 || static_cast<u64>(length) % kRawSectorSize ||
-                static_cast<u64>(length) / kRawSectorSize > std::numeric_limits<u32>::max()) return invalid();
-            files.push_back({std::move(bin), static_cast<u32>(static_cast<u64>(length) / kRawSectorSize), {}});
+            if (length <= 0) return invalid();
+            u64 offset = 0, bytes = static_cast<u64>(length);
+            if (format == "WAVE") {
+                const auto pcm = FindWavePcm(bin, bytes);
+                if (!pcm) { error = "Unsupported WAVE track (expected 44.1 kHz 16-bit stereo PCM): " + bin_path.string(); return false; }
+                offset = pcm->first; bytes = pcm->second;
+            }
+            files.push_back({std::move(bin), offset, bytes, format == "WAVE", 0, 0, {}});
         } else if (keyword == "TRACK") {
             u32 number = 0;
             std::string mode;
             if (!(fields >> number >> mode) || files.empty() || number <= last_track || number > 99 ||
-                (mode != "MODE1/2352" && mode != "AUDIO")) return invalid();
+                (mode != "MODE1/2352" && mode != "MODE1/2048" && mode != "AUDIO")) return invalid();
+            auto& file = files.back();
+            const u32 size = mode == "MODE1/2048" ? static_cast<u32>(kSectorSize) : static_cast<u32>(kRawSectorSize);
+            if (file.wave && mode != "AUDIO") return invalid();
+            if (file.sector_size == 0) {
+                // CD-DA rips can end mid-frame; drop the incomplete tail sector.
+                if ((!file.wave && file.data_bytes % size) || file.data_bytes / size == 0 ||
+                    file.data_bytes / size > std::numeric_limits<u32>::max()) return invalid();
+                file.sector_size = size;
+                file.sectors = static_cast<u32>(file.data_bytes / size);
+            } else if (file.sector_size != size) {
+                return invalid();
+            }
             last_track = number;
-            files.back().tracks.push_back({static_cast<u8>(number), mode == "AUDIO", {}, {}, {}});
+            file.tracks.push_back({static_cast<u8>(number), mode == "AUDIO", {}, {}, {}});
         } else if (keyword == "INDEX" || keyword == "PREGAP") {
             u32 index = 0;
             std::string time;
@@ -116,7 +173,9 @@ bool DiscImage::LoadCue(const std::filesystem::path& path, std::string& error, M
             if (pregap) image.segments_.push_back({static_cast<u32>(lba), source, 0, SectorLayout::Blank});
             lba += pregap;
             image.segments_.push_back({static_cast<u32>(lba), source, start,
-                track.audio ? SectorLayout::Audio : SectorLayout::Mode1Raw});
+                track.audio ? SectorLayout::Audio :
+                file.sector_size == kSectorSize ? SectorLayout::Mode1 : SectorLayout::Mode1Raw,
+                file.data_offset});
             lba += end - start;
         }
     }

@@ -32,8 +32,8 @@
 namespace m2::qt {
 using namespace frontend;
 namespace {
-const QString media_filter = "M2 media (*.iso *.cue *.toc *.chd *.zip);;All files (*)";
-const QString disc_filter = "Disc images (*.iso *.cue *.toc *.chd);;All files (*)";
+const QString media_filter = "M2 media (*.iso *.cue *.toc *.chd *.image *.zip);;All files (*)";
+const QString disc_filter = "Disc images (*.iso *.cue *.toc *.chd *.image);;All files (*)";
 const QString profile_filter = "M2 profiles (*.m2profile.json);;JSON files (*.json)";
 
 std::string FirmwareIssue(const LaunchConfig& config) {
@@ -695,7 +695,8 @@ void Shell::Rescan() {
             media.display_name = entry->title;
             row.region = entry->region;
         }
-        if (entry || configured) {
+        // A /remote folder always boots the DevKit, matched or not.
+        if (entry || configured || media.media_kind == MediaKind::Folder) {
             const auto resolved = ResolveMediaLaunchConfig(global, media, entry, overrides);
             row.preset = resolved.preset;
             row.firmware_issue = FirmwareIssue(resolved);
@@ -887,7 +888,8 @@ void Shell::ResetLibraryRow() {
 
 void Shell::OpenMedia(const std::filesystem::path& path, bool properties) {
     auto extension = QString::fromStdString(path.extension().string()).toLower();
-    const bool disc = extension == ".iso" || extension == ".cue" || extension == ".toc" || extension == ".chd";
+    const bool disc = extension == ".iso" || extension == ".cue" || extension == ".toc" || extension == ".chd" ||
+                      extension == ".image";
     if (!stopped) {
         if (!disc) { ShowError("Select a disc image to swap media."); return; }
         const auto previous = launch.disc_path;
@@ -921,6 +923,7 @@ void Shell::OpenMedia(const std::filesystem::path& path, bool properties) {
         return;
     }
     if (!EnsureFirmwareReady(media, std::nullopt)) return;
+    if (!ProvideHardDisk()) return;
 
     const bool missing_required_media = advisory_ &&
         ((advisory_->required_media == "hard_disk" && launch.hard_disk_path.empty()) ||
@@ -1108,6 +1111,7 @@ void Shell::SetAdvisory(const MediaFingerprint& media, bool restore_bindings) {
     const auto db = LoadSoftwareDatabase(settings_.parent_path(), QCoreApplication::applicationDirPath().toStdString());
     const auto* entry = db.Match(media);
     advisory_ = entry ? std::optional<SoftwareEntry>(*entry) : std::nullopt;
+    hard_disk_key_ = HardDiskKey(media);
     auto defaults = global;
     if (global.isolate_saves_per_title) defaults.saves_dir.clear();
     recommended_ = ResolveMediaLaunchConfig(defaults, media, entry);
@@ -1126,7 +1130,7 @@ void Shell::SetAdvisory(const MediaFingerprint& media, bool restore_bindings) {
 LaunchConfigOverrides Shell::StoredOverrides(bool sparse) const {
     auto copy = launch;
     for (auto* field : {&copy.nvram_path, &copy.storage_card_path, &copy.sram_path,
-                        &copy.eeprom_path, &copy.timekeeper_path}) {
+                        &copy.eeprom_path, &copy.timekeeper_path, &copy.hard_disk_path}) {
         if (std::find(generated_paths_.begin(), generated_paths_.end(), *field) != generated_paths_.end())
             field->clear();
     }
@@ -1161,8 +1165,18 @@ bool Shell::SaveTitle() {
     return saved;
 }
 
+bool Shell::ProvideHardDisk() {
+    if (!advisory_ || advisory_->required_media != "hard_disk" || !launch.hard_disk_path.empty()) return true;
+    const auto root = global.saves_dir.empty() ? settings_.parent_path() / "saves" : std::filesystem::path(global.saves_dir);
+    std::string error;
+    if (!frontend::ProvideHardDisk(launch, root, hard_disk_key_, error)) { ShowError(error); return false; }
+    generated_paths_.push_back(launch.hard_disk_path);
+    return true;
+}
+
 bool Shell::PrepareBoot() {
     if (custom_ && profile_name_.empty()) { ShowError("Custom system name is required."); return false; }
+    if (!ProvideHardDisk()) return false;
     if (advisory_) {
         if (advisory_->required_media == "hard_disk" && launch.hard_disk_path.empty()) {
             ShowError("This game requires an IDE hard disk image."); return false;
@@ -1178,7 +1192,8 @@ bool Shell::PrepareBoot() {
     pending_overrides_ = StoredOverrides();
     const auto root = global.saves_dir.empty() ? settings_.parent_path() / "saves" : std::filesystem::path(global.saves_dir);
     constexpr std::array fields{&LaunchConfig::nvram_path, &LaunchConfig::storage_card_path,
-                               &LaunchConfig::sram_path, &LaunchConfig::eeprom_path, &LaunchConfig::timekeeper_path};
+                               &LaunchConfig::sram_path, &LaunchConfig::eeprom_path, &LaunchConfig::timekeeper_path,
+                               &LaunchConfig::hard_disk_path};
     for (auto field : fields) {
         auto& path = launch.*field;
         if (std::find(generated_paths_.begin(), generated_paths_.end(), path) != generated_paths_.end()) path.clear();
@@ -1186,6 +1201,7 @@ bool Shell::PrepareBoot() {
     generated_paths_.clear();
     const auto before = launch;
     ApplyIsolatedSavePaths(launch, root, title_id_, global.isolate_saves_per_title);
+    if (!ProvideHardDisk()) return false;
     for (auto field : fields) {
         if ((before.*field).empty() && !(launch.*field).empty()) generated_paths_.push_back(launch.*field);
     }
