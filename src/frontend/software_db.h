@@ -18,7 +18,7 @@ private:
 };
 SoftwareDatabase LoadSoftwareDatabase(const std::filesystem::path& config_dir = {},
                                     const std::filesystem::path& executable_dir = {});
-// Search the configured Konami ROM folder, the media location, and library folders for a
+// Search the media location and library folders for a
 // complete boot ROM. A donor set is accepted when a title-specific set is incomplete.
 std::filesystem::path FindKonamiBootRom(const GlobalSettings&, const MediaFingerprint&,
                                         const std::string& set, const std::string& donor = {});

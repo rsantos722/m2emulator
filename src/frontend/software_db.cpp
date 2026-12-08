@@ -109,9 +109,6 @@ SoftwareDatabase LoadSoftwareDatabase(const std::filesystem::path& config,const 
 std::filesystem::path FindKonamiBootRom(const GlobalSettings& global,const MediaFingerprint& media,
                                         const std::string& set,const std::string& donor) {
     std::vector<std::filesystem::path> dirs;
-    AddDirectory(dirs,global.konami_roms_dir);
-    AddDirectory(dirs,std::filesystem::path(global.konami_roms_dir)/"konami");
-    AddDirectory(dirs,std::filesystem::path(global.konami_roms_dir)/"roms");
     const auto parent=media.path.parent_path();
     for (const auto& base : {parent,parent.parent_path()}) {
         AddDirectory(dirs,base/"bootroms"/"konami");

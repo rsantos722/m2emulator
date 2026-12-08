@@ -208,7 +208,6 @@ bool EditGlobalSettings(QWidget* parent, frontend::GlobalSettings& global, int i
     firmware.Path("FZ-21S Boot ROM", draft.fz21s_rom, {.validate_exists = true, .filter = rom_filter});
     firmware.Path("DevKit Boot ROM", draft.devkit_rom, {.validate_exists = true, .filter = rom_filter});
     firmware.Path("DevKit DebuggerInfo", draft.devkit_dbinfo, {.validate_exists = true});
-    firmware.Path("Konami ROMs Folder", draft.konami_roms_dir, {.folder = true, .validate_exists = true});
 
     auto* folders_page = new QWidget;
     tabs->addTab(folders_page, "Folders");

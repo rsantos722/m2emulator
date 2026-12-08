@@ -128,7 +128,6 @@ std::string Serialize(const GlobalSettings& c) {
     j["fz21s_rom"] = c.fz21s_rom;
     j["devkit_rom"] = c.devkit_rom;
     j["devkit_dbinfo"] = c.devkit_dbinfo;
-    j["konami_roms_dir"] = c.konami_roms_dir;
     j["saves_dir"] = c.saves_dir;
     j["library_dirs"] = c.library_dirs;
     j["isolate_saves_per_title"] = c.isolate_saves_per_title;
@@ -189,7 +188,6 @@ bool Deserialize(const std::string& data, GlobalSettings& out, std::string& erro
         Read(j, "fz21s_rom", c.fz21s_rom);
         Read(j, "devkit_rom", c.devkit_rom);
         Read(j, "devkit_dbinfo", c.devkit_dbinfo);
-        Read(j, "konami_roms_dir", c.konami_roms_dir);
         Read(j, "saves_dir", c.saves_dir);
         Read(j, "library_dirs", c.library_dirs);
         Read(j, "isolate_saves_per_title", c.isolate_saves_per_title);
@@ -373,7 +371,27 @@ LaunchConfig ResolveLaunchConfig(const GlobalSettings& global, HardwarePreset pr
         if (layer->arcade_lightgun_crosshair) c.arcade_lightgun_crosshair = *layer->arcade_lightgun_crosshair;
         if (layer->startup_commands) c.startup_commands = *layer->startup_commands;
     }
+    if (c.preset == HardwarePreset::DevKit16MB && c.dbinfo.empty() && !c.boot_rom.empty())
+        c.dbinfo = FindDebuggerInfo(c.boot_rom).string();
     return c;
+}
+std::filesystem::path FindDebuggerInfo(const std::filesystem::path& boot_rom) {
+    // The SDK release folder pairs each debug ROM with the dbinfo built for the
+    // same memory map: ROM.m2.flash.debug/dbinfo.flash, ROM.m2.16.debug/dbinfo.16M,
+    // ROM.m2.debug/dbinfo.8M. A mismatched blob points the debugger mailboxes at
+    // the wrong SDRAM page, so only a same-flavour match is accepted.
+    std::string name = boot_rom.filename().string();
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const char* candidate = name.find("flash") != name.npos ? "dbinfo.flash"
+                          : name.find(".16") != name.npos   ? "dbinfo.16M"
+                                                            : "dbinfo.8M";
+    const auto path = boot_rom.parent_path() / candidate;
+    std::ifstream f(path, std::ios::binary);
+    std::array<unsigned char, 8> header{};
+    if (!f.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()))) return {};
+    const bool magic = header[0] == 0xe3 && header[1] == 0x6c && header[2] == 0xa3 && header[3] == 0xc8;
+    const bool version = header[4] == 0 && header[5] == 0 && header[6] == 0 && header[7] == 3;
+    return magic && version ? path : std::filesystem::path{};
 }
 bool LoadSettings(const std::filesystem::path& p, GlobalSettings& c, std::string& e) { std::string d; return ReadFile(p,d,e) && Deserialize(d,c,e); }
 bool LoadProfile(const std::filesystem::path& p, LaunchConfigOverrides& c, std::string& e) { std::string d; return ReadFile(p,d,e) && Deserialize(d,c,e); }

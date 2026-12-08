@@ -21,7 +21,7 @@ int main() {
     GlobalSettings global;
     global.fz35s_rom = "firmware/fz35s.rom"; global.fz21s_rom = "firmware/kiosk.rom";
     global.devkit_rom = "debug.rom"; global.devkit_dbinfo = "dbinfo.flash";
-    global.konami_roms_dir = "arcade"; global.saves_dir = "saves";
+    global.saves_dir = "saves";
     global.scale = 3; global.integer_scale = true; global.keep_aspect = false;
     global.show_crosshair = true; global.auto_hide_menu_in_fullscreen = false;
     GlobalSettings restored;

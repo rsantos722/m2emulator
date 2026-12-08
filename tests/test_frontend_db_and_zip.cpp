@@ -135,7 +135,7 @@ int main() {
     media.path="combined.iso"; CHECK(db.Match(media)->title=="Combined");
     media.volume_label="different";CHECK(!db.Match(media));
     media.path="EXAMPLE.chd";CHECK(db.Match(media)->title=="Stem");CHECK(db.Match(media)->required_media=="hard_disk");
-    GlobalSettings global;global.konami_roms_dir=(dir/"romsets").string();
+    GlobalSettings global;global.library_dirs={(dir/"romsets").string()};
     std::filesystem::create_directory(dir/"romsets");
     Write(dir/"romsets"/"polystar.zip",Zip({{"623b01.8q",Bytes(2*1024*1024,0x5a),false}}));
     launch=ResolveMediaLaunchConfig(global,media,db.Match(media));CHECK(launch.boot_rom==(dir/"romsets"/"polystar.zip").string());
@@ -147,7 +147,7 @@ int main() {
     user.boot_rom="explicit.rom";launch=ResolveMediaLaunchConfig(global,media,db.Match(media),user);CHECK(launch.boot_rom=="explicit.rom");
     user.boot_rom.reset();
     // Unconfigured Konami media still discovers complete boot ROMs from a
-    // bootroms/konami folder beside the library root or a configured folder.
+    // bootroms/konami folder beside the library root.
     const auto library=dir/"library", partial=library/"partial";
     std::filesystem::create_directories(library/"software");
     std::filesystem::create_directories(library/"bootroms"/"konami");
@@ -241,6 +241,22 @@ int main() {
     }
     Write(dir/"raw.flash",original);CHECK(LoadBootRomAsset(dir/"raw.flash",boot,ymz,error));CHECK(boot==original && ymz.empty());
     CHECK(!LoadBootRomAsset(dir/"missing.bin",boot,ymz,error));
+    {
+        // DevKit launches pick up the SDK dbinfo that matches the debug ROM flavour.
+        const auto sdk=dir/"sdk";std::filesystem::create_directory(sdk);
+        Bytes info(72,0);info[0]=0xe3;info[1]=0x6c;info[2]=0xa3;info[3]=0xc8;info[7]=3;
+        Write(sdk/"dbinfo.flash",info);Write(sdk/"dbinfo.16M",info);
+        GlobalSettings devkit;devkit.devkit_rom=(sdk/"ROM.m2.flash.debug").string();
+        CHECK(ResolveLaunchConfig(devkit,HardwarePreset::DevKit16MB).dbinfo==(sdk/"dbinfo.flash").string());
+        devkit.devkit_rom=(sdk/"ROM.m2.16.debug").string();
+        CHECK(ResolveLaunchConfig(devkit,HardwarePreset::DevKit16MB).dbinfo==(sdk/"dbinfo.16M").string());
+        devkit.devkit_rom=(sdk/"ROM.m2.debug").string();
+        CHECK(ResolveLaunchConfig(devkit,HardwarePreset::DevKit16MB).dbinfo.empty());
+        devkit.devkit_dbinfo="explicit.dbinfo";
+        CHECK(ResolveLaunchConfig(devkit,HardwarePreset::DevKit16MB).dbinfo=="explicit.dbinfo");
+        Write(sdk/"dbinfo.8M",Bytes(72,0));devkit.devkit_dbinfo.clear();
+        CHECK(ResolveLaunchConfig(devkit,HardwarePreset::DevKit16MB).dbinfo.empty());
+    }
     std::cout<<"Frontend database and ZIP tests passed\n";
     return EXIT_SUCCESS;
 }

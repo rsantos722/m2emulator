@@ -13,7 +13,6 @@ struct GlobalSettings {
     std::string fz21s_rom{};
     std::string devkit_rom{};
     std::string devkit_dbinfo{};
-    std::string konami_roms_dir{};
     std::string saves_dir{};
     std::vector<std::string> library_dirs{};
     bool isolate_saves_per_title{true};
@@ -87,6 +86,9 @@ struct LaunchConfigOverrides {
     std::optional<CrosshairSettings> crosshair;
     bool operator==(const LaunchConfigOverrides&) const = default;
 };
+// Locate the SDK DebuggerInfo blob that sits beside a DevKit debug ROM and
+// matches its memory map. Returns an empty path when none is found.
+std::filesystem::path FindDebuggerInfo(const std::filesystem::path& boot_rom);
 LaunchConfig ResolveLaunchConfig(const GlobalSettings&, HardwarePreset,
                                 const LaunchConfigOverrides& advisory = {},
                                 const LaunchConfigOverrides& user = {});
