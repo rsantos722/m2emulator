@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <vector>
@@ -75,6 +76,70 @@ int main() {
     machine.Profiler().Disable();
     CHECK(!machine.Profiler().Enabled());
     CHECK(machine.Profiler().Phase() == m2::ProfileZone::Count);
+
+    // Detail mode must use the same batching as normal execution, including
+    // batches interrupted by master/slave MMIO and device event horizons.
+    for (const bool busy_slave : {false, true}) {
+        m2::Machine plain_batch, detailed_batch;
+        for (auto* instance : {&plain_batch, &detailed_batch}) {
+            constexpr m2::u32 code = m2::mem::kSdramBase + 0x1000U;
+            const m2::u32 program[]{
+                0x38630001U, // addi r3,r3,1
+                0x90650000U, // stw r3,0(r5): SDRAM
+                0x80860000U, // lwz r4,0(r6): BDA MMIO, catches up the batch
+                0x4bfffff4U, // b -12
+            };
+            for (unsigned i = 0; i < 4U; ++i)
+                m2::WriteBe32(instance->Bus().SdramPointer(code + i * 4U, 4), program[i]);
+            for (auto* cpu : {&instance->MasterCpu(), &instance->SlaveCpu()}) {
+                auto& state = cpu->MutableState();
+                state.pc = code;
+                state.msr = 0;
+                state.gpr[5] = code + (cpu == &instance->MasterCpu() ? 0x100U : 0x104U);
+                state.gpr[6] = m2::mem::kBdaBase;
+                state.halted = cpu == &instance->SlaveCpu() && !busy_slave;
+            }
+        }
+        detailed_batch.Profiler().Enable({true});
+        bool cpu_phase_at_mmio = true;
+        unsigned mmio_accesses = 0;
+        detailed_batch.Bus().SetMmioTraceCallback(
+            [&](m2::CpuId cpu, m2::PhysAddr, m2::u32, m2::u8, bool) {
+                ++mmio_accesses;
+                const auto expected = cpu == m2::CpuId::Master
+                                          ? m2::ProfileZone::MasterCpu
+                                          : m2::ProfileZone::SlaveCpu;
+                cpu_phase_at_mmio &= detailed_batch.Profiler().Phase() == expected;
+            });
+        // Cross multiple 64-cycle slices and audio sample edges, then finish
+        // at a partial slice. Compare observable state after every chunk.
+        for (const auto cycles : {1U, 63U, 65U, 1512U, 4099U}) {
+            plain_batch.RunCycles(cycles);
+            detailed_batch.RunCycles(cycles);
+            const auto same_cpu = [](const m2::Ppc602& a, const m2::Ppc602& b) {
+                const auto& x = a.State();
+                const auto& y = b.State();
+                return x.gpr == y.gpr && x.pc == y.pc && x.msr == y.msr &&
+                       x.tb == y.tb && x.dec == y.dec &&
+                       x.decrementer_pending == y.decrementer_pending &&
+                       x.external_irq_pending == y.external_irq_pending;
+            };
+            CHECK(same_cpu(plain_batch.MasterCpu(), detailed_batch.MasterCpu()));
+            CHECK(same_cpu(plain_batch.SlaveCpu(), detailed_batch.SlaveCpu()));
+            const auto* a = plain_batch.Bus().SdramPointer(m2::mem::kSdramBase, 8192);
+            const auto* b = detailed_batch.Bus().SdramPointer(m2::mem::kSdramBase, 8192);
+            CHECK(std::equal(a, a + 8192, b));
+            CHECK(plain_batch.Bus().WriteGeneration() == detailed_batch.Bus().WriteGeneration());
+            CHECK(plain_batch.MasterScheduler().Now() == detailed_batch.MasterScheduler().Now());
+            CHECK(plain_batch.DrainStereoSamples() == detailed_batch.DrainStereoSamples());
+        }
+        CHECK(detailed_batch.Profiler().CpuBatches() > 0U);
+        CHECK(detailed_batch.Profiler().BatchedCycles() > detailed_batch.Profiler().CpuBatches());
+        CHECK(mmio_accesses > 0U && cpu_phase_at_mmio);
+        detailed_batch.Profiler().Enable({true});
+        CHECK(detailed_batch.Profiler().CpuBatches() == 0U);
+        CHECK(detailed_batch.Profiler().BatchedCycles() == 0U);
+    }
 
     return EXIT_SUCCESS;
 }

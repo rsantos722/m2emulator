@@ -89,8 +89,8 @@ private:
     void WriteDebugInfoToSdram();
     void ProcessPendingResets();
 
-    void RunCyclesFast(CycleCount count);
-    void RunCyclesDetailed(CycleCount count);
+    // Both instantiations use identical scheduling; detail only adds phase tags.
+    template <bool Detail> void RunCyclesCore(CycleCount count);
     /// Fast-forward through cycles where both CPUs are idle and no per-cycle
     /// device reaches an event. Returns the cycles consumed (0 = step normally).
     CycleCount SkipIdleCycles(CycleCount limit);
@@ -101,11 +101,11 @@ private:
     [[nodiscard]] CycleCount BatchHorizon(CycleCount limit);
     /// Run up to `limit` cycles (limit from BatchHorizon) and return the
     /// cycles completed. Stops after a step that reaches a device.
-    CycleCount RunBatch(CycleCount limit);
+    template <bool Detail> CycleCount RunBatch(CycleCount limit);
     /// Apply the deferred per-cycle work of the steps run so far in a batch.
-    void CatchUpBatch() noexcept;
-    void FinishCycleAfterMaster();
-    void FinishCycleAfterCpus();
+    template <bool Detail> void CatchUpBatch() noexcept;
+    template <bool Detail> void FinishCycleAfterMaster();
+    template <bool Detail> void FinishCycleAfterCpus();
     static void OnDeviceAccess(void* context);
 
     /// Forward the CDE interrupt line into the BDA only when it changes; the

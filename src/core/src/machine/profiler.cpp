@@ -43,6 +43,8 @@ void MachineProfiler::Enable(MachineProfilerConfig config) noexcept {
     enabled_ = true;
     frames_ = 0;
     frame_nanoseconds_ = 0;
+    cpu_batches_ = 0;
+    batched_cycles_ = 0;
     phase_.store(0, std::memory_order_relaxed);
 }
 

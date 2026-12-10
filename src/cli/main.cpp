@@ -178,6 +178,10 @@ void PrintFrameProfile(const m2::MachineProfiler& profiler,
                   << frame_total_ns / 1e6 / frames << " ms/frame";
     }
     std::cout << ")\n";
+    if (detail) {
+        std::cout << "  cpu_batches=" << profiler.CpuBatches()
+                  << " batched_cycles=" << profiler.BatchedCycles() << '\n';
+    }
 
     const double denominator =
         attributed_samples > 0 ? static_cast<double>(attributed_samples) : 1.0;

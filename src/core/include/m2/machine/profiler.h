@@ -38,12 +38,13 @@ inline constexpr std::size_t kProfileZoneCount = static_cast<std::size_t>(Profil
 
 [[nodiscard]] const char* ProfileZoneName(ProfileZone zone) noexcept;
 
-/// True for the per-cycle zones only present in detail mode.
+/// True for the core execution zones only present in detail mode.
 [[nodiscard]] bool ProfileZoneIsPerCycle(ProfileZone zone) noexcept;
 
 struct MachineProfilerConfig {
     /// Split the CPU core into CPU cores, interrupt lines, graphics engine and
-    /// audio DSP. Adds one phase store per call on the emulation hot path.
+    /// audio DSP without changing batching or event horizons. Phase stores add
+    /// host overhead, so use unprofiled runs for throughput comparisons.
     bool detail = false;
 };
 
@@ -72,6 +73,15 @@ public:
     }
     [[nodiscard]] std::uint64_t Frames() const noexcept { return frames_; }
 
+    /// Detail-mode scheduling diagnostics, excluding cycles handled by the
+    /// idle fast-forward or single-cycle paths.
+    void RecordCpuBatch(std::uint64_t cycles) noexcept {
+        ++cpu_batches_;
+        batched_cycles_ += cycles;
+    }
+    [[nodiscard]] std::uint64_t CpuBatches() const noexcept { return cpu_batches_; }
+    [[nodiscard]] std::uint64_t BatchedCycles() const noexcept { return batched_cycles_; }
+
     /// Current phase tag. `ProfileZone::Count` means the emulator is outside
     /// any attributed section (frame setup, host audio drain, and so on).
     void SetPhase(ProfileZone zone) noexcept {
@@ -96,6 +106,8 @@ private:
     bool detail_ = false;
     std::uint64_t frames_ = 0;
     std::uint64_t frame_nanoseconds_ = 0;
+    std::uint64_t cpu_batches_ = 0;
+    std::uint64_t batched_cycles_ = 0;
     Clock::time_point frame_start_{};
     std::atomic<std::uint32_t> phase_{0};
 };

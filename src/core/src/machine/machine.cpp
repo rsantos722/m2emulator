@@ -224,10 +224,10 @@ void Machine::RunCycles(CycleCount cpu_cycles) {
     while (remaining > 0) {
         const CycleCount slice = (remaining < kSliceCycles) ? remaining : kSliceCycles;
         if (profiler_.Detail()) {
-            RunCyclesDetailed(slice);
+            RunCyclesCore<true>(slice);
         } else {
             profiler_.SetPhase(ProfileZone::CpuCore);
-            RunCyclesFast(slice);
+            RunCyclesCore<false>(slice);
         }
 
         profiler_.SetPhase(ProfileZone::Bridgit);
@@ -278,17 +278,31 @@ void Machine::OnDeviceAccess(void* context) {
     auto& machine = *static_cast<Machine*>(context);
     if (!machine.batch_active_) return;
     machine.batch_device_access_ = true;
-    machine.CatchUpBatch();
+    if (machine.profiler_.Detail()) {
+        // A CPU reached MMIO inside its Step(). Attribute deferred device work
+        // separately, then restore the CPU phase for the access itself.
+        const auto phase = machine.profiler_.Phase();
+        machine.CatchUpBatch<true>();
+        machine.profiler_.SetPhase(phase);
+    } else {
+        machine.CatchUpBatch<false>();
+    }
 }
 
+template <bool Detail>
 void Machine::CatchUpBatch() noexcept {
     const CycleCount cycles = batch_deferred_;
     if (cycles == 0) return;
     batch_deferred_ = 0;
     // Each deferred cycle is within every device's horizon, so these are the
     // exact equivalents of `cycles` per-cycle calls.
-    if (spec_.dual_cpu && !batch_runs_slave_) slave_cpu_.SkipIdleCycles(cycles);
+    if (spec_.dual_cpu && !batch_runs_slave_) {
+        if constexpr (Detail) profiler_.SetPhase(ProfileZone::SlaveCpu);
+        slave_cpu_.SkipIdleCycles(cycles);
+    }
+    if constexpr (Detail) profiler_.SetPhase(ProfileZone::GraphicsEngine);
     bda_.GraphicsEngine().AdvanceCycles(cycles);
+    if constexpr (Detail) profiler_.SetPhase(ProfileZone::AudioDsp);
     bda_.AudioDsp().SkipCpuCycles(cycles, spec_.cpu_clock_hz);
 }
 
@@ -310,27 +324,33 @@ CycleCount Machine::BatchHorizon(CycleCount limit) {
     return cycles > 1U ? cycles : 0U;
 }
 
+template <bool Detail>
 void Machine::FinishCycleAfterMaster() {
     if (spec_.dual_cpu) {
         slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
         // The slave dozes almost permanently; skip the full Step() call.
+        if constexpr (Detail) profiler_.SetPhase(ProfileZone::SlaveCpu);
         if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
         else slave_cpu_.Step();
     }
-    FinishCycleAfterCpus();
+    FinishCycleAfterCpus<Detail>();
 }
 
+template <bool Detail>
 void Machine::FinishCycleAfterCpus() {
     // Step these at each architectural CPU tick: a write in the last
     // tick before a sample edge must affect that edge, never the
     // previous sample in this 64-cycle peripheral slice.
+    if constexpr (Detail) profiler_.SetPhase(ProfileZone::GraphicsEngine);
     bda_.GraphicsEngine().AdvanceCycles(1);
+    if constexpr (Detail) profiler_.SetPhase(ProfileZone::AudioDsp);
     bda_.AudioDsp().AdvanceCpuCycle(spec_.cpu_clock_hz);
     if (pending_hard_reset_ || pending_soft_reset_) {
         ProcessPendingResets();
     }
 }
 
+template <bool Detail>
 CycleCount Machine::RunBatch(CycleCount limit) {
     // Between device accesses the CPUs only touch their caches and SDRAM,
     // which no other device reads before the horizon. Interrupt inputs and
@@ -345,6 +365,7 @@ CycleCount Machine::RunBatch(CycleCount limit) {
     CycleCount done = 0;
     if (!batch_runs_slave_) {
         while (done < limit) {
+            if constexpr (Detail) profiler_.SetPhase(ProfileZone::MasterCpu);
             master_cpu_.Step();
             ++done;
             if (batch_device_access_) break;
@@ -353,23 +374,25 @@ CycleCount Machine::RunBatch(CycleCount limit) {
         }
         batch_active_ = false;
         // After a device access, earlier cycles were caught up by the hook.
-        CatchUpBatch();
-        if (batch_device_access_) FinishCycleAfterMaster();
+        CatchUpBatch<Detail>();
+        if (batch_device_access_) FinishCycleAfterMaster<Detail>();
         return done;
     }
     while (done < limit) {
+        if constexpr (Detail) profiler_.SetPhase(ProfileZone::MasterCpu);
         master_cpu_.Step();
         ++done;
         if (batch_device_access_) {
             batch_active_ = false;
-            FinishCycleAfterMaster();
+            FinishCycleAfterMaster<Detail>();
             return done;
         }
+        if constexpr (Detail) profiler_.SetPhase(ProfileZone::SlaveCpu);
         if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
         else slave_cpu_.Step();
         if (batch_device_access_) {
             batch_active_ = false;
-            FinishCycleAfterCpus();
+            FinishCycleAfterCpus<Detail>();
             return done;
         }
         ++batch_deferred_;
@@ -377,67 +400,34 @@ CycleCount Machine::RunBatch(CycleCount limit) {
         if (slave_cpu_.IsIdle()) break;
     }
     batch_active_ = false;
-    CatchUpBatch();
+    CatchUpBatch<Detail>();
     return done;
 }
 
-void Machine::RunCyclesFast(CycleCount count) {
+template <bool Detail>
+void Machine::RunCyclesCore(CycleCount count) {
     for (CycleCount i = 0; i < count; ++i) {
+        if constexpr (Detail) profiler_.SetPhase(ProfileZone::Interrupts);
         cde_.SetGpio1Input(board_->CdeGpio1Input());
         SyncCdeInterrupt();
         master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
         if (master_cpu_.IsIdle()) {
+            if constexpr (Detail) profiler_.SetPhase(ProfileZone::CpuIdle);
             if (const CycleCount skipped = SkipIdleCycles(count - i); skipped != 0) {
                 i += skipped - 1U;
                 continue;
             }
         }
+        if constexpr (Detail) profiler_.SetPhase(ProfileZone::CpuCore);
         if (const CycleCount horizon = BatchHorizon(count - i); horizon != 0) {
-            i += RunBatch(horizon) - 1U;
+            const CycleCount done = RunBatch<Detail>(horizon);
+            if constexpr (Detail) profiler_.RecordCpuBatch(done);
+            i += done - 1U;
             continue;
         }
+        if constexpr (Detail) profiler_.SetPhase(ProfileZone::MasterCpu);
         master_cpu_.Step();
-        FinishCycleAfterMaster();
-    }
-}
-
-void Machine::RunCyclesDetailed(CycleCount count) {
-    // Phase tags replace per-call clock reads: host clocks are too coarse on
-    // some platforms to time an individual 20-40 ns step, so the tool samples
-    // this tag from another thread instead.
-    for (CycleCount i = 0; i < count; ++i) {
-        profiler_.SetPhase(ProfileZone::Interrupts);
-        cde_.SetGpio1Input(board_->CdeGpio1Input());
-        SyncCdeInterrupt();
-        master_cpu_.SetExternalInterrupt(bda_.HasPendingInterrupt());
-
-        if (master_cpu_.IsIdle()) {
-            profiler_.SetPhase(ProfileZone::CpuIdle);
-            if (const CycleCount skipped = SkipIdleCycles(count - i); skipped != 0) {
-                i += skipped - 1U;
-                continue;
-            }
-        }
-
-        profiler_.SetPhase(ProfileZone::MasterCpu);
-        master_cpu_.Step();
-
-        profiler_.SetPhase(ProfileZone::SlaveCpu);
-        if (spec_.dual_cpu) {
-            slave_cpu_.SetExternalInterrupt(bda_.SlaveInterruptAsserted());
-            if (slave_cpu_.IsIdle()) slave_cpu_.SkipIdleCycles(1);
-            else slave_cpu_.Step();
-        }
-
-        profiler_.SetPhase(ProfileZone::GraphicsEngine);
-        bda_.GraphicsEngine().AdvanceCycles(1);
-
-        profiler_.SetPhase(ProfileZone::AudioDsp);
-        bda_.AudioDsp().AdvanceCpuCycle(spec_.cpu_clock_hz);
-
-        if (pending_hard_reset_ || pending_soft_reset_) {
-            ProcessPendingResets();
-        }
+        FinishCycleAfterMaster<Detail>();
     }
 }
 

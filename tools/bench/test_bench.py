@@ -368,6 +368,97 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(entry["hashes"], hashes())
         self.assertTrue(entry["deterministic"])
 
+    def test_suite_runs_each_window_serially_and_preserves_launch_settings(self) -> None:
+        suite = self.temp / "suite.json"
+        entries = [
+            {"name": "race", "profile": "fz35s", "rom": self.rom.name,
+             "ram": 16, "frames": 1300, "warmup": 1100, "input": ["650:A:6"]},
+            {"name": "shooter", "profile": "konami", "rom": self.rom.name,
+             "frames": 900, "warmup": 800, "gun": ["810:1:320:120:1:10"]},
+        ]
+        suite.write_text(json.dumps({"workloads": entries}), encoding="utf-8")
+
+        def execute(command, **kwargs):
+            frames = int(command[command.index("--frames") + 1])
+            warmup = int(command[command.index("--warmup") + 1])
+            return mock.Mock(returncode=0, stdout=(
+                f"BENCH frames={frames - warmup} cycles=1000 wall_s=1.0000 "
+                f"fps=100.00 realtime_pct=100.00 warmup={warmup}\n"
+                + "HASH video=" + "0" * 16 + " audio=" + "1" * 16
+                + " state=" + "2" * 16 + "\n"
+            ))
+
+        with mock.patch.object(sys, "argv", [
+            "bench.py", "--cli", str(self.cli), "--suite", str(suite),
+            "--repeat", "2", "--timeout", "7.5",
+            "--baseline", str(self.baseline_path),
+            "--save-baseline", str(self.baseline_path),
+        ]), mock.patch.object(bench, "git_commit", return_value="test"), \
+             mock.patch.object(bench.subprocess, "run", side_effect=execute) as calls, \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(bench.main(), 0)
+        payload = json.loads(self.baseline_path.read_text(encoding="utf-8"))["titles"]
+        self.assertEqual(set(payload), {"race", "shooter"})
+        self.assertEqual(payload["race"]["warmup"], 1100)
+        self.assertEqual(payload["shooter"]["frames"], 900)
+        self.assertEqual(len(calls.call_args_list), 4)
+        for call, entry in zip(calls.call_args_list, [entries[0]] * 2 + [entries[1]] * 2):
+            command = call.args[0]
+            self.assertEqual(call.kwargs["timeout"], 7.5)
+            self.assertEqual(command[command.index("--rom") + 1], str(self.rom))
+            self.assertEqual(int(command[command.index("--frames") + 1]), entry["frames"])
+            self.assertEqual(command[3:-4], payload[entry["name"]]["launch_args"])
+        self.assertIn("--ram", payload["race"]["launch_args"])
+        self.assertEqual(payload["shooter"]["inputs"], ["--gun", "810:1:320:120:1:10"])
+
+    def test_invalid_suite_is_rejected_before_any_workload_runs(self) -> None:
+        suite = self.temp / "suite.json"
+        valid = {"name": "a", "profile": "fz35s", "rom": str(self.rom), "frames": 20}
+        cases = [
+            [valid, {**valid, "name": "b", "rom": "missing.bin"}],
+            [valid, valid],
+            [valid, {**valid, "name": "b", "warmup": 20}],
+            [valid, {**valid, "name": "b", "frames": True}],
+            [valid, {**valid, "name": "b", "inputs": ["10:A"]}],
+        ]
+        for entries in cases:
+            with self.subTest(entries=entries):
+                suite.write_text(json.dumps({"workloads": entries}), encoding="utf-8")
+                with mock.patch.object(sys, "argv", ["bench.py", "--suite", str(suite)]), \
+                     mock.patch.object(bench, "run_title") as execute, \
+                     redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    bench.main()
+                self.assertEqual(error.exception.code, 2)
+                execute.assert_not_called()
+
+    def test_timeout_cannot_overwrite_baseline(self) -> None:
+        original = self.write_baseline(600, 32.0, hashes())
+        with mock.patch.object(sys, "argv", [
+            "bench.py", "--cli", str(self.cli), "--name", "demo",
+            "--profile", "fz35s", "--rom", str(self.rom), "--frames", "600",
+            "--timeout", "0.1", "--baseline", str(self.baseline_path),
+            "--save-baseline", str(self.baseline_path),
+        ]), mock.patch.object(bench, "git_commit", return_value="test"), \
+             mock.patch.object(bench.subprocess, "run", side_effect=bench.subprocess.TimeoutExpired("cli", .1)), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(bench.main(), 1)
+        self.assertEqual(self.baseline_path.read_bytes(), original)
+
+    def test_different_ram_is_not_compared_to_saved_launch(self) -> None:
+        # A changed launch must not cause a false regression or overwrite the
+        # previous workload identity, even when its frame range is unchanged.
+        self.write_baseline(600, 32.0, hashes(video=VIDEO_A))
+        data = json.loads(self.baseline_path.read_text(encoding="utf-8"))
+        data["titles"]["demo"]["launch_args"] = [
+            "--profile", "fz35s", "--rom", str(self.rom), "--ram", "8",
+        ]
+        self.baseline_path.write_text(json.dumps(data), encoding="utf-8")
+        original = self.baseline_path.read_bytes()
+        result, stdout, _ = self.invoke(["--ram", "16"], runs=[run(600, 8.0, hashes(video=VIDEO_B))])
+        self.assertEqual(result, 0)
+        self.assertNotIn("4.000x", stdout)
+        self.assertEqual(self.baseline_path.read_bytes(), original)
+
 
 if __name__ == "__main__":
     unittest.main()

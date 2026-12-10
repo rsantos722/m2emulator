@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
@@ -94,7 +95,8 @@ def load_baseline(path: Path) -> dict | None:
 
 
 def run_title(
-    cli_path: Path, title: dict, frames: int, repeats: int, warmup: int = 0
+    cli_path: Path, title: dict, frames: int, repeats: int, warmup: int = 0,
+    timeout: float = 60.0,
 ) -> tuple[list[dict], str | None]:
     command = [
         str(cli_path),
@@ -120,7 +122,10 @@ def run_title(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                timeout=timeout,
             )
+        except subprocess.TimeoutExpired:
+            return runs, f"exceeded {timeout:g}s timeout (including warmup)"
         except OSError as error:
             return runs, f"could not execute {cli_path}: {error}"
         if completed.returncode != 0:
@@ -150,6 +155,7 @@ def build_payload(cli_value: str, commit: str, rows: list[dict]) -> dict:
             "frames": row["frames"],
             "warmup": row["warmup"],
             "inputs": row["inputs"],
+            "launch_args": row["launch_args"],
             "wall_s": round(row["wall_s"], 6),
             "fps": round(row["fps"], 4),
             "realtime_pct": round(row["realtime_pct"], 4),
@@ -173,18 +179,76 @@ def write_json(path: Path, payload: dict) -> None:
         handle.write("\n")
 
 
+def prepare_title(entry: dict, base_dir: Path) -> dict:
+    """Validate a complete workload before any emulator process starts."""
+    allowed = {"name", "profile", "rom", "disc", "ram", "frames", "warmup", "input", "gun"}
+    if not isinstance(entry, dict) or entry.keys() - allowed:
+        raise ValueError("workload must be an object containing only supported launch fields")
+    for field in ("name", "profile", "rom"):
+        if not isinstance(entry.get(field), str) or not entry[field].strip():
+            raise ValueError(f"workload requires a nonempty {field}")
+    frames, warmup = entry.get("frames"), entry.get("warmup", 0)
+    if type(frames) is not int or frames < 1:
+        raise ValueError("frames must be at least 1")
+    if type(warmup) is not int or warmup < 0 or warmup >= frames:
+        raise ValueError("warmup must be at least 0 and less than frames")
+    launch_args = ["--profile", entry["profile"]]
+    for field in ("rom", "disc"):
+        asset = entry.get(field)
+        if field == "disc" and asset is None:
+            continue
+        if not isinstance(asset, str) or not asset:
+            raise ValueError(f"{field} must be a media path")
+        path = (base_dir / Path(asset).expanduser()).resolve()
+        if not path.is_file():
+            raise ValueError(f"media file not found: {path}")
+        launch_args += [f"--{field}", str(path)]
+    ram = entry.get("ram")
+    if ram is not None:
+        if type(ram) is not int or ram not in (8, 16):
+            raise ValueError("ram must be 8 or 16")
+        launch_args += ["--ram", str(ram)]
+    inputs: list[str] = []
+    for field in ("input", "gun"):
+        pulses = entry.get(field, [])
+        if not isinstance(pulses, list) or any(not isinstance(x, str) or not x for x in pulses):
+            raise ValueError(f"{field} must be a list of pulse specifications")
+        for pulse in pulses:
+            inputs += [f"--{field}", pulse]
+    return {"name": entry["name"], "args": launch_args + inputs,
+            "frames": frames, "warmup": warmup, "inputs": inputs}
+
+
+def load_suite(path: Path) -> list[dict]:
+    with path.open(encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict) or set(data) != {"workloads"}:
+        raise ValueError("suite must contain a workloads list")
+    entries = data["workloads"]
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("workloads must be a nonempty list")
+    titles = [prepare_title(entry, path.parent) for entry in entries]
+    if len({title["name"] for title in titles}) != len(titles):
+        raise ValueError("workload names must be unique")
+    return titles
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", default=DEFAULT_CLI, help=f"emulator CLI (default: {DEFAULT_CLI})")
-    parser.add_argument("--name", required=True, help="benchmark name used as the baseline key")
-    parser.add_argument("--profile", required=True, help="hardware profile passed to m2emu-cli")
-    parser.add_argument("--rom", required=True, metavar="PATH", help="boot ROM or ROM ZIP path")
+    parser.add_argument("--suite", metavar="PATH", help="JSON file of workloads to run serially")
+    parser.add_argument("--timeout", type=float, default=60.0, metavar="SECONDS",
+                        help="wall-time limit per run, including warmup (default: 60)")
+    parser.add_argument("--ram", type=int, choices=(8, 16), help="installed RAM in MiB")
+    parser.add_argument("--name", help="benchmark name used as the baseline key")
+    parser.add_argument("--profile", help="hardware profile passed to m2emu-cli")
+    parser.add_argument("--rom", metavar="PATH", help="boot ROM or ROM ZIP path")
     parser.add_argument("--disc", metavar="PATH", help="optional disc image path")
-    parser.add_argument("--frames", required=True, type=int, metavar="N", help="frames to execute")
+    parser.add_argument("--frames", type=int, metavar="N", help="frames to execute")
     parser.add_argument(
         "--warmup",
         type=int,
-        default=0,
+        default=None,
         metavar="N",
         help="run N frames before timing starts, e.g. to skip boot and menus (default: 0)",
     )
@@ -222,12 +286,26 @@ def main() -> int:
     parser.add_argument("--json", metavar="PATH", help="write measured results as JSON")
     args = parser.parse_args()
 
-    if args.frames < 1:
-        parser.error("--frames must be at least 1")
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
-    if args.warmup < 0 or args.warmup >= args.frames:
-        parser.error("--warmup must be at least 0 and less than --frames")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be finite and greater than 0")
+    try:
+        if args.suite:
+            single_fields = (args.name, args.profile, args.rom, args.disc,
+                             args.ram, args.frames, args.warmup)
+            if any(value is not None for value in single_fields) or args.input or args.gun:
+                parser.error("--suite cannot be combined with individual workload options")
+            titles = load_suite(resolve(args.suite))
+        else:
+            titles = [prepare_title({
+                "name": args.name, "profile": args.profile, "rom": args.rom,
+                "disc": args.disc, "ram": args.ram, "frames": args.frames,
+                "warmup": args.warmup if args.warmup is not None else 0,
+                "input": args.input, "gun": args.gun,
+            }, Path.cwd())]
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
     cli_path = resolve(args.cli)
     if not cli_path.is_file():
@@ -237,20 +315,6 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-
-    launch_args = ["--profile", args.profile, "--rom", str(resolve(args.rom))]
-    if args.disc:
-        launch_args += ["--disc", str(resolve(args.disc))]
-    for asset in (args.rom, args.disc):
-        if asset is not None and not resolve(asset).is_file():
-            parser.error(f"media file not found: {asset}")
-    inputs: list[str] = []
-    for spec in args.input:
-        inputs += ["--input", spec]
-    for spec in args.gun:
-        inputs += ["--gun", spec]
-    launch_args += inputs
-    titles = [{"name": args.name, "args": launch_args}]
 
     baseline_path = resolve(args.baseline)
     try:
@@ -265,8 +329,8 @@ def main() -> int:
     failed = False
 
     for title in titles:
-        frames = args.frames
-        runs, error = run_title(cli_path, title, frames, args.repeat, args.warmup)
+        frames, warmup, inputs = title["frames"], title["warmup"], title["inputs"]
+        runs, error = run_title(cli_path, title, frames, args.repeat, warmup, args.timeout)
         if error is not None or not runs:
             print(f"error: {title['name']} failed: {error}", file=sys.stderr)
             failed = True
@@ -292,10 +356,12 @@ def main() -> int:
             mismatch = []
             if base_entry.get("frames") != frames:
                 mismatch.append(f"baseline {base_entry.get('frames')} frames")
-            if base_warmup != args.warmup:
+            if base_warmup != warmup:
                 mismatch.append(f"baseline warmup {base_warmup}")
             if base_inputs != inputs:
                 mismatch.append("baseline inputs differ")
+            if "launch_args" in base_entry and base_entry["launch_args"] != title["args"]:
+                mismatch.append("baseline launch arguments differ")
             if not mismatch:
                 base_wall = base_entry.get("wall_s")
                 if (
@@ -342,8 +408,9 @@ def main() -> int:
             {
                 "name": title["name"],
                 "frames": frames,
-                "warmup": args.warmup,
+                "warmup": warmup,
                 "inputs": inputs,
+                "launch_args": title["args"],
                 "wall_s": bench["wall_s"],
                 "fps": bench["fps"],
                 "realtime_pct": bench["realtime_pct"],
