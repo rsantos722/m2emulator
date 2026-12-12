@@ -387,7 +387,10 @@ u32 Ppc602::FetchDecodedSlow(u32 pa, bool cache_inhibited, OpHandler &handler) {
     InstructionBlock *block = cached_instruction_block_;
     if (!cache_inhibited && (state_.hid0 & kInstructionCacheEnable) != 0 && block != nullptr &&
         block->valid && block->base == (pa & ~31U)) {
-        return DecodeIntoBlock(*block, (pa >> 2U) & 7U, handler);
+        const unsigned index = (pa >> 2U) & 7U;
+        handler = block->handlers[index];
+        if (handler == nullptr) return DecodeIntoBlock(*block, index, handler);
+        return op;
     }
     handler = DecodeMemoized(op);
     return op;
@@ -492,7 +495,16 @@ CycleCount Ppc602::Step() {
     }
     u32 pa = 0;
     MemoryAttributes attributes;
-    if (!TranslateInstructionFast(state_.pc, pa, attributes)) {
+    // A known effective-to-physical block mapping already includes the MMU
+    // permission/attribute checks. Keep cache enable, validity and generation
+    // guards live; no fetch/LRU update occurs before the IABR check below.
+    InstructionBlock* block = cached_instruction_block_;
+    const bool decoded_hit = predecode_enabled_ &&
+        (state_.hid0 & kInstructionCacheEnable) != 0 && block != nullptr && block->valid &&
+        cached_fetch_generation_ == translation_generation_ &&
+        cached_fetch_ea_base_ == (state_.pc & ~31U) &&
+        cached_fetch_pa_base_ == block->base;
+    if (!decoded_hit && !TranslateInstructionFast(state_.pc, pa, attributes)) {
         AdvanceTimersForStep();
         return 1;
     }
@@ -505,8 +517,25 @@ CycleCount Ppc602::Step() {
         return 1;
     }
     OpHandler handler = nullptr;
-    const u32 op = predecode_enabled_ ? FetchDecoded(pa, !attributes.cacheable, handler)
-                                      : FetchInstructionFast(pa, !attributes.cacheable);
+    u32 op;
+    if (decoded_hit) {
+        cached_instruction_set_->least_recently_used = cached_instruction_way_ ^ 1U;
+        const unsigned index = (state_.pc >> 2U) & 7U;
+        op = block->words[index];
+        handler = block->handlers[index];
+        if (handler == nullptr) DecodeIntoBlock(*block, index, handler);
+    } else if (predecode_enabled_) {
+        op = FetchDecoded(pa, !attributes.cacheable, handler);
+        block = cached_instruction_block_;
+        if (attributes.cacheable && (state_.hid0 & kInstructionCacheEnable) != 0 &&
+            block != nullptr && block->valid && block->base == (pa & ~31U)) {
+            cached_fetch_ea_base_ = state_.pc & ~31U;
+            cached_fetch_pa_base_ = pa & ~31U;
+            cached_fetch_generation_ = translation_generation_;
+        }
+    } else {
+        op = FetchInstructionFast(pa, !attributes.cacheable);
+    }
     const u32 pc = state_.pc;
     // Trace state is sampled before execution: mtmsr takes effect for the
     // following instruction, matching the 602's completion-time trace rule.

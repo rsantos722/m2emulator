@@ -186,6 +186,11 @@ class Ppc602 : public CacheSnooper {
     InstructionSet *cached_instruction_set_ = nullptr;
     InstructionBlock *cached_instruction_block_ = nullptr;
     unsigned cached_instruction_way_ = 0;
+    /// Effective mapping of the last decoded block. Translation changes bump
+    /// the generation; cache invalidation still gates this on block.valid.
+    u32 cached_fetch_ea_base_ = 0;
+    u32 cached_fetch_pa_base_ = 0;
+    u64 cached_fetch_generation_ = 0;
     u32 FetchInstruction(u32 pa, bool cache_inhibited);
     [[nodiscard]] u32 FetchInstructionFast(u32 pa, bool cache_inhibited) {
         if (!cache_inhibited && (state_.hid0 & kInstructionCacheEnable) != 0 &&

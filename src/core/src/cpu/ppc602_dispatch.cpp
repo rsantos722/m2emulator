@@ -179,13 +179,43 @@ struct Ppc602Handlers {
         return true;
     }
 
-    // D-form integer and single-precision loads/stores, in the reference
+    // Aligned hits need no bus access, allocation or permission walk. Probe
+    // the same translation/cache entries as Load/Store, updating their real
+    // LRU and dirty state. Every other case retains the full access path.
+    template <unsigned Width, bool Store>
+    static u8* DataCacheHit(Ppc602& cpu, u32 ea) {
+        static_assert(Width == 1 || Width == 2 || Width == 4);
+        if (cpu.fault_ || (ea & (Width - 1U)) != 0 ||
+            (cpu.state_.dabr & 3U) != 0 || (cpu.state_.hid0 & Ppc602::kDataCacheEnable) == 0)
+            return nullptr;
+        const auto& translation = cpu.TranslationSlot(ea, false, Store);
+        if (!translation.valid || translation.generation != cpu.translation_generation_ ||
+            translation.ea_page != (ea & 0xFFFFF000U) || !translation.attributes.cacheable)
+            return nullptr;
+        if constexpr (Store) {
+            // Global stores must broadcast even on a local hit, and a
+            // write-through hit must reach memory before changing the line.
+            if (translation.attributes.coherent || translation.attributes.write_through)
+                return nullptr;
+        }
+        const u32 pa = translation.pa_page | (ea & 0xFFFU);
+        auto* line = cpu.FindDataCacheLine(pa);
+        if (line == nullptr) return nullptr;
+        if constexpr (Store) {
+            cpu.reservation_valid_ = false;
+            line->dirty = true;
+        }
+        return line->bytes.data() + (pa & (Ppc602::kCacheLineBytes - 1U));
+    }
+
+    // D/X-form integer and single-precision loads/stores, in the reference
     // order: FP-unavailable, invalid update form, FP alignment, then access.
-    template <unsigned Width, bool Store, bool Update, bool Fp, bool Sign>
+    template <unsigned Width, bool Store, bool Update, bool Fp, bool Sign, bool Indexed = false>
     static bool LoadStore(Ppc602 &cpu, u32 op) {
         auto &state = cpu.state_;
         const unsigned d = FieldD(op), a = FieldA(op);
-        const u32 ea = (a == 0 ? 0U : state.gpr[a]) + SignedImmediate(op);
+        const u32 ea = (a == 0 ? 0U : state.gpr[a]) +
+                       (Indexed ? state.gpr[FieldB(op)] : SignedImmediate(op));
         if (Fp && (state.msr & 0x2000U) == 0) {
             cpu.RaiseException(0x800);
             return true;
@@ -201,9 +231,22 @@ struct Ppc602Handlers {
         }
         if constexpr (Store) {
             const u64 value = Fp ? std::bit_cast<u32>(state.fpr[d]) : state.gpr[d];
-            cpu.Store(ea, value, Width);
+            if (u8* cell = DataCacheHit<Width, true>(cpu, ea)) {
+                if constexpr (Width == 1) *cell = static_cast<u8>(value);
+                else if constexpr (Width == 2) WriteBe16(cell, static_cast<u16>(value));
+                else WriteBe32(cell, static_cast<u32>(value));
+            } else {
+                cpu.Store(ea, value, Width);
+            }
         } else {
-            const u64 value = cpu.Load(ea, Width);
+            u64 value;
+            if (const u8* cell = DataCacheHit<Width, false>(cpu, ea)) {
+                if constexpr (Width == 1) value = *cell;
+                else if constexpr (Width == 2) value = ReadBe16(cell);
+                else value = ReadBe32(cell);
+            } else {
+                value = cpu.Load(ea, Width);
+            }
             if (!cpu.fault_) {
                 if constexpr (Fp) {
                     state.fpr[d] = std::bit_cast<float>(static_cast<u32>(value));
@@ -261,6 +304,44 @@ Ppc602::OpHandler Ppc602::Decode(u32 op) noexcept {
         return &H::LogicalImmediate;
     case 31:
         switch (ExtendedOpcode(op)) {
+        case 23:
+            return &H::LoadStore<4, false, false, false, false, true>;
+        case 55:
+            return &H::LoadStore<4, false, true, false, false, true>;
+        case 87:
+            return &H::LoadStore<1, false, false, false, false, true>;
+        case 119:
+            return &H::LoadStore<1, false, true, false, false, true>;
+        case 279:
+            return &H::LoadStore<2, false, false, false, false, true>;
+        case 311:
+            return &H::LoadStore<2, false, true, false, false, true>;
+        case 343:
+            return &H::LoadStore<2, false, false, false, true, true>;
+        case 375:
+            return &H::LoadStore<2, false, true, false, true, true>;
+        case 151:
+            return &H::LoadStore<4, true, false, false, false, true>;
+        case 183:
+            return &H::LoadStore<4, true, true, false, false, true>;
+        case 215:
+            return &H::LoadStore<1, true, false, false, false, true>;
+        case 247:
+            return &H::LoadStore<1, true, true, false, false, true>;
+        case 407:
+            return &H::LoadStore<2, true, false, false, false, true>;
+        case 439:
+            return &H::LoadStore<2, true, true, false, false, true>;
+        case 535:
+            return &H::LoadStore<4, false, false, true, false, true>;
+        case 567:
+            return &H::LoadStore<4, false, true, true, false, true>;
+        case 663:
+            return &H::LoadStore<4, true, false, true, false, true>;
+        case 695:
+            return &H::LoadStore<4, true, true, true, false, true>;
+        case 983:
+            return &H::LoadStore<4, true, false, true, false, true>;
         case 0:
         case 32:
             return &H::CompareRegisters;

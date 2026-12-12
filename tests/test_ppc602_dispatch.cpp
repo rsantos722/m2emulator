@@ -261,5 +261,109 @@ int main() {
             }
         }
     }
+    // Exercise warm data translations and resident cache hits without debugger
+    // state writes between instructions. The reference keeps the general
+    // memory dispatcher/accessors. DMA invalidation and flushes make dirty
+    // cache contents observable as well as comparing every architectural step.
+    const auto dform = [](u32 primary, u32 d, u32 a, u32 immediate) {
+        return (primary << 26U) | (d << 21U) | (a << 16U) | (immediate & 0xFFFFU);
+    };
+    const auto xform = [](u32 xo, u32 d, u32 a, u32 b) {
+        return (31U << 26U) | (d << 21U) | (a << 16U) | (b << 11U) | (xo << 1U);
+    };
+    const std::array<u32, 20> memory_program{
+        dform(32, 4, 10, 0), dform(36, 5, 10, 4),
+        dform(34, 6, 10, 7), dform(38, 6, 10, 8),
+        dform(40, 7, 10, 6), dform(42, 8, 10, 6), dform(44, 7, 10, 10),
+        dform(48, 2, 10, 12), dform(52, 2, 10, 16),
+        xform(23, 9, 10, 11), xform(151, 9, 10, 11),
+        xform(87, 12, 10, 11), xform(407, 12, 10, 11),
+        xform(20, 14, 0, 10), // lwarx establishes a reservation
+        dform(36, 5, 10, 4),  // a warm cache-hit stw must cancel it
+        xform(150, 14, 0, 10) | 1U, // stwcx. must fail
+        dform(32, 13, 10, 1), // unaligned access: full byte-wise path
+        dform(14, 11, 11, 4), dform(28, 11, 11, 60),
+        0x4bffffb4U, // b -76
+    };
+    for (const u32 attributes : {0U, 2U, 4U, 8U}) {
+        for (Core* core : {&fast, &reference}) core->cpu->Reset();
+        reset_memory(0x12340000U + attributes);
+        for (unsigned i = 0; i < memory_program.size(); ++i)
+            for (Core* core : {&fast, &reference})
+                WriteBe32(core->Ram(kCode + i * 4U, 4), memory_program[i]);
+        Ppc602State state{};
+        state.pc = kCode;
+        state.msr = 0x2000U;
+        state.gpr[5] = 0x89abcdefU;
+        state.gpr[10] = kData;
+        state.gpr[11] = 28;
+        Seed(fast, state, kIcacheEnable | 0x4000U | attributes);
+        Seed(reference, state, kIcacheEnable | 0x4000U | attributes);
+        for (unsigned step = 0; step < 1024U; ++step) {
+            if (step == 400U || step == 800U) {
+                for (Core* core : {&fast, &reference}) {
+                    core->bus.DmaWrite(kData, 64);
+                    core->bus.Write32(kData, step);
+                }
+            }
+            fast.cpu->Step();
+            reference.cpu->Step();
+            CHECK(SameState(fast.cpu->State(), reference.cpu->State()));
+            CHECK(same_memory());
+            CHECK(fast.bus.WriteGeneration() == reference.bus.WriteGeneration());
+        }
+        for (Core* core : {&fast, &reference}) core->bus.DmaRead(kData, kDataSize);
+        CHECK(same_memory());
+    }
+
+    // Remap the very block being executed through guest mtspr. The next
+    // instruction must come from the new physical block even though its
+    // effective address is adjacent to the previous decoded cache hit.
+    for (Core* core : {&fast, &reference}) {
+        core->cpu->Reset();
+        constexpr u32 ea = 0x10000000U, first = mem::kSdramBase + 0x20000U;
+        constexpr u32 second = mem::kSdramBase + 0x40000U, spr = 529U; // IBAT0L
+        WriteBe32(core->Ram(first, 4), dform(14, 4, 4, 1));
+        WriteBe32(core->Ram(first + 4U, 4), xform(467, 15, spr & 31U, spr >> 5U));
+        WriteBe32(core->Ram(first + 8U, 4), dform(14, 4, 4, 2));
+        WriteBe32(core->Ram(second + 8U, 4), dform(14, 4, 4, 8));
+        Ppc602State state{};
+        state.pc = ea;
+        state.msr = 0x20U;
+        state.ibat[0] = ea | 2U;
+        state.ibat[1] = first | 2U;
+        state.gpr[15] = second | 2U;
+        Seed(*core, state, kIcacheEnable);
+    }
+    for (unsigned step = 0; step < 3U; ++step) {
+        fast.cpu->Step();
+        reference.cpu->Step();
+        CHECK(SameState(fast.cpu->State(), reference.cpu->State()));
+    }
+    CHECK(fast.cpu->State().gpr[4] == 9U);
+
+    // A breakpoint enabled by guest mtspr must still trap on a warm fetch or
+    // data-cache hit. These writes intentionally do not invalidate MMU entries.
+    for (const bool instruction_breakpoint : {false, true}) {
+        for (Core* core : {&fast, &reference}) {
+            core->cpu->Reset();
+            const u32 spr = instruction_breakpoint ? 1010U : 1013U;
+            const u32 mtspr = xform(467, 15, spr & 31U, spr >> 5U);
+            const u32 words[]{dform(32, 4, 10, 0), dform(36, 4, 10, 4), mtspr, 0x4bfffff4U};
+            for (unsigned i = 0; i < 4U; ++i) WriteBe32(core->Ram(kCode + i * 4U, 4), words[i]);
+            Ppc602State state{};
+            state.pc = kCode;
+            state.gpr[10] = kData;
+            state.gpr[15] = instruction_breakpoint ? kCode | 2U : kData | 5U;
+            Seed(*core, state, kIcacheEnable | 0x4000U);
+        }
+        // First pass fills the lines and arms the breakpoint; second pass traps.
+        for (unsigned step = 0; step < 5U; ++step) {
+            fast.cpu->Step();
+            reference.cpu->Step();
+            CHECK(SameState(fast.cpu->State(), reference.cpu->State()));
+        }
+        CHECK(fast.cpu->State().pc == (instruction_breakpoint ? 0x1300U : 0x300U));
+    }
     return EXIT_SUCCESS;
 }
