@@ -82,6 +82,17 @@ TriangleEngine::TextureState TriangleEngine::PrepareTexture() const {
     state.constant0 = Unpack(registers_[0x6440U / 4U]);
     state.constant1 = Unpack(registers_[0x6444U / 4U]);
     if (raster_fast_path_enabled_) {
+        // Mip geometry and routing stay fixed throughout the draw. Prepare
+        // only reachable levels, retaining the reference per-tap TRAM wrap.
+        for (u32 i = 0; i <= state.lod; ++i) {
+            state.levels[i] = {std::max(state.width >> i, 1U),
+                               std::max(state.height >> i, 1U),
+                               state.umask >> i, state.vmask >> i,
+                               state.level_base[i] * 8U, static_cast<float>(1U << i)};
+        }
+        state.palette_color = (state.control >> 8U) & 7U;
+        state.palette_alpha = (state.control >> 11U) & 7U;
+        state.palette_ssb = (state.control >> 14U) & 7U;
         // These layouts match the framebuffer unpackers exactly, including
         // SSB and alpha. Other packed widths retain the MSB-first reader.
         state.packed16 =
@@ -113,11 +124,19 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
     const u32 bits = state.bits, umask = state.umask, vmask = state.vmask;
     const u32 lod = state.lod, width = state.width, height = state.height;
     auto sample = [&](int x, int y, u32 level) {
-        const u32 level_width = std::max(width >> level, 1U);
-        const u32 level_height = std::max(height >> level, 1U);
-        const u32 tx = std::min(static_cast<u32>(x) & (umask >> level), level_width - 1U);
-        const u32 ty = std::min(static_cast<u32>(y) & (vmask >> level), level_height - 1U);
-        u32 at = (state.level_base[level] * 8U) + (ty * level_width + tx) * bits;
+        u32 at;
+        if (raster_fast_path_enabled_) {
+            const auto& mip = state.levels[level];
+            const u32 tx = std::min(static_cast<u32>(x) & mip.umask, mip.width - 1U);
+            const u32 ty = std::min(static_cast<u32>(y) & mip.vmask, mip.height - 1U);
+            at = mip.base_bits + (ty * mip.width + tx) * bits;
+        } else {
+            const u32 level_width = std::max(width >> level, 1U);
+            const u32 level_height = std::max(height >> level, 1U);
+            const u32 tx = std::min(static_cast<u32>(x) & (umask >> level), level_width - 1U);
+            const u32 ty = std::min(static_cast<u32>(y) & (vmask >> level), level_height - 1U);
+            at = (state.level_base[level] * 8U) + (ty * level_width + tx) * bits;
+        }
         auto read = [&](u32 n) {
             if (n == 0)
                 return 0U;
@@ -198,11 +217,12 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
                       registers_[(0x6000U + (((index + (state.control & 255U)) & 255U) * 4U)) / 4U])
                 : Color{};
         const Color& constant = sb ? state.constant1 : state.constant0;
-        const u32 pc = (state.control >> 8U) & 7U, pa = (state.control >> 11U) & 7U;
+        const u32 pc = raster_fast_path_enabled_ ? state.palette_color : (state.control >> 8U) & 7U,
+                  pa = raster_fast_path_enabled_ ? state.palette_alpha : (state.control >> 11U) & 7U;
         for (u32 c = 0; c < 3; ++c)
             tex[c] = pc == 0 ? constant[c] : pc == 2 ? pip[c] : tex[c];
         tex[3] = pa == 0 ? constant[3] : pa == 2 ? pip[3] : tex[3];
-        const u32 ps = (state.control >> 14U) & 7U;
+        const u32 ps = raster_fast_path_enabled_ ? state.palette_ssb : (state.control >> 14U) & 7U;
         tex[4] = ps == 0 ? constant[4] : ps == 2 ? pip[4] : tex[4];
         if (cached) {
             cached->color = tex;
@@ -227,7 +247,8 @@ TriangleEngine::Color TriangleEngine::Texture(float u, float v, float footprint,
     const u32 filter_shift = footprint <= 1 ? 4U : level == lod ? 10U : 7U;
     const u32 filter = (state.filter_word >> filter_shift) & 7U;
     auto filtered = [&](u32 mip, bool bilinear) {
-        const float scale = static_cast<float>(1U << mip);
+        const float scale = raster_fast_path_enabled_ ? state.levels[mip].scale
+                                                     : static_cast<float>(1U << mip);
         const float mu = u / scale, mv = v / scale;
         const int x = static_cast<int>(std::floor(mu)), y = static_cast<int>(std::floor(mv));
         Color result = sample(x, y, mip);
@@ -360,6 +381,24 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
     const Color ac_constant = Unpack(Reg(0x805c)), ac_ssb_constant = Unpack(Reg(0x8060));
     const Color bc_constant = Unpack(Reg(0x8068)), bc_ssb_constant = Unpack(Reg(0x806c));
     const u32 blend_control = Reg(0x8070);
+    // Decode triangle-constant blend controls before entering the pixel loop.
+    const bool ac_ssb = ((ac_control >> 2U) & 3U) == 1;
+    const bool bc_ssb = ((bc_control >> 2U) & 3U) == 1;
+    const u32 op = (blend_control >> 3U) & 31U;
+    // The blend truth table is triangle-constant. Bits 0..3 of a
+    // bitwise op are the four select combinations, so the byte
+    // blend can be applied with masks instead of a bit loop.
+    const u32 truth0 = (op & 1U) != 0 ? 0xFFU : 0U;
+    const u32 truth1 = (op & 2U) != 0 ? 0xFFU : 0U;
+    const u32 truth2 = (op & 4U) != 0 ? 0xFFU : 0U;
+    const u32 truth3 = (op & 8U) != 0 ? 0xFFU : 0U;
+    const bool blend_wrap = (op & 2U) != 0;
+    // The divisor is 1, 2 or 4, so multiplying by its exact
+    // reciprocal is bit-identical to dividing.
+    const float blend_scale =
+        1.0F / static_cast<float>(1U << std::min(blend_control & 7U, 2U));
+    const u32 ac_select = (ac_control >> 6U) & 3U, ac_coef = (ac_control >> 1U) & 0x19U;
+    const u32 bc_select = (bc_control >> 6U) & 3U, bc_coef = (bc_control >> 1U) & 0x19U;
     // ALU 0x1a's truth table (1010) returns B's quantized byte regardless
     // of A. B control 0x20 selects source RGB times the constant selected by
     // fragment SSB; ALU control 0xd0 has no output scaling. Preserve the
@@ -724,28 +763,12 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 for (u32 ch = 0; ch < 3; ++ch)
                     out[ch] = kUnit255[Byte(src[ch] * factor[ch])];
             } else if (blend_enabled) {
-                const bool ac_ssb = ((ac_control >> 2U) & 3U) == 1;
-                const bool bc_ssb = ((bc_control >> 2U) & 3U) == 1;
-                const u32 op = (blend_control >> 3U) & 31U;
-                // The blend truth table is triangle-constant. Bits 0..3 of a
-                // bitwise op are the four select combinations, so the byte
-                // blend can be applied with masks instead of a bit loop.
-                const u32 truth0 = (op & 1U) != 0 ? 0xFFU : 0U;
-                const u32 truth1 = (op & 2U) != 0 ? 0xFFU : 0U;
-                const u32 truth2 = (op & 4U) != 0 ? 0xFFU : 0U;
-                const u32 truth3 = (op & 8U) != 0 ? 0xFFU : 0U;
-                const bool blend_wrap = (op & 2U) != 0;
-                // The divisor is 1, 2 or 4, so multiplying by its exact
-                // reciprocal is bit-identical to dividing.
-                const float blend_scale =
-                    1.0F / static_cast<float>(1U << std::min(blend_control & 7U, 2U));
                 const bool assb = ac_ssb ? src[4] != 0 : out[4] != 0;
                 const bool bssb = bc_ssb ? src[4] != 0 : out[4] != 0;
                 const Color& ac = assb ? ac_ssb_constant : ac_constant;
                 const Color& bc = bssb ? bc_ssb_constant : bc_constant;
                 for (u32 ch = 0; ch < 3; ++ch) {
-                    auto mult = [&](u32 ctl, bool side) {
-                        const u32 sel = (ctl >> 6U) & 3U, coef = (ctl >> 1U) & 0x19U;
+                    auto mult = [&](u32 sel, u32 coef, bool side) {
                         float input = sel == 0   ? (side ? out[ch] : src[ch])
                                       : sel == 1 ? light_constant[ch]
                                       : sel == 2 ? 1 - (side ? src[ch] : out[ch])
@@ -760,7 +783,7 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                             factor = 1 - factor;
                         return input * factor;
                     };
-                    const float av = mult(ac_control, true), bv = mult(bc_control, false);
+                    const float av = mult(ac_select, ac_coef, true), bv = mult(bc_select, bc_coef, false);
                     out[ch] = op == 0x1c             ? av
                               : op == 0x1a           ? bv
                               : op == 0x10           ? 0

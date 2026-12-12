@@ -50,7 +50,11 @@ void Dspp::AdvanceCycles(CycleCount cycles, u32 cpu_clock_hz) {
     } while (cycles != 0);
 }
 std::vector<i16> Dspp::DrainStereoSamples() {
-    std::vector<i16> result; result.swap(samples_); return result;
+    std::vector<i16> result; DrainStereoSamples(result); return result;
+}
+void Dspp::DrainStereoSamples(std::vector<i16>& destination) {
+    destination.clear();
+    destination.swap(samples_);
 }
 void Dspp::StepSampleFrame(i16& left, i16& right) {
     ++frame_count_;

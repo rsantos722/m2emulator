@@ -1,7 +1,7 @@
 #pragma once
 
 #include <array>
-#include <deque>
+#include <cassert>
 #include <functional>
 #include <span>
 #include <vector>
@@ -58,6 +58,9 @@ public:
         if (cpu_clock_hz != 0) cycle_remainder_ += cycles * kSampleRateHz;
     }
     std::vector<i16> DrainStereoSamples();
+    /// Replace the destination's contents with pending samples, returning its
+    /// cleared storage to the producer for reuse on subsequent frames.
+    void DrainStereoSamples(std::vector<i16>& destination);
     void SetInterruptCallback(std::function<void(bool)> callback) { interrupt_callback_ = std::move(callback); }
 
     [[nodiscard]] std::string_view Name() const noexcept override { return "BDA::DSPP"; }
@@ -68,10 +71,35 @@ private:
     AddressBus& bus_;
     std::array<u16, kNmemWords> nmem_{};
     std::array<i16, kDmemWords> dmem_{};
+    /// Hardware FIFOs hold at most eight entries. Callers retain the hardware
+    /// full/empty rules; the storage itself never allocates or drops samples.
+    template <typename T>
+    struct SampleFifo {
+        std::array<T, 8> values{};
+        unsigned head = 0, count = 0;
+        [[nodiscard]] bool empty() const noexcept { return count == 0; }
+        [[nodiscard]] unsigned size() const noexcept { return count; }
+        [[nodiscard]] const T& operator[](std::size_t index) const noexcept {
+            assert(index < count);
+            return values[(head + index) & 7U];
+        }
+        [[nodiscard]] const T& front() const noexcept { return (*this)[0]; }
+        void push_back(const T& value) noexcept {
+            assert(count < values.size());
+            values[(head + count) & 7U] = value;
+            ++count;
+        }
+        void pop_front() noexcept {
+            assert(count != 0);
+            head = (head + 1U) & 7U;
+            --count;
+        }
+        void clear() noexcept { head = count = 0; }
+    };
     struct Channel {
         std::array<u32, 4> dma{};
         u32 flags = 0;
-        std::deque<i16> fifo;
+        SampleFifo<i16> fifo;
         i16 previous = 0;
         i16 current = 0;
     };
@@ -123,7 +151,7 @@ private:
     u32 clock_ = 0, frame_ticks_ = 0;
     std::array<u32, 3> audio_config_{};
     bool input_ready_ = false;
-    std::deque<std::array<i16, 2>> output_fifo_;
+    SampleFifo<std::array<i16, 2>> output_fifo_;
     std::vector<i16> samples_;
     std::function<void(i16&, i16&)> output_mixer_;
     u64 cycle_remainder_ = 0;

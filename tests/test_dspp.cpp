@@ -81,6 +81,39 @@ int main() {
     dsp.Reset(); dsp.Write32(0x5000, 0x40003000); dsp.Write32(0x5004, 1); dsp.Write32(0x5200, 0x80000000);
     dsp.Write32(0x6008, 1); dsp.Write32(0x6000, 1); data(0x304, 0x8123);
     CHECK(bus.Read16(0x40003000) == 0x8123);
+    // CPU-fed FIFOs preserve peeks, full handling and order across wraparound.
+    dsp.Reset();
+    for (u16 round = 0; round < 6; ++round) {
+        for (u16 i = 0; i < 9; ++i) data(0x304, static_cast<u16>(round * 16U + i));
+        CHECK(dsp.Read32(0x1c14) == 8);
+        CHECK(dsp.Read32(0x1c00) == round * 16U);
+        CHECK(dsp.Read32(0x1c04) == round * 16U + 1U);
+        for (u16 i = 0; i < 3; ++i) CHECK(dsp.Read32(0x1c10) == round * 16U + i);
+        for (u16 i = 8; i < 11; ++i) data(0x304, static_cast<u16>(round * 16U + i));
+        CHECK(dsp.Read32(0x1c00) == round * 16U + 3U);
+        CHECK(dsp.Read32(0x1c04) == round * 16U + 4U);
+        for (u16 i = 3; i < 11; ++i) CHECK(dsp.Read32(0x1c10) == round * 16U + i);
+        CHECK(dsp.Read32(0x1c14) == 0);
+        CHECK(dsp.Read32(0x1c00) == round * 16U + 10U);
+    }
+    data(0x304, 0x5678); dsp.Write32(0x6030, 1);
+    CHECK(dsp.Read32(0x1c14) == 0 && dsp.Read32(0x1c00) == 0);
+    // The DAC queue is also eight entries, with the first pair emitted next.
+    for (u16 round = 0; round < 6; ++round) {
+        for (u16 i = 0; i < 9; ++i) {
+            data(0x2e0, static_cast<u16>(round * 16U + i));
+            data(0x2e1, static_cast<u16>(0U - round * 16U - i));
+            data(0x3d7, 1);
+        }
+        CHECK(dsp.Read32(0x1f7c) == 8);
+        for (u16 i = 0; i < 8; ++i) {
+            dsp.StepSampleFrame(l, r);
+            CHECK(l == round * 16 + i && r == -static_cast<i16>(round * 16 + i));
+        }
+        CHECK(dsp.Read32(0x1f7c) == 0);
+    }
+    data(0x3d7, 1); dsp.Write32(0x6074, 4);
+    dsp.StepSampleFrame(l, r); CHECK(l == 0 && r == 0);
     // Register bases, JSR/RTS, saturation, conditional branch and sleep patching.
     dsp.Reset();
     constexpr u16 control[]{0x9440, 0x9000, 0xee00, 0x8807, 0x8380, 0x8000, 0x8000,
@@ -105,6 +138,27 @@ int main() {
     dsp.Reset(); dsp.AdvanceCycles(66666667, 66666667); CHECK(dsp.Read32(0x6044) == 44100);
     CHECK(dsp.DrainStereoSamples().size() == 88200);
     CHECK(dsp.DrainStereoSamples().empty());
+    // A reusable destination replaces old contents, preserves sample order
+    // through irregular drains, and leaves the rational sample clock intact.
+    dsp.Reset();
+    u16 generated = 0, consumed = 0;
+    dsp.SetOutputMixer([&](i16& left, i16& right) {
+        left = static_cast<i16>(generated++);
+        right = static_cast<i16>(-left);
+    });
+    std::vector<i16> reusable{123, 456};
+    for (const u32 cycles : {0U, 1511U, 1U, 3024U, 0U, 1512U, 4536U}) {
+        dsp.AdvanceCycles(cycles, 66666667);
+        dsp.DrainStereoSamples(reusable);
+        CHECK(reusable.size() == 2U * (generated - consumed));
+        for (std::size_t i = 0; i < reusable.size(); i += 2) {
+            CHECK(reusable[i] == consumed && reusable[i + 1] == -static_cast<i16>(consumed));
+            ++consumed;
+        }
+        CHECK(dsp.Read32(0x6044) == consumed);
+    }
+    dsp.Reset(); dsp.DrainStereoSamples(reusable); CHECK(reusable.empty());
+    dsp.SetOutputMixer({});
     dsp.Reset(); for (u32 i = 0; i < 1000; ++i) dsp.AdvanceCycles(66666, 66666667);
     dsp.AdvanceCycles(667, 66666667); CHECK(dsp.Read32(0x6044) == 44100);
     // Sample edges are ceil(N * cpu_clock / sample_rate), even across

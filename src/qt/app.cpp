@@ -403,6 +403,7 @@ int main(int argc, char* argv[]) {
 
     m2::u64 target_frame_ns = 1000000000ULL * machine->CyclesPerFrame() / machine->ProfileSpec().cpu_clock_hz;
     constexpr int max_queued_audio_bytes = static_cast<int>(m2::Dspp::kSampleRateHz) * 4 / 5;
+    std::vector<m2::i16> audio_buffer;
 
     machine->Bulldog().ControllerPort().SetMouseConnected(mouse_connected);
     machine->Bulldog().ControllerPort().SetFlightstickConnected(flightstick);
@@ -763,7 +764,7 @@ int main(int argc, char* argv[]) {
             machine->RunFrame();
             ++title_frames;
 
-            const auto audio_buffer = machine->DrainStereoSamples();
+            machine->DrainStereoSamples(audio_buffer);
             if (audio_stream && !audio_buffer.empty() &&
                 SDL_GetAudioStreamQueued(audio_stream) < max_queued_audio_bytes) {
                 SDL_PutAudioStreamData(audio_stream, audio_buffer.data(),

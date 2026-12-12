@@ -85,6 +85,12 @@ class TriangleEngine final : public MmioDevice {
         u32 bits = 0, umask = 0, vmask = 0, width = 0, height = 0, lod = 0;
         u32 filter_word = 0, control = 0;
         std::array<u32, 4> level_base{};
+        struct Level {
+            u32 width = 1, height = 1, umask = 0, vmask = 0, base_bits = 0;
+            float scale = 1;
+        };
+        std::array<Level, 4> levels{};
+        u32 palette_color = 0, palette_alpha = 0, palette_ssb = 0;
         Color constant0{}, constant1{};
         bool packed16 = false, packed32 = false, point_only = false, needs_pip = true;
         /// Texels of 1..8 bits are cached by raw field value; see texel_cache_.

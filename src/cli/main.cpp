@@ -619,8 +619,9 @@ int main(int argc, char** argv) {
         little(1, 2); little(2, 2); little(44100, 4); little(176400, 4);
         little(4, 2); little(16, 2); audio.write("data", 4); little(0, 4);
     }
+    std::vector<m2::i16> samples;
     auto drain_audio = [&]() {
-        auto samples = machine.DrainStereoSamples();
+        machine.DrainStereoSamples(samples);
         if (hash_output) {
             for (const auto sample : samples)
                 audio_hash.UpdateU16(std::bit_cast<m2::u16>(sample));

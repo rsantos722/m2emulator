@@ -54,6 +54,7 @@ public:
     bool LoadYmzRom(std::span<const u8> bytes) { return board_->LoadYmzRom(bytes); }
     void SetArcadeDips(u8 switches, bool low_res);
     std::vector<i16> DrainStereoSamples() { return bda_.AudioDsp().DrainStereoSamples(); }
+    void DrainStereoSamples(std::vector<i16>& destination) { bda_.AudioDsp().DrainStereoSamples(destination); }
     void SetControlPadConnected(u32 port, bool connected) { bda_.ControllerPort().SetControlPadConnected(port, connected); }
 
     /// Advance the emulated system by `cpu_cycles` cycles (stepping CPUs, VDU, scheduler).
