@@ -27,6 +27,9 @@ function(m2_apply_project_options target_name)
       # Deterministic IEEE-754 floating-point across GCC, Apple Clang, and Android NDK.
       -ffp-contract=off
       -fno-fast-math
+      # Math functions need not set errno, so floor/sqrt and friends can be
+      # inlined. Every floating-point result stays the same.
+      -fno-math-errno
     )
   endif()
 endfunction()

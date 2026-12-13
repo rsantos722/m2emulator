@@ -500,6 +500,33 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             blend_memo_stamp_ = 1;
         }
     }
+    // Fast-path spans interpolate every attribute in separate loops with no
+    // memory side effects or early exits, which compilers can vectorize. A
+    // SIMD lane performs the same correctly rounded operations, in the same
+    // order, as the per-sample reference (contraction and fast-math are off
+    // project-wide), so the values are bit-identical. Samples the shading
+    // loop later rejects merely have unused entries.
+    const bool attribute_pass = coverage_spans && needs_weights;
+    const bool perspective_divide = perspective && perspective_correct;
+    float* span_wb = nullptr;
+    if (attribute_pass) {
+        if (span_attributes_.empty())
+            span_attributes_.resize(kMaxSpanPixels * kSpanAttributeCount);
+        span_wb = span_attributes_.data();
+    }
+    float* const span_wc = span_wb + (attribute_pass ? kMaxSpanPixels : 0U);
+    float* const span_w = span_wc + (attribute_pass ? kMaxSpanPixels : 0U);
+    float* const span_u = span_w + (attribute_pass ? kMaxSpanPixels : 0U);
+    float* const span_v = span_u + (attribute_pass ? kMaxSpanPixels : 0U);
+    float* const span_footprint = span_v + (attribute_pass ? kMaxSpanPixels : 0U);
+    float* const span_r = span_footprint + (attribute_pass ? kMaxSpanPixels : 0U);
+    float* const span_g = span_r + (attribute_pass ? kMaxSpanPixels : 0U);
+    float* const span_b = span_g + (attribute_pass ? kMaxSpanPixels : 0U);
+    float* const span_a = span_b + (attribute_pass ? kMaxSpanPixels : 0U);
+    // The reference interpolation: differences from the first vertex.
+    const auto lerp = [](float wb, float wc, float av, float bv, float cv) {
+        return av + (wb * (bv - av) + wc * (cv - av));
+    };
     for (int y = y0; y < y1; ++y) {
         int span_x0 = x0, span_x1 = x1;
         if (coverage_spans) {
@@ -508,6 +535,52 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
             narrow(span_x0, span_x1, c, a, top_ca, py);
             narrow(span_x0, span_x1, a, b, top_ab, py);
             if (span_x0 >= span_x1) continue;
+        }
+        if (attribute_pass) {
+            const float py = static_cast<float>(y);
+            const int count = span_x1 - span_x0;
+            for (int i = 0; i < count; ++i) {
+                const float px = static_cast<float>(span_x0 + i);
+                const float wb = edge(c, a, px, py) / area, wc = edge(a, b, px, py) / area;
+                span_wb[i] = wb;
+                span_wc[i] = wc;
+                span_w[i] = lerp(wb, wc, a.w, b.w, c.w);
+            }
+            if (texture_enabled && perspective_divide) {
+                for (int i = 0; i < count; ++i) {
+                    // The shading loop skips samples whose W is zero or not
+                    // finite before reading these quotients.
+                    const float wb = span_wb[i], wc = span_wc[i], w = span_w[i];
+                    const float u = lerp(wb, wc, a.u, b.u, c.u) / w,
+                                v = lerp(wb, wc, a.v, b.v, c.v) / w;
+                    const float next_w = w + dw_dx;
+                    const float next_u = lerp(wb, wc, a.u, b.u, c.u) + du_dx,
+                                next_v = lerp(wb, wc, a.v, b.v, c.v) + dv_dx;
+                    const float divisor = next_w != 0 ? next_w : 1.0F;
+                    span_u[i] = u;
+                    span_v[i] = v;
+                    span_footprint[i] = std::max(std::abs(next_u / divisor - u),
+                                                 std::abs(next_v / divisor - v));
+                }
+            } else if (texture_enabled) {
+                for (int i = 0; i < count; ++i) {
+                    const float wb = span_wb[i], wc = span_wc[i];
+                    const float u = lerp(wb, wc, a.u, b.u, c.u), v = lerp(wb, wc, a.v, b.v, c.v);
+                    span_u[i] = u;
+                    span_v[i] = v;
+                    span_footprint[i] =
+                        std::max(std::abs(u + du_dx - u), std::abs(v + dv_dx - v));
+                }
+            }
+            if (!reuse_primitive) {
+                for (int i = 0; i < count; ++i) {
+                    const float wb = span_wb[i], wc = span_wc[i];
+                    span_r[i] = lerp(wb, wc, a.r, b.r, c.r);
+                    span_g[i] = lerp(wb, wc, a.g, b.g, c.g);
+                    span_b[i] = lerp(wb, wc, a.b, b.b, c.b);
+                    span_a[i] = lerp(wb, wc, a.a, b.a, c.a);
+                }
+            }
         }
         // Unsigned arithmetic preserves the reference address wrap, including
         // negative source/depth offsets. Keep coordinate validity checks at
@@ -593,34 +666,42 @@ void TriangleEngine::DrawTriangle(Vertex a, Vertex b, Vertex c, bool textured, b
                 status_flags |= 1;
                 continue;
             }
-            const float wb = needs_weights ? eb / area : 0.0F;
-            const float wc = needs_weights ? ec / area : 0.0F;
+            const std::size_t lane = static_cast<std::size_t>(x - span_x0);
+            const float wb = attribute_pass ? 0.0F : needs_weights ? eb / area : 0.0F;
+            const float wc = attribute_pass ? 0.0F : needs_weights ? ec / area : 0.0F;
             // Interpolate the differences from the first vertex. A flat
             // attribute then has zero slope and remains exact across a span.
-            auto interp = [&](float av, float bv, float cv) {
-                return av + (wb * (bv - av) + wc * (cv - av));
-            };
-            const Color prim = reuse_primitive
-                                   ? constant_primitive
+            auto interp = [&](float av, float bv, float cv) { return lerp(wb, wc, av, bv, cv); };
+            const Color prim = reuse_primitive ? constant_primitive
+                               : attribute_pass
+                                   ? Color{span_r[lane], span_g[lane], span_b[lane], span_a[lane]}
                                    : Color{interp(a.r, b.r, c.r), interp(a.g, b.g, c.g),
                                            interp(a.b, b.b, c.b), interp(a.a, b.a, c.a)};
             Color out = prim;
-            const float w = interp(a.w, b.w, c.w);
+            const float w = attribute_pass ? span_w[lane] : interp(a.w, b.w, c.w);
             if (texture_enabled) {
-                float u = interp(a.u, b.u, c.u), v = interp(a.v, b.v, c.v);
-                float next_u = u + du_dx, next_v = v + dv_dx;
-                if (perspective && perspective_correct) {
-                    if (!std::isfinite(w) || w == 0)
-                        continue;
-                    u /= w;
-                    v /= w;
-                    const float next_w = w + dw_dx;
-                    if (next_w != 0) {
-                        next_u /= next_w;
-                        next_v /= next_w;
+                float u, v, footprint;
+                if (perspective_divide && (!std::isfinite(w) || w == 0))
+                    continue;
+                if (attribute_pass) {
+                    u = span_u[lane];
+                    v = span_v[lane];
+                    footprint = span_footprint[lane];
+                } else {
+                    u = interp(a.u, b.u, c.u);
+                    v = interp(a.v, b.v, c.v);
+                    float next_u = u + du_dx, next_v = v + dv_dx;
+                    if (perspective_divide) {
+                        u /= w;
+                        v /= w;
+                        const float next_w = w + dw_dx;
+                        if (next_w != 0) {
+                            next_u /= next_w;
+                            next_v /= next_w;
+                        }
                     }
+                    footprint = std::max(std::abs(next_u - u), std::abs(next_v - v));
                 }
-                const float footprint = std::max(std::abs(next_u - u), std::abs(next_v - v));
                 const Color tex = Texture(u, v, footprint, texture_state);
                 const Color& constant = tex[4] != 0 ? texture_constant1 : texture_constant0;
                 if (!raster_fast_path_enabled_) {

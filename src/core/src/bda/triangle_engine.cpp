@@ -289,9 +289,29 @@ void TriangleEngine::LoadTexture() {
             snooped_line = line;
         }
     };
-    const auto read_byte = [&](u32 address) {
+    // Source bytes come from the 32-byte SDRAM line containing them. SDRAM is
+    // a whole number of lines, so a line is entirely RAM or entirely not;
+    // anything outside RAM still goes through the bus one access at a time.
+    u32 resolved_line = 1U; // Never a line address.
+    const u8* resolved_data = nullptr;
+    const auto resolve = [&](u32 address) {
+        const u32 line = address & ~31U;
+        if (line != resolved_line) {
+            resolved_line = line;
+            resolved_data = bus_.SdramPointer(line, 32);
+        }
+        return resolved_data;
+    };
+    // Bit readers visit each source byte once per run of bits instead of
+    // once per bit. Repeating snoop() for an address already snooped changes
+    // nothing, and RAM reads have no side effects. Outside RAM the runs are
+    // a single bit, so device reads happen exactly as often as before.
+    const auto read_bits = [&](u32 address, u32 first_bit, u32 wanted, u32& taken) {
         snoop(address);
-        return bus_.Read8(address);
+        const u8* line = resolve(address);
+        taken = line ? std::min(wanted, 8U - first_bit) : 1U;
+        const u32 byte = line ? line[address & 31U] : bus_.Read8(address);
+        return (byte >> (8U - first_bit - taken)) & ((1U << taken) - 1U);
     };
     if (mode == 2) {
         for (u32 i = 0; i < std::min(count, 1024U); i += 4) {
@@ -300,19 +320,40 @@ void TriangleEngine::LoadTexture() {
             Reg(0x6000 + ((dst + i) & 1023U)) = bus_.Read32(src + i);
         }
     } else if (mode == 1) {
-        for (u32 i = 0; i < std::min(count, 16384U); ++i)
-            tram_[(dst + i) & 16383U] = read_byte(src + i);
+        const u32 total = std::min(count, 16384U);
+        for (u32 i = 0; i < total;) {
+            // Copy up to the end of the source line. Snoop the first byte and
+            // each later word start: the other bytes repeat a snooped word and
+            // line. Snooping a line before reading it matches per-byte order.
+            const u32 address = src + i;
+            const u32 run = std::min(total - i, 32U - (address & 31U));
+            for (u32 k = 0; k < run; ++k)
+                if (k == 0 || ((address + k) & 3U) == 0) snoop(address + k);
+            if (const u8* line = resolve(address)) {
+                for (u32 k = 0; k < run; ++k)
+                    tram_[(dst + i + k) & 16383U] = line[(address & 31U) + k];
+            } else {
+                for (u32 k = 0; k < run; ++k)
+                    tram_[(dst + i + k) & 16383U] = bus_.Read8(address + k);
+            }
+            i += run;
+        }
     } else if ((Reg(0x6404) & 0x400U) == 0) {
         const u32 rowbits = Reg(0x642c) >> 16U, stride = Reg(0x642c) & 65535U;
-        for (u32 y = 0; y < std::min(count, 1024U); ++y)
-            for (u32 x = 0; x < std::min(rowbits, 131072U); ++x) {
-                const u32 from = y * stride + x + (Reg(0x6404) & 7U),
-                          to = dst * 8U + y * rowbits + x;
-                const u8 bit =
-                    static_cast<u8>((read_byte(src + from / 8U) >> (7U - from % 8U)) & 1U);
+        const u32 rows = std::min(count, 1024U), columns = std::min(rowbits, 131072U);
+        const u32 skew = Reg(0x6404) & 7U;
+        for (u32 y = 0; y < rows; ++y)
+            for (u32 x = 0; x < columns;) {
+                // Move a run of bits that stays inside one source byte and one
+                // TRAM byte; neither index can wrap inside such a run.
+                const u32 from = y * stride + x + skew, to = dst * 8U + y * rowbits + x;
+                u32 taken = 0;
+                const u32 bits = read_bits(src + from / 8U, from % 8U,
+                                           std::min(columns - x, 8U - to % 8U), taken);
                 auto& out = tram_[(to / 8U) & 16383U];
-                const u32 shift = 7U - to % 8U;
-                out = static_cast<u8>((out & ~(1U << shift)) | (static_cast<u32>(bit) << shift));
+                const u32 shift = 8U - to % 8U - taken;
+                out = static_cast<u8>((out & ~(((1U << taken) - 1U) << shift)) | (bits << shift));
+                x += taken;
             }
     } else {
         // DCI: an 8-bit run header selects one of four source formats.
@@ -330,17 +371,26 @@ void TriangleEngine::LoadTexture() {
         const u32 pixels = std::min(count, static_cast<u32>(kTramSizeBytes * 8U) / target_bits);
         auto read = [&](u32 bits) {
             u32 result = 0;
-            for (u32 b = 0; b < bits; ++b, ++source_bit)
-                result = (result << 1U) |
-                         ((read_byte(src + source_bit / 8U) >> (7U - source_bit % 8U)) & 1U);
+            while (bits != 0) {
+                u32 taken = 0;
+                const u32 chunk = read_bits(src + source_bit / 8U, source_bit % 8U, bits, taken);
+                result = (result << taken) | chunk;
+                source_bit += taken;
+                bits -= taken;
+            }
             return result;
         };
         auto put = [&](u32 value, u32 bits) {
-            for (u32 b = bits; b > 0; --b, ++output_bit) {
+            // Write MSB-first runs that stay inside one TRAM byte.
+            while (bits != 0) {
+                const u32 used = output_bit % 8U;
+                const u32 taken = std::min(bits, 8U - used);
+                const u32 shift = 8U - used - taken, mask = (1U << taken) - 1U;
                 auto& byte = tram_[(output_bit / 8U) & 16383U];
-                const u32 shift = 7U - output_bit % 8U;
-                byte = static_cast<u8>((byte & ~(1U << shift)) |
-                                       (((value >> (b - 1U)) & 1U) << shift));
+                byte = static_cast<u8>((byte & ~(mask << shift)) |
+                                       (((value >> (bits - taken)) & mask) << shift));
+                output_bit += taken;
+                bits -= taken;
             }
         };
         auto convert = [](u32 value, u32 from, u32 to) {

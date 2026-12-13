@@ -130,6 +130,12 @@ class TriangleEngine final : public MmioDevice {
         return ((raw * 0x9E3779B1U) >> 20U) & (kBlendMemoEntries - 1U);
     }
     std::vector<BlendMemoEntry> blend_memo_;
+    /// Interpolated attributes of one covered span, computed before shading
+    /// (fast path only). Spans lie inside the destination, at most 2047
+    /// pixels wide. Holds kSpanAttributeCount arrays of kMaxSpanPixels.
+    static constexpr std::size_t kMaxSpanPixels = 2048;
+    static constexpr std::size_t kSpanAttributeCount = 10;
+    std::vector<float> span_attributes_;
     /// Per-triangle routed texel colors keyed by the raw TRAM field. With at
     /// most eight bits per texel, SSB, alpha, color/index and the PIP and
     /// constant routing all derive from that field and triangle-constant
