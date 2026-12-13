@@ -128,10 +128,14 @@ void Vdu::RenderFrame() {
             const u32 pixel_bytes = (lc & 0x04000000U) ? 4U : 2U;
             const u32 scale = (av & 8U) ? 2U : 1U;
             const int left = static_cast<int>(av >> 21U) - horizontal_start;
+            // Keep a partially visible doubled pixel at either edge.
+            const u32 first = static_cast<u32>(std::max(0, -left)) / scale;
+            const u32 visible_end = static_cast<u32>(std::max(0, static_cast<int>(width_) - left));
+            const u32 last = std::min(pixels, (visible_end + scale - 1U) / scale);
             const u32 dsb_shift = (lc & 0x10000000U) != 0 ? 0U : pixel_bytes * 8U - 1U;
-            auto pixel = [&](u32 address, u32 x) -> u32 {
-                const u8* src = bus_.SdramPointer(address + x * pixel_bytes, pixel_bytes);
-                if (!src) return 0U;
+            const u32 row_bytes = pixels * pixel_bytes;
+            const bool vertical = (av & 4U) != 0 && ((dc[0] | dc[1]) & 0x01000000U) != 0;
+            const auto unpack = [&](const u8* src) -> u32 {
                 const u32 packed = pixel_bytes == 4U ? ReadBe32(src) : ReadBe16(src);
                 const u32 dsb = ((packed >> dsb_shift) & 1U) << 24U;
                 if (pixel_bytes == 4U) return dsb | (packed & 0xFFFFFFU);
@@ -143,28 +147,50 @@ void Vdu::RenderFrame() {
                 return (a & b) + (((a ^ b) & 0xFEFEFEU) >> 1U);
             };
             for (; line < end; ++line) {
-                if (line >= porch && (line - porch) * fields < height_ && (dma & 0x200000U)) {
+                if (first < last && line >= porch && (line - porch) * fields < height_ &&
+                    (dma & 0x200000U)) {
                     const u32 y = (line - porch) * fields + (fields == 2U ? field ^ 1U : 0U);
+                    // Resolve contiguous rows once. A row crossing the SDRAM boundary
+                    // can still contain valid pixels, so retain individual reads there.
+                    const u8* bottom = bus_.SdramPointer(lower, row_bytes);
+                    const u8* top = vertical ? bus_.SdramPointer(upper, row_bytes) : nullptr;
+                    u32* output = framebuffer_.data() + static_cast<std::size_t>(y) * width_;
+                    const auto pixel = [&](const u8* row, u32 address, u32 x) -> u32 {
+                        const u32 offset = x * pixel_bytes;
+                        const u8* src = row ? row + offset : bus_.SdramPointer(address + offset, pixel_bytes);
+                        return src ? unpack(src) : 0U;
+                    };
                     const auto line_pixel = [&](u32 x) -> u32 {
-                        const u32 raw = pixel(lower, x);
+                        const u32 raw = pixel(bottom, lower, x);
                         const u32 color = raw & 0xffffffU;
                         // The display control bank is selected by the pixel's
                         // DSB. A scanline can contain pixels from both banks.
-                        if ((av & 4U) != 0 && (dc[raw >> 24U] & 0x01000000U) != 0)
-                            return (raw & 0x01000000U) | average(color, pixel(upper, x) & 0xffffffU);
+                        if (vertical && (dc[raw >> 24U] & 0x01000000U) != 0)
+                            return (raw & 0x01000000U) | average(color, pixel(top, upper, x) & 0xffffffU);
                         return raw;
                     };
-                    for (u32 x = 0; x < pixels; ++x) {
-                        const u32 raw = line_pixel(x);
-                        const u32 color = raw & 0xffffffU;
-                        u32 second = color;
-                        if (scale == 2U && (dc[raw >> 24U] & 0x02000000U) != 0 && x + 1U < pixels)
-                            second = average(color, line_pixel(x + 1) & 0xffffffU);
-                        for (u32 repeat = 0; repeat < scale; ++repeat) {
-                            const int out = left + static_cast<int>(x * scale + repeat);
-                            if (out >= 0 && static_cast<u32>(out) < width_)
-                                framebuffer_[static_cast<std::size_t>(y) * width_ + static_cast<u32>(out)] =
-                                    0xFF000000U | (repeat == 0 ? color : second);
+                    if (scale == 1U) {
+                        if (bottom && !vertical) {
+                            for (u32 x = first; x < last; ++x)
+                                output[left + static_cast<int>(x)] = 0xff000000U | unpack(bottom + x * pixel_bytes);
+                        } else {
+                            for (u32 x = first; x < last; ++x)
+                                output[left + static_cast<int>(x)] = 0xff000000U | line_pixel(x);
+                        }
+                    } else {
+                        // The next source pixel also supplies the interpolation
+                        // sample, even when its own output is clipped.
+                        u32 raw = line_pixel(first);
+                        for (u32 x = first; x < last; ++x) {
+                            const u32 next_raw = x + 1U < pixels ? line_pixel(x + 1U) : raw;
+                            const int out = left + static_cast<int>(x * 2U);
+                            if (out >= 0)
+                                output[out] = 0xff000000U | raw;
+                            if (out + 1 < static_cast<int>(width_)) {
+                                const bool blend = (dc[raw >> 24U] & 0x02000000U) != 0;
+                                output[out + 1] = 0xff000000U | (blend ? average(raw, next_raw) : raw);
+                            }
+                            raw = next_raw;
                         }
                     }
                 }

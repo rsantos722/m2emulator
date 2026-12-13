@@ -13,14 +13,20 @@ class Bits {
   public:
     explicit Bits(std::span<const u8> bytes) : bytes_(bytes) {}
     u32 Peek(u32 count) const {
-        u32 result = 0;
-        for (u32 n = 0; n < count; ++n) {
-            const auto bit = position_ + n;
-            result <<= 1U;
-            if (bit / 8U < bytes_.size())
-                result |= (bytes_[bit / 8U] >> (7U - bit % 8U)) & 1U;
+        // The longest lookahead is 23 bits, so even an unaligned field
+        // fits in one big-endian word. Zero-pad only at the slice boundary.
+        if (count == 0)
+            return 0;
+        const auto offset = position_ / 8U;
+        const auto remaining = bytes_.size() - offset;
+        u32 window = 0;
+        if (remaining >= 4) {
+            window = ReadBe32(bytes_.data() + offset);
+        } else {
+            for (std::size_t i = 0; i < remaining; ++i)
+                window |= static_cast<u32>(bytes_[offset + i]) << (24U - 8U * i);
         }
-        return result;
+        return (window << (position_ % 8U)) >> (32U - count);
     }
     u32 Read(u32 count) {
         const u32 value = Peek(count);
@@ -166,8 +172,9 @@ constexpr std::array<Vlc, 33> kMotion{{
     {2, 3, 1},    {3, 3, -1},    {1, 1, 0},
 }};
 template <std::size_t N> int ReadVlc(Bits& bits, const std::array<Vlc, N>& table) {
+    const u32 prefix = bits.Peek(16);
     for (const auto& entry : table) {
-        if (bits.Remaining() >= entry.bits && bits.Peek(entry.bits) == entry.code) {
+        if (bits.Remaining() >= entry.bits && (prefix >> (16U - entry.bits)) == entry.code) {
             bits.Read(entry.bits);
             return entry.value;
         }
@@ -247,8 +254,9 @@ bool Block(Bits& bits, int& dc, bool chroma, u32 quantizer, const std::array<u32
                 return false;
         } else {
             bool found = false;
+            const u32 prefix = bits.Peek(16);
             for (const auto& entry : kCoefficients) {
-                if (bits.Peek(entry.bits) != entry.code)
+                if ((prefix >> (16U - entry.bits)) != entry.code)
                     continue;
                 bits.Read(entry.bits);
                 run = entry.run;
@@ -273,6 +281,16 @@ bool Block(Bits& bits, int& dc, bool chroma, u32 quantizer, const std::array<u32
         return false;
     // A fixed integer basis avoids libm variation and floating-point contraction
     // in the separable inverse DCT. Intermediate products fit signed 64 bits.
+    const auto round_pixel = [](std::int64_t value) {
+        return static_cast<int>((value + (std::int64_t{1} << 27U)) >> 28U);
+    };
+    if (scan == 0) {
+        // Only coefficient zero is present. Both passes use the same
+        // constant basis column, including for non-intra residual blocks.
+        constexpr std::int64_t basis = kInverseCosine[0][0];
+        pixels.fill(round_pixel(coefficients[0] * basis * basis));
+        return true;
+    }
     std::array<std::array<std::int64_t, 8>, 8> rows{};
     for (u32 v = 0; v < 8; ++v)
         for (u32 x = 0; x < 8; ++x)
@@ -284,8 +302,7 @@ bool Block(Bits& bits, int& dc, bool chroma, u32 quantizer, const std::array<u32
             std::int64_t value = 0;
             for (u32 v = 0; v < 8; ++v)
                 value += rows[v][x] * kInverseCosine[y][v];
-            value = (value + (std::int64_t{1} << 27U)) >> 28U;
-            pixels[y * 8U + x] = static_cast<int>(value);
+            pixels[y * 8U + x] = round_pixel(value);
         }
     return true;
 }

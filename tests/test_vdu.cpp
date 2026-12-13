@@ -29,6 +29,26 @@ int main() {
     CHECK(fb.rgba8888[0] == 0xffff0000 && fb.rgba8888[1] == 0xff00ff00);
     CHECK(fb.rgba8888[640] == 0xffff0000 && fb.rgba8888[1280] == 0xff0000ff);
     CHECK(fb.rgba8888[2560] == 0xff000000);
+    // Clip a doubled pair on either edge. The last visible half still
+    // interpolates against the next source pixel outside the viewport.
+    bus.Write32(list + 32, 0x80020000);
+    bus.Write32(list + 40, 0xa0000000U | (111U << 18U) | (2U << 6U) | 0x20036U);
+    vdu.RenderFrame(); fb = vdu.Framebuffer();
+    CHECK(fb.rgba8888[0] == 0xff7f7f00 && fb.rgba8888[1] == 0xff00ff00);
+    CHECK(fb.rgba8888[2] == 0xff00ff00 && fb.rgba8888[3] == 0xff000000);
+    bus.Write32(list + 40, 0xa0000000U | (750U << 18U) | (2U << 6U) | 0x20036U);
+    vdu.RenderFrame(); fb = vdu.Framebuffer();
+    CHECK(fb.rgba8888[638] == 0xffff0000 && fb.rgba8888[639] == 0xff7f7f00);
+    CHECK(fb.rgba8888[640] == 0xff000000);
+    // A full-row lookup fails here, but the first RGB555 pixel is valid.
+    const u32 tail = 0x40000000U + static_cast<u32>(bus.Sdram().size()) - 2U;
+    bus.Write16(tail, 0xffff);
+    bus.Write32(list + 20, tail);
+    bus.Write32(list + 32, 0x80000000);
+    bus.Write32(list + 40, 0xa0000000U | (112U << 18U) | (2U << 6U) | 0x20026U);
+    vdu.RenderFrame(); fb = vdu.Framebuffer();
+    CHECK(fb.rgba8888[0] == 0xffffffff && fb.rgba8888[1] == 0xff000000);
+    bus.Write32(list + 20, pixels);
     // Change the even field's pointer and use RGB888 plus horizontal doubling.
     header(list + 64, 0x01218001U | (8U << 9U), pixels + 64, pixels + 64, list + 48);
     bus.Write32(list + 80, 0x80000000); bus.Write32(list + 84, 0x90000000);

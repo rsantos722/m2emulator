@@ -81,6 +81,17 @@ int main() {
     CHECK(bus.Read32(0x40030000) == 0x80776ab7U);
     CHECK(bus.Read32(0x4003001c) == 0x80443784U);
     CHECK(bus.Read32(0x40030020) == 0x805d519eU);
+    // An unaligned 16-bit VLC for run=31, level=-1 must decode exactly
+    // like the equivalent escape, including the following block boundary.
+    decode(stream("00000000000110111"), false);
+    CHECK(mpeg.Read32(0xc) == 0x3a);
+    std::vector<u32> reference;
+    for (u32 i = 0; i < 256; ++i)
+        reference.push_back(bus.Read32(0x40030000 + i * 4));
+    decode(stream("00000101111111111111"), false);
+    CHECK(mpeg.Read32(0xc) == 0x3a);
+    for (u32 i = 0; i < 256; ++i)
+        CHECK(bus.Read32(0x40030000 + i * 4) == reference[i]);
     // Escape coefficient: run=0, level=-3. Signed escape decoding and
     // inverse quantization must darken the left and brighten the right.
     decode(stream("00000100000011111101"), false);
