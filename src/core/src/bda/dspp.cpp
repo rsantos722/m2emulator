@@ -19,7 +19,7 @@ void Dspp::ResetProcessor() {
     rbase_ = {0, 4, 8, 12}; stack_.fill(0);
 }
 void Dspp::Reset() {
-    nmem_.fill(0); dmem_.fill(0); io_.fill(0);
+    nmem_.fill(0); ++nmem_generation_; dmem_.fill(0); io_.fill(0);
     channels_ = {}; dma_shadow_ = {}; interrupt_status_ = {}; interrupt_enable_ = {};
     enabled_ = direction_ = eight_bit_ = sqxd_ = control_ = frame_count_ = 0;
     down_counter_ = 0xffffU; phase_ = frequency_ = oscillator_count_ = 0;
@@ -114,38 +114,71 @@ Dspp::LoopState Dspp::CaptureLoopState() const noexcept {
 }
 u16 Dspp::Fetch() { ++frame_ticks_; --clock_; const u16 word = nmem_[pc_ & 1023U]; pc_ = (pc_ + 1U) & 1023U; return word; }
 u32 Dspp::RegisterAddress(u32 reg) const { return (rbase_[reg / 4U] + reg % 4U) & 1023U; }
-void Dspp::ParseOperands(u32 count) {
-    operand_index_ = 0; writeback_ = -1; operands_ = {};
-    u32 index = 0;
+void Dspp::DecodeOperands(OperandCacheEntry& entry, u32 start, u32 count) const {
+    // The pure part of operand parsing: what each word encodes. Register
+    // addresses and indirect reads depend on live state and stay in
+    // ParseOperands.
+    entry = {};
+    entry.generation = nmem_generation_;
+    entry.count = static_cast<u8>(count);
+    u32 index = 0, slot = start;
     while (index < count) {
-        const u32 word = Fetch();
+        const u32 word = nmem_[slot & 1023U];
+        slot = (slot + 1U) & 1023U;
         if ((word & 0xc000U) == 0xc000U) {
             u32 value = word & 0x1fffU;
             if ((word & 0x2000U) != 0) value *= 8U;
             else if ((value & 0x1000U) != 0) value |= 0xe000U;
-            operands_[index++] = {-1, static_cast<u16>(value)};
+            entry.plan[index++] = {static_cast<u16>(value), kOperandImmediate, kOperandFetch};
         } else if ((word & 0xe000U) == 0x8000U) {
-            u32 addr = word & 1023U;
-            if ((word & 0x400U) != 0) addr = ReadData(addr) & 1023U;
-            if ((word & 0x800U) != 0) writeback_ = static_cast<int>(addr);
-            operands_[index++] = {static_cast<int>(addr), 0};
+            const u8 flags = static_cast<u8>(kOperandFetch |
+                                             ((word & 0x400U) != 0 ? kOperandIndirect : 0) |
+                                             ((word & 0x800U) != 0 ? kOperandWriteback : 0));
+            entry.plan[index++] = {static_cast<u16>(word & 1023U), kOperandDirect, flags};
         } else {
             const u32 regs = (word & 0x8000U) == 0 ? 3U : ((word & 0x400U) != 0 ? 2U : 1U);
-            for (u32 i = 0; i < regs && index < operands_.size(); ++i) {
+            for (u32 i = 0; i < regs && index < entry.plan.size(); ++i) {
                 const u32 spec = (word >> ((regs - i - 1U) * 5U)) & 31U;
-                u32 addr = RegisterAddress(spec & 15U);
-                if ((spec & 16U) != 0) addr = ReadData(addr) & 1023U;
                 // Packed operands are read R2 then R1, but the writeback
                 // bits are numbered by register slot (R1=bit 11, R2=bit 12).
-                if (regs < 3 && (word & (0x800U << (regs - i - 1U))) != 0)
-                    writeback_ = static_cast<int>(addr);
-                operands_[index++] = {static_cast<int>(addr), 0};
+                const bool writeback = regs < 3 && (word & (0x800U << (regs - i - 1U))) != 0;
+                const u8 flags = static_cast<u8>((i == 0 ? kOperandFetch : 0) |
+                                                 ((spec & 16U) != 0 ? kOperandIndirect : 0) |
+                                                 (writeback ? kOperandWriteback : 0));
+                entry.plan[index++] = {static_cast<u16>(spec & 15U), kOperandRegister, flags};
             }
         }
     }
+    entry.size = static_cast<u8>(index);
+}
+void Dspp::ParseOperands(u32 count) {
+    // Decode once per NMEM generation, then replay the reference parse: each
+    // word's fetch (PC, clock and tick count) happens before that word's
+    // register lookups and indirect reads, in the original order, so reads
+    // of PC, the clock or FIFOs observe exactly the same state.
+    auto& entry = operand_cache_[pc_ & 1023U];
+    if (entry.generation != nmem_generation_ || entry.count != count)
+        DecodeOperands(entry, pc_, count);
+    operand_index_ = 0; writeback_ = -1;
+    operand_count_ = entry.size;
+    for (u32 i = 0; i < entry.size; ++i) {
+        const OperandPlan plan = entry.plan[i];
+        if ((plan.flags & kOperandFetch) != 0) {
+            ++frame_ticks_; --clock_; pc_ = (pc_ + 1U) & 1023U;
+        }
+        if (plan.kind == kOperandImmediate) {
+            operands_[i] = {-1, plan.value};
+            continue;
+        }
+        u32 addr = plan.kind == kOperandDirect ? plan.value : RegisterAddress(plan.value);
+        if ((plan.flags & kOperandIndirect) != 0) addr = ReadData(addr) & 1023U;
+        if ((plan.flags & kOperandWriteback) != 0) writeback_ = static_cast<int>(addr);
+        operands_[i] = {static_cast<int>(addr), 0};
+    }
 }
 u16 Dspp::NextOperand() {
-    if (operand_index_ >= operands_.size()) return 0;
+    // Operands past those parsed read as immediate zero.
+    if (operand_index_ >= operand_count_) return 0;
     const auto op = operands_[operand_index_++];
     return op.address < 0 ? op.value : ReadData(static_cast<u32>(op.address));
 }
@@ -382,7 +415,11 @@ u32 Dspp::Read32(PhysAddr offset, CpuId) {
     }
 }
 void Dspp::Write32(PhysAddr offset, u32 value, CpuId) {
-    if (offset < 0x1000U) { nmem_[(offset / 4U) & 1023U] = static_cast<u16>(value); return; }
+    if (offset < 0x1000U) {
+        nmem_[(offset / 4U) & 1023U] = static_cast<u16>(value);
+        ++nmem_generation_; // Invalidates every decoded operand plan.
+        return;
+    }
     if (offset < 0x2000U) { WriteData((offset - 0x1000U) / 4U, static_cast<u16>(value)); return; }
     if (offset >= 0x4000U && offset < 0x4040U) {
         const auto group = (offset - 0x4000U) / 16U;

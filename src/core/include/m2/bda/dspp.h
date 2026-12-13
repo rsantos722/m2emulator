@@ -104,6 +104,25 @@ private:
         i16 current = 0;
     };
     struct Operand { int address = -1; u16 value = 0; };
+    /// One decoded operand. A word yields an immediate, a direct address or
+    /// up to three register operands; the first operand of each word carries
+    /// kOperandFetch, marking where the word's fetch happens.
+    enum : u8 { kOperandImmediate, kOperandDirect, kOperandRegister };
+    enum : u8 { kOperandFetch = 1, kOperandIndirect = 2, kOperandWriteback = 4 };
+    struct OperandPlan {
+        u16 value = 0; // Immediate value, direct address or register number.
+        u8 kind = kOperandImmediate;
+        u8 flags = 0;
+    };
+    /// Decoded operand words that start at an NMEM slot. The instruction at
+    /// the previous slot fixes the count, which is still checked. NMEM only
+    /// changes through Write32 and Reset, which advance nmem_generation_;
+    /// an entry from an older generation is decoded again.
+    struct OperandCacheEntry {
+        u64 generation = 0;
+        u8 count = 0, size = 0;
+        std::array<OperandPlan, 8> plan{};
+    };
     /// Processor state that decides what a pass through a loop does.
     struct LoopState {
         u32 pc;
@@ -122,6 +141,7 @@ private:
     u16 Fetch();
     void Execute();
     void ParseOperands(u32 count);
+    void DecodeOperands(OperandCacheEntry& entry, u32 start, u32 count) const;
     u16 NextOperand();
     u32 RegisterAddress(u32 reg) const;
     void ServiceDma(std::size_t channel);
@@ -134,6 +154,9 @@ private:
     std::array<u32, 4> rbase_{};
     std::array<u16, 4> stack_{};
     std::array<Operand, 8> operands_{};
+    std::array<OperandCacheEntry, kNmemWords> operand_cache_{};
+    u64 nmem_generation_ = 1;
+    u32 operand_count_ = 0;
     u32 operand_index_ = 0;
     int writeback_ = -1;
     u32 pc_ = 0, stack_pointer_ = 0;
