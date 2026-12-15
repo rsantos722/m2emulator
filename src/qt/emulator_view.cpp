@@ -1,6 +1,8 @@
 #include "emulator_view.h"
 #include <QCursor>
 #include <QKeyEvent>
+#include <QOpenGLContext>
+#include <QOpenGLShaderProgram>
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
@@ -65,33 +67,135 @@ SDL_Scancode Scancode(const QKeyEvent& event) {
     }
 }
 
-EmulatorView::EmulatorView(QWidget* parent) : QWidget(parent) {
+EmulatorView::EmulatorView(QWidget* parent) : QOpenGLWidget(parent) {
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
-    setAttribute(Qt::WA_OpaquePaintEvent);
 }
 
-void EmulatorView::Present(const FramebufferView& frame, bool aspect, bool integerScale) {
-    if (frame.rgba8888 && frame.width && frame.height) {
-        const QImage source(reinterpret_cast<const uchar*>(frame.rgba8888),
-                            static_cast<int>(frame.width), static_cast<int>(frame.height),
-                            QImage::Format_RGB32);
-        frame_ = source.copy();
-    } else {
-        frame_ = {};
-    }
+EmulatorView::~EmulatorView() {
+    makeCurrent();
+    ReleaseGL();
+    doneCurrent();
+}
+
+void EmulatorView::Present(EmuThread& emulator, bool aspect, bool integerScale) {
+    const bool scaling_changed = aspect != preserve_aspect_ || integerScale != integer_scale_;
     preserve_aspect_ = aspect;
     integer_scale_ = integerScale;
-    update();
+    if (emulator.TakeFrame(frame_)) frame_dirty_ = true;
+    if (frame_dirty_ || scaling_changed) update();
+}
+
+void EmulatorView::ReleaseGL() {
+    if (texture_) glDeleteTextures(1, &texture_);
+    if (vertex_array_) glDeleteVertexArrays(1, &vertex_array_);
+    texture_ = vertex_array_ = 0;
+    texture_width_ = texture_height_ = 0;
+    delete program_;
+    program_ = nullptr;
+    // A new context needs the current picture uploaded again.
+    frame_dirty_ = frame_.width != 0;
+}
+
+void EmulatorView::initializeGL() {
+    initializeOpenGLFunctions();
+    connect(context(), &QOpenGLContext::aboutToBeDestroyed, this, [this] {
+        makeCurrent();
+        ReleaseGL();
+        doneCurrent();
+    });
+    const bool es = context()->isOpenGLES();
+    const QByteArray header = es ? "#version 300 es\nprecision mediump float;\n" : "#version 150\n";
+    // One triangle covers the viewport; the texture is flipped so row 0 is the top.
+    const QByteArray vertex = header + R"(
+out vec2 uv;
+void main() {
+    vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    uv = vec2(corner.x, 1.0 - corner.y);
+    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+    // Frames are 0xAARRGGBB words, so the bytes arrive as B, G, R, A.
+    const QByteArray fragment = header + R"(
+in vec2 uv;
+out vec4 color;
+uniform sampler2D picture;
+void main() { color = vec4(texture(picture, uv).bgr, 1.0); }
+)";
+    program_ = new QOpenGLShaderProgram;
+    program_->addShaderFromSourceCode(QOpenGLShader::Vertex, vertex);
+    program_->addShaderFromSourceCode(QOpenGLShader::Fragment, fragment);
+    if (!program_->link()) qWarning("EmulatorView shader: %s", qPrintable(program_->log()));
+    glGenVertexArrays(1, &vertex_array_);
+    glGenTextures(1, &texture_);
+    glBindTexture(GL_TEXTURE_2D, texture_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    frame_dirty_ = frame_.width != 0;
+}
+
+void EmulatorView::paintGL() {
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (!program_ || !program_->isLinked() || !frame_.width || !frame_.height) return;
+
+    glBindTexture(GL_TEXTURE_2D, texture_);
+    if (frame_dirty_) {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        const auto width = static_cast<GLsizei>(frame_.width);
+        const auto height = static_cast<GLsizei>(frame_.height);
+        if (frame_.width != texture_width_ || frame_.height != texture_height_) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, frame_.pixels.data());
+            texture_width_ = frame_.width;
+            texture_height_ = frame_.height;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, frame_.pixels.data());
+        }
+        frame_dirty_ = false;
+    }
+    const GLint filter = integer_scale_ ? GL_NEAREST : GL_LINEAR;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+
+    // Qt sizes the viewport to the widget's framebuffer before paintGL. Scaling
+    // from it, rather than from devicePixelRatioF(), stays right when the two disagree.
+    GLint surface[4] = {};
+    glGetIntegerv(GL_VIEWPORT, surface);
+    const auto target = VideoRect();
+    const qreal sx = width() > 0 ? qreal(surface[2]) / width() : 1;
+    const qreal sy = height() > 0 ? qreal(surface[3]) / height() : 1;
+    const int x = static_cast<int>(std::lround(target.left() * sx));
+    const int top = static_cast<int>(std::lround(target.top() * sy));
+    const int w = static_cast<int>(std::lround(target.width() * sx));
+    const int h = static_cast<int>(std::lround(target.height() * sy));
+    glViewport(surface[0] + x, surface[1] + surface[3] - top - h, w, h);
+    program_->bind();
+    program_->setUniformValue("picture", 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(vertex_array_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    program_->release();
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glViewport(surface[0], surface[1], surface[2], surface[3]);
+
+    if (crosshair) {
+        QPainter painter(this);
+        for (std::size_t gun = 0; gun < crosshair_positions.size(); ++gun)
+            if (const auto& aim = crosshair_positions[gun])
+                crosshair(painter, target.topLeft() + QPointF(aim->x() * target.width(), aim->y() * target.height()), gun);
+    }
 }
 
 QRectF EmulatorView::VideoRect() const {
-    if (frame_.isNull()) return {};
+    if (!frame_.width || !frame_.height) return {};
     if (!preserve_aspect_ && !integer_scale_) return rect();
-    const qreal scale = std::min(qreal(width()) / frame_.width(), qreal(height()) / frame_.height());
+    const QSizeF frame(frame_.width, frame_.height);
+    const qreal scale = std::min(qreal(width()) / frame.width(), qreal(height()) / frame.height());
     const qreal dpr = devicePixelRatioF();
     const qreal factor = integer_scale_ && scale * dpr >= 1 ? std::floor(scale * dpr) / dpr : scale;
-    const QSizeF size = frame_.size() * factor;
+    const QSizeF size = frame * factor;
     return {{(width() - size.width()) / 2, (height() - size.height()) / 2}, size};
 }
 
@@ -103,19 +207,6 @@ std::optional<QPointF> EmulatorView::Aim() const {
         point.y() < target.top() || point.y() >= target.bottom()) return std::nullopt;
     return QPointF((point.x() - target.left()) / target.width(),
                    (point.y() - target.top()) / target.height());
-}
-
-void EmulatorView::paintEvent(QPaintEvent*) {
-    QPainter painter(this);
-    painter.fillRect(rect(), Qt::black);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, !integer_scale_);
-    const auto target = VideoRect();
-    if (!frame_.isNull()) painter.drawImage(target, frame_);
-    if (crosshair && !target.isEmpty()) {
-        for (std::size_t gun = 0; gun < crosshair_positions.size(); ++gun)
-            if (const auto& aim = crosshair_positions[gun])
-                crosshair(painter, target.topLeft() + QPointF(aim->x() * target.width(), aim->y() * target.height()), gun);
-    }
 }
 
 bool EmulatorView::event(QEvent* event) {
@@ -130,7 +221,7 @@ bool EmulatorView::event(QEvent* event) {
             return true;
         }
     }
-    return QWidget::event(event);
+    return QOpenGLWidget::event(event);
 }
 
 void EmulatorView::SetRelativeMouse(bool enabled) {
@@ -154,7 +245,7 @@ void EmulatorView::mouseMoveEvent(QMouseEvent* event) {
 void EmulatorView::leaveEvent(QEvent* event) {
     // Re-entering starts a fresh motion, so the jump across the border is not a delta.
     last_position_.reset();
-    QWidget::leaveEvent(event);
+    QOpenGLWidget::leaveEvent(event);
 }
 
 QPointF EmulatorView::TakeMouseDelta() {
@@ -163,6 +254,6 @@ QPointF EmulatorView::TakeMouseDelta() {
 
 void EmulatorView::focusOutEvent(QFocusEvent* event) {
     keys.fill(false);
-    QWidget::focusOutEvent(event);
+    QOpenGLWidget::focusOutEvent(event);
 }
 }

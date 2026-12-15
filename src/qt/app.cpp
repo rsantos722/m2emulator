@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "emu_thread.h"
 #include "imgui_panel.h"
 #include "ui_console.h"
 #define SDL_MAIN_HANDLED
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -19,6 +21,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -319,9 +322,14 @@ int main(int argc, char* argv[]) {
         if (!machine->LoadFloppy(floppy_path, error)) { std::cerr << error << '\n'; return EXIT_FAILURE; }
     }
     m2::frontend::ConsoleBuffer console_buffer;
+    // The machine prints from the emulation thread while the console panel reads on the UI thread.
+    std::mutex console_mutex;
     m2::qt::ConsoleDrawer console_drawer;
-    const auto console_callback=[&console_buffer](std::string_view text) {
-        console_buffer.AppendChunk(text);
+    const auto console_callback=[&console_buffer, &console_mutex](std::string_view text) {
+        {
+            const std::scoped_lock lock(console_mutex);
+            console_buffer.AppendChunk(text);
+        }
         std::cout << text << std::flush;
     };
     machine->SetConsoleCallback(console_callback);
@@ -401,15 +409,14 @@ int main(int argc, char* argv[]) {
         SDL_ResumeAudioStreamDevice(audio_stream);
     }
 
-    m2::u64 target_frame_ns = 1000000000ULL * machine->CyclesPerFrame() / machine->ProfileSpec().cpu_clock_hz;
-    constexpr int max_queued_audio_bytes = static_cast<int>(m2::Dspp::kSampleRateHz) * 4 / 5;
-    std::vector<m2::i16> audio_buffer;
+    EmuThread emu(machine, audio_stream);
+    emu.SetMaxFrames(max_frames);
 
     machine->Bulldog().ControllerPort().SetMouseConnected(mouse_connected);
     machine->Bulldog().ControllerPort().SetFlightstickConnected(flightstick);
     machine->Bulldog().ControllerPort().SetLightgunConnected(lightgun);
     m2::u64 title_last_ns = SDL_GetTicksNS();
-    m2::u64 title_frames = 0;
+    m2::u64 title_last_frames = 0;
     double measured_fps = 0.0;
 
     global_settings.scale = initial_scale;
@@ -496,21 +503,29 @@ int main(int argc, char* argv[]) {
         persistence.eeprom_path = launch.eeprom_path; persistence.timekeeper_path = launch.timekeeper_path;
         if (!launch.nvram_defaults.empty())
             m2::frontend::LoadKonamiNvramDefaults(launch.nvram_defaults, persistence.eeprom_default, persistence.timekeeper_default);
-        // Flush before opening the replacement backing to retain current writes.
-        if (machine_started && !persistent_memory.Save(*machine)) { shell.ShowError("Cannot save persistent memory"); return false; }
-        if (!persistence.Load(*next) || !m2::frontend::LoadYmzRom(*next, launch.ymz_rom_path, zip_ymz)) { shell.ShowError("Cannot load persistent memory or YMZ ROM"); return false; }
         next->SystemCde().SetDiagPortConnected(launch.diag_port);
         if (next_config.profile == m2::HardwareProfile::KonamiArcade) next->SetArcadeDips(static_cast<m2::u8>(launch.arcade_dips), !launch.arcade_hires);
         next->SetConsoleCallback(console_callback);
         for (const auto& cmd : launch.startup_commands) next->QueueConsoleCommand(cmd);
-        target_frame_ns = 1000000000ULL * next->CyclesPerFrame() / next->ProfileSpec().cpu_clock_hz;
-        machine = std::move(next); config = next_config; persistent_memory = std::move(persistence);
-        commands = launch.startup_commands; inserted_disc = launch.disc_path.empty() ? nullptr : disc;
-        arcade_hires = launch.arcade_hires; shell.MachineBooted(); apply_live(); machine_started = true;
-        if (audio_stream) SDL_ClearAudioStream(audio_stream);
+        std::string failure;
+        {
+            // The running machine stays paused from its final save until the swap,
+            // so the replacement opens backing files with every write flushed.
+            auto lock = emu.Acquire();
+            if (machine_started && !persistent_memory.Save(*machine)) failure = "Cannot save persistent memory";
+            else if (!persistence.Load(*next) || !m2::frontend::LoadYmzRom(*next, launch.ymz_rom_path, zip_ymz))
+                failure = "Cannot load persistent memory or YMZ ROM";
+            if (failure.empty()) {
+                machine = std::move(next); config = next_config; persistent_memory = std::move(persistence);
+                commands = launch.startup_commands; inserted_disc = launch.disc_path.empty() ? nullptr : disc;
+                arcade_hires = launch.arcade_hires; apply_live(); machine_started = true;
+                if (audio_stream) SDL_ClearAudioStream(audio_stream);
+            }
+        }
+        if (!failure.empty()) { shell.ShowError(failure); return false; }
+        shell.MachineBooted();
         return true;
     };
-    bool step_one = false;
     const auto sync_title = [&] {
         if (!shell.stopped) {
             const auto active = shell.ActiveTitle();
@@ -518,38 +533,70 @@ int main(int argc, char* argv[]) {
             shell.setWindowTitle(QString::fromStdString(FormatTitle(label, measured_fps, paused, shell.uncapped)));
         }
     };
-    shell.dispatch = [&](Action action) {
+    const auto sync_run_state = [&] { emu.SetRunState(!shell.stopped && !paused, shell.uncapped); };
+    const auto run_action = [&](Action action) {
         if (shell.stopped && action != Action::Boot && action != Action::ApplyLive) return false;
         switch (action) {
-        case Action::Stop:
-            if (!persistent_memory.Save(*machine)) { shell.ShowError("Cannot save persistent memory"); return false; }
+        case Action::Stop: {
+            bool saved = false;
+            {
+                auto lock = emu.Acquire();
+                emu.SetRunState(false, false);
+                saved = persistent_memory.Save(*machine);
+                if (saved) machine_started = false;
+            }
+            if (!saved) { shell.ShowError("Cannot save persistent memory"); return false; }
             shell.MachineStopped();
             if (audio_stream) SDL_ClearAudioStream(audio_stream);
-            machine_started = false;
             break;
+        }
         case Action::Boot: {
             const bool ok = boot();
             if (ok) sync_title();
             return ok;
         }
-        case Action::ApplyLive: apply_live(); break;
+        case Action::ApplyLive: {
+            auto lock = emu.Acquire();
+            apply_live();
+            break;
+        }
         case Action::PauseChanged:
-            if (paused && audio_stream) SDL_ClearAudioStream(audio_stream);
+            if (paused) {
+                // Let the frame in flight finish before dropping its audio.
+                sync_run_state();
+                auto lock = emu.Acquire();
+                if (audio_stream) SDL_ClearAudioStream(audio_stream);
+            }
             sync_title();
             break;
-        case Action::HardReset:
+        case Action::HardReset: {
+            auto lock = emu.Acquire();
             machine->Reset();
             for (const auto& cmd : commands) machine->QueueConsoleCommand(cmd);
             break;
-        case Action::SoftReset: machine->SoftReset(); break;
-        case Action::Step: step_one = paused; break;
-        case Action::Eject:
-            machine->EjectDisc();
+        }
+        case Action::SoftReset: {
+            auto lock = emu.Acquire();
+            machine->SoftReset();
+            break;
+        }
+        case Action::Step:
+            if (paused) emu.Step();
+            break;
+        case Action::Eject: {
+            {
+                auto lock = emu.Acquire();
+                machine->EjectDisc();
+            }
             shell.Toast("Disc ejected");
             break;
+        }
         case Action::Reinsert:
             if (inserted_disc) {
-                machine->InsertDisc(inserted_disc);
+                {
+                    auto lock = emu.Acquire();
+                    machine->InsertDisc(inserted_disc);
+                }
                 shell.Toast("Disc inserted");
             }
             break;
@@ -557,13 +604,21 @@ int main(int argc, char* argv[]) {
             auto disc = std::make_shared<m2::DiscImage>();
             std::string error;
             if (!disc->Load(launch.disc_path, error)) { shell.ShowError(error); return false; }
-            machine->InsertDisc(disc);
+            {
+                auto lock = emu.Acquire();
+                machine->InsertDisc(disc);
+            }
             inserted_disc = std::move(disc);
             shell.Toast("Inserted " + std::filesystem::path(launch.disc_path).filename().string());
             break;
         }
         }
         return true;
+    };
+    shell.dispatch = [&](Action action) {
+        const bool ok = run_action(action);
+        sync_run_state();
+        return ok;
     };
 
     video->shortcut = [&](QKeyEvent& event) {
@@ -590,8 +645,15 @@ int main(int argc, char* argv[]) {
             shell.ToggleFullscreen();
             return true;
         case Qt::Key_F12: {
-            const auto shot = "m2_frame_" + std::to_string(machine->FrameCount()) + ".ppm";
-            if (SaveFramebufferPpm(machine->CurrentFramebuffer(), shot)) {
+            if (shell.stopped) return true;
+            std::string shot;
+            bool saved = false;
+            {
+                auto lock = emu.Acquire();
+                shot = "m2_frame_" + std::to_string(machine->FrameCount()) + ".ppm";
+                saved = SaveFramebufferPpm(machine->CurrentFramebuffer(), shot);
+            }
+            if (saved) {
                 std::cout << "\n[m2emulator] Saved screenshot: " << shot << "\n";
                 shell.Toast("Saved screenshot: " + shot);
             }
@@ -603,9 +665,18 @@ int main(int argc, char* argv[]) {
 
     bool console_open = true;
     shell.console_draw = [&] {
-        console_drawer.Draw(console_open, console_buffer, [&](std::string_view command) {
-            if (!shell.stopped) machine->QueueConsoleCommand(std::string(command));
-        });
+        // Commands wait until the console lock is released: the machine holds its
+        // own lock while it prints, so taking both here could deadlock.
+        std::vector<std::string> submitted;
+        {
+            const std::scoped_lock lock(console_mutex);
+            console_drawer.Draw(console_open, console_buffer, [&](std::string_view command) {
+                submitted.emplace_back(command);
+            });
+        }
+        if (submitted.empty() || shell.stopped) return;
+        auto lock = emu.Acquire();
+        for (auto& command : submitted) machine->QueueConsoleCommand(std::move(command));
     };
     video->crosshair = [&](QPainter& painter, QPointF center, std::size_t gun) {
         if (!crosshair || shell.stopped ||
@@ -632,12 +703,11 @@ int main(int argc, char* argv[]) {
         }
     };
 
-    QTimer timer;
-    timer.setSingleShot(true);
-    timer.setTimerType(Qt::PreciseTimer);
-    m2::u64 deadline_ns = SDL_GetTicksNS();
-    QObject::connect(&timer, &QTimer::timeout, &shell, [&] {
-        const m2::u64 frame_start_ns = SDL_GetTicksNS();
+    // Input is sampled well above the frame rate so the emulation thread always
+    // starts a frame with state at most a few milliseconds old.
+    QTimer input_timer;
+    input_timer.setTimerType(Qt::PreciseTimer);
+    QObject::connect(&input_timer, &QTimer::timeout, &shell, [&] {
         SDL_Event event{};
         bool captured_input = false;
         while (SDL_PollEvent(&event)) {
@@ -694,11 +764,13 @@ int main(int argc, char* argv[]) {
             if (x && y) return QPointF(*x, *y);
             return {};
         };
+        m2::qt::InputFrame input;
         video->crosshair_positions = {};
         const bool arcade_mode = config.profile == m2::HardwareProfile::KonamiArcade;
         if (arcade_mode) {
             const auto& jamma = bindings.jamma;
-            machine->SetArcadeInputs({held(jamma[0], 0), held(jamma[1], 1), held(jamma[2], 0), held(jamma[3], 0)});
+            input.arcade = true;
+            input.jamma = {held(jamma[0], 0), held(jamma[1], 1), held(jamma[2], 0), held(jamma[3], 0)};
             // Each gun has its own bindings and reads its player's controller (gun 1 -> Player 1).
             for (unsigned player = 0; player < 2; ++player) {
                 const auto& bound = player == 0 ? bindings.lightgun : bindings.lightgun2;
@@ -710,7 +782,7 @@ int main(int argc, char* argv[]) {
                     gun.y = static_cast<m2::i32>(aim->y() * (arcade_hires ? 384 : 240));
                     video->crosshair_positions[player] = aim;
                 }
-                machine->SetArcadeGun(player, gun);
+                input.guns[player] = gun;
             }
         }
         constexpr std::array<B, 11> control_buttons{B::Up, B::Down, B::Left, B::Right, B::A, B::B, B::C, B::L, B::R, B::Start, B::Stop};
@@ -721,8 +793,8 @@ int main(int argc, char* argv[]) {
                     (arcade_mode && port == 1 && held(bindings.jamma[i + 4], port)))
                     state = state | control_buttons[i];
             }
-            machine->SetControlPadConnected(port, port < pad_count);
-            machine->SetControlPadState(port, state);
+            input.pad_connected[port] = port < pad_count;
+            input.pads[port] = state;
         }
         if (flightstick) {
             const auto axis = [&](std::size_t i) -> m2::u16 {
@@ -732,79 +804,81 @@ int main(int argc, char* argv[]) {
             m2::u32 state = 0;
             for (std::size_t i = 3; i < bindings.flightstick.size(); ++i)
                 if (held(bindings.flightstick[i], 0)) state |= 0x80000000U >> (i - 3);
-            machine->Bulldog().ControllerPort().SetFlightstickState(axis(0), axis(1), axis(2), state);
+            input.flightstick = true;
+            input.stick = {axis(0), axis(1), axis(2)};
+            input.stick_buttons = state;
         }
         if (lightgun) {
             const auto aim = gun_aim(bindings.lightgun, 0);
             if (!arcade_mode) video->crosshair_positions[0] = aim;
-            const auto fb = machine->CurrentFramebuffer();
-            const int width = static_cast<int>(fb.width);
-            const int height = static_cast<int>(fb.height);
-            const auto report = m2::frontend::MapLightgun(
+            const int width = static_cast<int>(video->FrameWidth());
+            const int height = static_cast<int>(video->FrameHeight());
+            input.lightgun = true;
+            input.gun_report = m2::frontend::MapLightgun(
                 aim ? static_cast<int>(aim->x() * width) : -1,
                 aim ? static_cast<int>(aim->y() * height) : -1,
                 width, height, held(bindings.lightgun[2], 0), held(bindings.lightgun[3], 0));
-            machine->Bulldog().ControllerPort().SetLightgunState(report.counter, report.hits, report.buttons);
         }
-        if (!shell.stopped && (!paused || step_one)) {
-            if (mouse_connected) {
-                const auto movement = video->TakeMouseDelta();
-                const auto delta = [&](std::size_t axis) -> m2::i32 {
-                    const auto& source = bindings.mouse[axis].gamepad_button;
-                    if (source == "Mouse X") return static_cast<m2::i32>(movement.x());
-                    if (source == "Mouse Y") return static_cast<m2::i32>(movement.y());
+        m2::i32 mouse_dx = 0, mouse_dy = 0;
+        if (mouse_connected) {
+            // Pointer motion is held back while paused and delivered on resume.
+            const auto movement = !shell.stopped && !paused ? video->TakeMouseDelta() : QPointF();
+            const auto delta = [&](std::size_t axis, m2::i32& pointer, m2::i32& rate) {
+                const auto& source = bindings.mouse[axis].gamepad_button;
+                if (source == "Mouse X") pointer = static_cast<m2::i32>(movement.x());
+                else if (source == "Mouse Y") pointer = static_cast<m2::i32>(movement.y());
+                else {
                     const float value = ReadControllerAxis(source, controller(0)).value_or(0);
-                    return std::abs(value) > 0.15f ? static_cast<m2::i32>(value * 18) : 0;
-                };
-                m2::u8 state = 0;
-                for (std::size_t i = 2; i < bindings.mouse.size(); ++i)
-                    if (held(bindings.mouse[i], 0)) state |= static_cast<m2::u8>(8U >> (i - 2));
-                machine->Bulldog().ControllerPort().UpdateMouse(delta(0), delta(1), state);
-            }
-            machine->RunFrame();
-            ++title_frames;
-
-            machine->DrainStereoSamples(audio_buffer);
-            if (audio_stream && !audio_buffer.empty() &&
-                SDL_GetAudioStreamQueued(audio_stream) < max_queued_audio_bytes) {
-                SDL_PutAudioStreamData(audio_stream, audio_buffer.data(),
-                                       static_cast<int>(audio_buffer.size() * sizeof(m2::i16)));
-            }
+                    rate = std::abs(value) > 0.15f ? static_cast<m2::i32>(value * 18) : 0;
+                }
+            };
+            input.mouse = true;
+            delta(0, mouse_dx, input.mouse_rate_x);
+            delta(1, mouse_dy, input.mouse_rate_y);
+            for (std::size_t i = 2; i < bindings.mouse.size(); ++i)
+                if (held(bindings.mouse[i], 0)) input.mouse_buttons |= static_cast<m2::u8>(8U >> (i - 2));
         }
+        emu.SubmitInput(input, mouse_dx, mouse_dy);
+    });
 
-        step_one = false;
-        if (!shell.stopped)
-            video->Present(machine->CurrentFramebuffer(), shell.global.keep_aspect, shell.global.integer_scale);
+    // Tools, the title and run state refresh at display rate, even while paused.
+    QTimer ui_timer;
+    QObject::connect(&ui_timer, &QTimer::timeout, &shell, [&] {
+        sync_run_state();
         shell.UpdateTools();
-
         const auto now_ns = SDL_GetTicksNS();
         if (now_ns - title_last_ns >= 500000000ULL) {
-            measured_fps = static_cast<double>(title_frames) * 1e9 / static_cast<double>(now_ns - title_last_ns);
-            title_frames = 0;
+            const auto frames = emu.FramesRun();
+            measured_fps = static_cast<double>(frames - title_last_frames) * 1e9 / static_cast<double>(now_ns - title_last_ns);
+            title_last_frames = frames;
             title_last_ns = now_ns;
             sync_title();
         }
-        if (max_frames > 0 && machine->FrameCount() >= max_frames) {
-            app.quit();
-            return;
-        }
-        if (shell.uncapped && !paused) {
-            deadline_ns = now_ns;
-            timer.start(0);
-        } else {
-            if (frame_start_ns > deadline_ns + target_frame_ns) deadline_ns = frame_start_ns;
-            deadline_ns += target_frame_ns;
-            const auto remaining_ns = deadline_ns > now_ns ? deadline_ns - now_ns : 0;
-            timer.start(static_cast<int>((remaining_ns + 999999) / 1000000));
-        }
     });
+
+    // The emulation thread announces each frame; one queued presentation at a
+    // time is enough, since presenting always takes the newest frame.
+    std::atomic<bool> present_queued{false};
+    const auto present = [&] {
+        present_queued.store(false);
+        if (!shell.stopped) video->Present(emu, shell.global.keep_aspect, shell.global.integer_scale);
+    };
 
     sync_title();
     if (start_fullscreen) shell.ToggleFullscreen();
     else shell.show();
-    timer.start(0);
+    sync_run_state();
+    emu.Start(
+        [&] {
+            if (!present_queued.exchange(true)) QMetaObject::invokeMethod(&shell, present, Qt::QueuedConnection);
+        },
+        [&] { QMetaObject::invokeMethod(&app, &QCoreApplication::quit, Qt::QueuedConnection); });
+    input_timer.start(4);
+    ui_timer.start(16);
     const int result = app.exec();
-    timer.stop();
+    input_timer.stop();
+    ui_timer.stop();
+    emu.Stop();
 
     if (audio_stream) SDL_DestroyAudioStream(audio_stream);
     shell.input.CloseControllers();

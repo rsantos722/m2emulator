@@ -2,6 +2,7 @@ include(ImGui)
 add_executable(m2emulator
   about_dialog.cpp
   app.cpp
+  emu_thread.cpp
   emulator_view.cpp
   shell.cpp
   settings_dialogs.cpp
