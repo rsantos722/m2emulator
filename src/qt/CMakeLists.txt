@@ -1,5 +1,6 @@
 include(ImGui)
-add_executable(m2emu
+add_executable(m2emulator
+  about_dialog.cpp
   app.cpp
   emulator_view.cpp
   shell.cpp
@@ -9,4 +10,4 @@ add_executable(m2emu
   ui_input.cpp
   ui_console.cpp
 )
-target_link_libraries(m2emu PRIVATE m2frontend m2_project_options Qt6::Widgets Qt6::OpenGLWidgets SDL3::SDL3 imgui)
+target_link_libraries(m2emulator PRIVATE m2frontend m2_project_options Qt6::Widgets Qt6::OpenGLWidgets Qt6::Network SDL3::SDL3 imgui)

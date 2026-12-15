@@ -92,7 +92,6 @@ private:
     void GameProperties();
     void SwapDisc();
     void ShowShortcuts();
-    void ShowAbout();
     void Rescan();
     void PopulateLibrary(const std::string& select_key = {});
     void ChooseFolder();

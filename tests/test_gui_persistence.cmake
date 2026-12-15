@@ -15,7 +15,7 @@ function(run_emulator expected_result expected_error)
     TIMEOUT 20
   )
   if(NOT result STREQUAL expected_result OR NOT error MATCHES "${expected_error}")
-    message(FATAL_ERROR "m2emu exited with ${result}\n${output}\n${error}")
+    message(FATAL_ERROR "m2emulator exited with ${result}\n${output}\n${error}")
   endif()
 endfunction()
 
@@ -30,14 +30,14 @@ file(WRITE "${nvram}" "${saved}")
 run_emulator(0 "" --nvram "${nvram}")
 file(READ "${nvram}" restored)
 if(NOT restored STREQUAL saved)
-  message(FATAL_ERROR "m2emu changed an existing BattMem image: ${restored}")
+  message(FATAL_ERROR "m2emulator changed an existing BattMem image: ${restored}")
 endif()
 
 file(APPEND "${nvram}" "!")
 run_emulator(1 "Invalid 15-byte BattMem image" --nvram "${nvram}")
 file(READ "${nvram}" invalid)
 if(NOT invalid STREQUAL "${saved}!")
-  message(FATAL_ERROR "m2emu overwrote the malformed BattMem image")
+  message(FATAL_ERROR "m2emulator overwrote the malformed BattMem image")
 endif()
 
 run_emulator(1 "--storage-card requires --storage-card-rom" --storage-card "${card}")
@@ -49,7 +49,7 @@ run_emulator(0 "" --profile konami --eeprom "${eeprom}" --timekeeper "${timekeep
 file(SIZE "${eeprom}" eeprom_size)
 file(SIZE "${timekeeper}" timekeeper_size)
 if(NOT eeprom_size EQUAL 128 OR NOT timekeeper_size EQUAL 8192)
-  message(FATAL_ERROR "m2emu created invalid Konami backing sizes")
+  message(FATAL_ERROR "m2emulator created invalid Konami backing sizes")
 endif()
 
 file(READ "${eeprom}" eeprom_before HEX)
@@ -59,14 +59,14 @@ run_emulator(0 "" --profile konami --arcade-hires --arcade-dips 0xfe
 file(READ "${eeprom}" eeprom_after HEX)
 file(READ "${timekeeper}" timekeeper_after HEX)
 if(NOT eeprom_after STREQUAL eeprom_before OR NOT timekeeper_after STREQUAL timekeeper_before)
-  message(FATAL_ERROR "m2emu changed Konami backing during an idle boot")
+  message(FATAL_ERROR "m2emulator changed Konami backing during an idle boot")
 endif()
 
 file(APPEND "${eeprom}" "!")
 run_emulator(1 "Invalid 128-byte arcade memory image" --profile konami --eeprom "${eeprom}")
 file(SIZE "${eeprom}" rejected_size)
 if(NOT rejected_size EQUAL 129)
-  message(FATAL_ERROR "m2emu overwrote a malformed serial EEPROM image")
+  message(FATAL_ERROR "m2emulator overwrote a malformed serial EEPROM image")
 endif()
 
 # Shared profiles are expanded before explicit flags, regardless of argument order.
@@ -76,5 +76,5 @@ file(WRITE "${profile}" "{\"preset\":\"FZ35S\",\"boot_rom\":\"deliberately-missi
 run_emulator(0 "" --config "${profile}" --lightgun --crosshair --sram "${TEST_DIR}/sram")
 file(SIZE "${TEST_DIR}/sram" sram_size)
 if(NOT sram_size EQUAL 131072)
-  message(FATAL_ERROR "m2emu created an invalid SRAM backing")
+  message(FATAL_ERROR "m2emulator created an invalid SRAM backing")
 endif()

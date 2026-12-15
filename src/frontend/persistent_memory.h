@@ -41,7 +41,7 @@ inline bool LoadBacking(const std::filesystem::path& path, std::span<m2::u8> byt
 inline bool SaveBacking(const std::filesystem::path& path, std::span<const m2::u8> bytes) {
     auto staging = path;
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    staging += ".m2emu-save-" + std::to_string(stamp);
+    staging += ".m2emulator-save-" + std::to_string(stamp);
     std::error_code error;
     if (!std::filesystem::create_directory(staging, error)) return false;
     const auto temp = staging / "image";

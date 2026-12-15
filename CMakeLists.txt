@@ -31,8 +31,10 @@ include(CompilerWarnings)
 
 add_library(m2_project_options INTERFACE)
 m2_apply_project_options(m2_project_options)
+set(M2EMU_REPOSITORY "rsantos722/m2emulator" CACHE STRING "GitHub owner/repo used for project links and update checks")
 target_compile_definitions(m2_project_options INTERFACE
   M2EMU_VERSION="${PROJECT_VERSION}"
+  M2EMU_REPOSITORY="${M2EMU_REPOSITORY}"
 )
 
 option(M2_BUILD_CLI "Build the headless CLI runner" ON)
@@ -50,14 +52,14 @@ if(M2_BUILD_CLI)
 endif()
 
 if(M2_BUILD_GUI)
-  find_package(Qt6 6.5 CONFIG QUIET COMPONENTS Widgets OpenGLWidgets)
+  find_package(Qt6 6.5 CONFIG QUIET COMPONENTS Widgets OpenGLWidgets Network)
   find_package(SDL3 3.2 CONFIG QUIET)
-  if(TARGET Qt6::Widgets AND TARGET Qt6::OpenGLWidgets AND TARGET SDL3::SDL3)
+  if(TARGET Qt6::Widgets AND TARGET Qt6::OpenGLWidgets AND TARGET Qt6::Network AND TARGET SDL3::SDL3)
     add_subdirectory(src/qt)
   elseif(M2_REQUIRE_GUI)
-    message(FATAL_ERROR "m2emu requires Qt >= 6.5 (Widgets, OpenGLWidgets) and SDL >= 3.2 (audio, gamepads)")
+    message(FATAL_ERROR "m2emulator requires Qt >= 6.5 (Widgets, OpenGLWidgets, Network) and SDL >= 3.2 (audio, gamepads)")
   else()
-    message(STATUS "Qt 6 Widgets/OpenGLWidgets or SDL3 missing: skipping m2emu desktop frontend")
+    message(STATUS "Qt 6 Widgets/OpenGLWidgets/Network or SDL3 missing: skipping m2emulator desktop frontend")
   endif()
 endif()
 
@@ -72,7 +74,7 @@ if(M2_ENABLE_LTO)
   check_ipo_supported(RESULT M2_IPO_SUPPORTED LANGUAGES CXX)
   if(M2_IPO_SUPPORTED)
     set(M2_LTO_TARGETS m2core m2frontend)
-    foreach(candidate m2emu-cli m2emu)
+    foreach(candidate m2emulator-cli m2emulator)
       if(TARGET ${candidate})
         list(APPEND M2_LTO_TARGETS ${candidate})
       endif()

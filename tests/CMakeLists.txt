@@ -44,10 +44,10 @@ m2_add_unit_test(test_mpeg_prediction test_mpeg_prediction.cpp)
 m2_add_unit_test(test_batt_storage test_batt_storage.cpp)
 m2_add_unit_test(test_persistent_memory test_persistent_memory.cpp)
 
-if(TARGET m2emu AND NOT CMAKE_CROSSCOMPILING)
+if(TARGET m2emulator AND NOT CMAKE_CROSSCOMPILING)
   add_test(NAME test_gui_persistence
     COMMAND ${CMAKE_COMMAND}
-      -DEMU=$<TARGET_FILE:m2emu>
+      -DEMU=$<TARGET_FILE:m2emulator>
       -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/gui-persistence
       -P ${CMAKE_CURRENT_SOURCE_DIR}/test_gui_persistence.cmake
   )

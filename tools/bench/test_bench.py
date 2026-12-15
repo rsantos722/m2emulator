@@ -49,7 +49,7 @@ class BenchTests(unittest.TestCase):
         self._temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self._temporary.cleanup)
         self.temp = Path(self._temporary.name).resolve()
-        self.cli = self.temp / "m2emu-cli"
+        self.cli = self.temp / "m2emulator-cli"
         self.cli.write_text("", encoding="utf-8")
         self.rom = self.temp / "boot rom.bin"
         self.rom.write_bytes(b"test ROM")

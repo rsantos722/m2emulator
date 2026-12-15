@@ -1,7 +1,7 @@
 # Benchmark and determinism harness
 
 `bench.py` benchmarks explicitly configured workloads through
-`m2emu-cli --bench --hash`. No ROMs, discs, or title configurations are bundled.
+`m2emulator-cli --bench --hash`. No ROMs, discs, or title configurations are bundled.
 It reports throughput and video, audio, and selected CPU-register/SDRAM hashes.
 
 ## Build
@@ -42,7 +42,7 @@ python3 tools/bench/bench.py --name my-game-play --profile fz35s \
 ```
 
 Check that the scripted inputs reach gameplay with
-`m2emu-cli ... --dump-frame <path.ppm> --graphics-profile` before saving a
+`m2emulator-cli ... --dump-frame <path.ppm> --graphics-profile` before saving a
 baseline. Inspect the capture to identify gameplay; triangle counts distinguish
 active rendering from a blank or video-only window, but menus can render too.
 
@@ -124,14 +124,14 @@ in that case. Saved results record the short git commit and CLI path.
 | --- | --- |
 | `--name NAME` | Required workload name used as the baseline key |
 | `--suite PATH` | Caller-owned JSON workloads, instead of individual launch options |
-| `--profile PROFILE` | Required hardware profile, as accepted by `m2emu-cli` |
+| `--profile PROFILE` | Required hardware profile, as accepted by `m2emulator-cli` |
 | `--rom PATH` | Required boot ROM or ROM ZIP |
 | `--disc PATH` | Optional disc image |
 | `--ram 8\|16` | Optional installed SDRAM in MiB |
 | `--frames N` | Required positive frame count |
 | `--warmup N` | Run N frames before timing starts; the frames column shows the timed range |
-| `--input SPEC` | Controller pulse passed to `m2emu-cli --input` (repeatable) |
-| `--gun SPEC` | Konami gun pulse passed to `m2emu-cli --gun` (repeatable) |
+| `--input SPEC` | Controller pulse passed to `m2emulator-cli --input` (repeatable) |
+| `--gun SPEC` | Konami gun pulse passed to `m2emulator-cli --gun` (repeatable) |
 | `--cli PATH` | Emulator binary (default: this checkout's Release CLI) |
 | `--repeat N` | Run N times, report the fastest run, and require identical hashes |
 | `--timeout SECONDS` | Per-run wall-time cap including warmup (default 60) |

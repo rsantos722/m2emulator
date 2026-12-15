@@ -12,13 +12,13 @@ See [COMPATIBILITY.md](COMPATIBILITY.md) for tracked M2/M2X software and current
 
 - `src/core/` (`m2core`): Platform-agnostic emulator core (dual PPC602, memory bus, Bulldog ASIC, CDE, board expansions, scheduler).
 - `src/frontend/`: Shared launch profiles, settings, ROM inspection, and media helpers.
-- `src/cli/` (`m2emu-cli`): Headless CLI runner for bring-up and debugging.
-- `src/qt/` (`m2emu`): Qt 6 desktop frontend (uses SDL3 for audio and gamepads).
+- `src/cli/` (`m2emulator-cli`): Headless CLI runner for bring-up and debugging.
+- `src/qt/` (`m2emulator`): Qt 6 desktop frontend (uses SDL3 for audio and gamepads).
 - `tests/`: CTest unit tests.
 
 ## Building
 
-Requires a C++20 compiler, CMake (>= 3.24), Ninja, and zlib. For the desktop frontend (`m2emu`), also install Qt (>= 6.5, `Widgets` and `OpenGLWidgets`) and SDL (>= 3.2); on macOS with Homebrew, `brew install qtbase sdl3`.
+Requires a C++20 compiler, CMake (>= 3.24), Ninja, and zlib. For the desktop frontend (`m2emulator`), also install Qt (>= 6.5, `Widgets` and `OpenGLWidgets`) and SDL (>= 3.2); on macOS with Homebrew, `brew install qtbase sdl3`.
 
 ```sh
 cmake --preset debug
@@ -31,8 +31,8 @@ Use `-DM2_BUILD_GUI=OFF` for a headless build or `-DM2_REQUIRE_GUI=ON` to requir
 Run the desktop app or headless CLI:
 
 ```sh
-./build/debug/src/qt/m2emu
-./build/debug/src/cli/m2emu-cli --profile fz35s --frames 1
+./build/debug/src/qt/m2emulator
+./build/debug/src/cli/m2emulator-cli --profile fz35s --frames 1
 ```
 
 ## Profiling
@@ -41,7 +41,7 @@ Build in Release for realistic numbers, then attribute frame time to emulator
 subsystems with `--frame-profile`:
 
 ```sh
-./build/release/src/cli/m2emu-cli --profile fz35s \
+./build/release/src/cli/m2emulator-cli --profile fz35s \
   --rom path/to/boot-rom.bin --disc path/to/game.iso \
   --frames 600 --bench --frame-profile detail --hash
 ```

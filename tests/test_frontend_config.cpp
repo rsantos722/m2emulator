@@ -113,7 +113,7 @@ int main() {
     {
         user.boot_rom = "profile.rom"; user.startup_commands = {"profile-command"};
         CHECK(SaveProfile(dir/"profile.json",user,error));
-        std::vector<std::string> argv_text={"m2emu","--rom","cli.rom","--config",(dir/"profile.json").string(),"--cmd","cli-command","--mouse"};
+        std::vector<std::string> argv_text={"m2emulator","--rom","cli.rom","--config",(dir/"profile.json").string(),"--cmd","cli-command","--mouse"};
         std::vector<char*> argv; for (auto& s : argv_text) argv.push_back(s.data());
         std::vector<std::string> args;
         LaunchConfig expanded_config;std::filesystem::path loaded_profile;
@@ -129,7 +129,7 @@ int main() {
         CHECK(last_rom=="cli.rom" && commands==1 && !profile_gun);
     }
     {
-        std::vector<std::string> text={"m2emu","--cmd","--config","--rom","--mouse"};
+        std::vector<std::string> text={"m2emulator","--cmd","--config","--rom","--mouse"};
         std::vector<char*> argv; for (auto& value : text) argv.push_back(value.data());
         std::vector<std::string> expanded;
         CHECK(ExpandConfigArguments(static_cast<int>(argv.size()),argv.data(),{},expanded,error));

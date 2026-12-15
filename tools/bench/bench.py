@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark and determinism harness for m2emu-cli.
+"""Benchmark and determinism harness for m2emulator-cli.
 
 Runs explicitly supplied media with the emulator's --bench and --hash flags,
 reports throughput, and compares the hashes against a saved
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CLI = str(REPO_ROOT / "build/release/src/cli/m2emu-cli")
+DEFAULT_CLI = str(REPO_ROOT / "build/release/src/cli/m2emulator-cli")
 DEFAULT_BASELINE = "build/bench/baseline.json"
 
 BENCH_RE = re.compile(
@@ -241,7 +241,7 @@ def main() -> int:
                         help="wall-time limit per run, including warmup (default: 60)")
     parser.add_argument("--ram", type=int, choices=(8, 16), help="installed RAM in MiB")
     parser.add_argument("--name", help="benchmark name used as the baseline key")
-    parser.add_argument("--profile", help="hardware profile passed to m2emu-cli")
+    parser.add_argument("--profile", help="hardware profile passed to m2emulator-cli")
     parser.add_argument("--rom", metavar="PATH", help="boot ROM or ROM ZIP path")
     parser.add_argument("--disc", metavar="PATH", help="optional disc image path")
     parser.add_argument("--frames", type=int, metavar="N", help="frames to execute")
@@ -257,14 +257,14 @@ def main() -> int:
         action="append",
         default=[],
         metavar="SPEC",
-        help="controller pulse passed to m2emu-cli --input (repeatable)",
+        help="controller pulse passed to m2emulator-cli --input (repeatable)",
     )
     parser.add_argument(
         "--gun",
         action="append",
         default=[],
         metavar="SPEC",
-        help="Konami gun pulse passed to m2emu-cli --gun (repeatable)",
+        help="Konami gun pulse passed to m2emulator-cli --gun (repeatable)",
     )
     parser.add_argument(
         "--repeat", type=int, default=1, metavar="N", help="runs per title (default: 1)"

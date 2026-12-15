@@ -30,8 +30,8 @@ namespace {
 
 void PrintUsage() {
     std::cout
-        << "m2emu-cli " << M2EMU_VERSION << " (headless 3DO M2/M2X emulator runner)\n"
-        << "Usage: m2emu-cli [options]\n"
+        << "m2emulator-cli " << M2EMU_VERSION << " (headless 3DO M2/M2X emulator runner)\n"
+        << "Usage: m2emulator-cli [options]\n"
         << "  --config <path.json>                      Load shared launch profile (CLI flags override)\n"
         << "  --profile <fz35s|devkit|konami|kiosk>  Hardware profile (default: fz35s)\n"
         << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
@@ -348,7 +348,7 @@ int main(int argc, char** argv) {
             return EXIT_SUCCESS;
         }
         if (arg == "--version") {
-            std::cout << "m2emu-cli " << M2EMU_VERSION << "\n";
+            std::cout << "m2emulator-cli " << M2EMU_VERSION << "\n";
             return EXIT_SUCCESS;
         }
         if (arg == "--profile" && (i + 1) < argc) {

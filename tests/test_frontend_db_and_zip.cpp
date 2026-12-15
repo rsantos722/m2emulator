@@ -242,7 +242,7 @@ int main() {
     }
     Write(path,good);
     {
-        std::vector<std::string> input={"m2emu","--rom",path.string()};
+        std::vector<std::string> input={"m2emulator","--rom",path.string()};
         std::vector<char*> argv;for(auto& arg:input) argv.push_back(arg.data());
         std::vector<std::string> expanded;
         CHECK(ExpandConfigArguments(static_cast<int>(argv.size()),argv.data(),{},expanded,error));
@@ -255,7 +255,7 @@ int main() {
         { std::ofstream f(json); f<<R"({"entries":[{"arcade_set":"example","title":"Example","recommended":{"preset":"KonamiArcade","ram_mib":16,"arcade_dips":254}}]})"; }
         LaunchConfigOverrides overrides;overrides.preset=HardwarePreset::FZ35S; overrides.ram_mib=8;overrides.arcade_dips=255;
         CHECK(SaveProfile(dir/"user.json",overrides,error));
-        std::vector<std::string> input={"m2emu","--disc","example.iso","--config",(dir/"user.json").string(),"--ram","16"};
+        std::vector<std::string> input={"m2emulator","--disc","example.iso","--config",(dir/"user.json").string(),"--ram","16"};
         std::vector<char*> argv;for(auto& arg:input) argv.push_back(arg.data());
         std::vector<std::string> expanded;
         CHECK(ExpandConfigArguments(static_cast<int>(argv.size()),argv.data(),{},expanded,error,false,dir));

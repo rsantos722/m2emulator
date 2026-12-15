@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "about_dialog.h"
 #include "controls_dialog.h"
 #include "imgui_panel.h"
 
@@ -62,7 +63,7 @@ ImGuiPanel* AddPanel(QDialog* dialog, const QString& title, QSize size) {
 Shell::Shell(std::filesystem::path settings, GlobalSettings defaults, bool welcome)
     : global(std::move(defaults)), video(new EmulatorView(this)), stopped(welcome),
       paused(welcome), settings_(std::move(settings)) {
-    setWindowTitle("m2emu");
+    setWindowTitle("m2emulator");
     setAcceptDrops(true);
     pages_ = new QStackedWidget;
     setCentralWidget(pages_);
@@ -109,6 +110,8 @@ void Shell::BuildMenus() {
     auto* settings = AddAction(file, "Settings…", [this] { GlobalSetup(); });
     settings->setShortcut(QKeySequence::Preferences);
     settings->setMenuRole(QAction::PreferencesRole);
+    auto* about = AddAction(file, "About m2emulator…", [this] { ShowAboutDialog(this); });
+    about->setMenuRole(QAction::AboutRole);
     file->addSeparator();
     auto* quit = AddAction(file, "Quit", [this] { confirm_close_ = true; close(); confirm_close_ = false; });
     quit->setShortcut(QKeySequence::Quit);
@@ -225,8 +228,6 @@ void Shell::BuildMenus() {
 
     auto* help = menuBar()->addMenu("&Help");
     AddAction(help, "Shortcuts", [this] { ShowShortcuts(); });
-    auto* about = AddAction(help, "About m2emu", [this] { ShowAbout(); });
-    about->setMenuRole(QAction::AboutRole);
 
     for (const auto key : {Qt::Key_F9, Qt::Key_F10, Qt::Key_F11}) {
         auto* action = new QAction(this);
@@ -423,15 +424,9 @@ void Shell::ShowShortcuts() {
     box.exec();
 }
 
-void Shell::ShowAbout() {
-    QMessageBox::about(this, "About m2emu",
-        QString("<b>m2emu</b> %1<p>3DO M2 / M2X emulator</p><p>GPL-2.0-or-later</p>")
-            .arg(QCoreApplication::applicationVersion()));
-}
-
 void Shell::closeEvent(QCloseEvent* event) {
     const bool user = event->spontaneous() || confirm_close_;
-    if (user && !stopped && QMessageBox::question(this, "Quit m2emu", "Stop emulation and quit?") != QMessageBox::Yes) {
+    if (user && !stopped && QMessageBox::question(this, "Quit m2emulator", "Stop emulation and quit?") != QMessageBox::Yes) {
         event->ignore();
         return;
     }
@@ -563,7 +558,7 @@ void Shell::Toast(const std::string& text) {
 }
 
 void Shell::ShowError(const std::string& text) {
-    QMessageBox::warning(this, "m2emu", QString::fromStdString(text));
+    QMessageBox::warning(this, "m2emulator", QString::fromStdString(text));
 }
 
 void Shell::BuildLibrary() {
@@ -877,7 +872,7 @@ void Shell::ResetLibraryRow() {
     if (!selected) return;
     const auto row = *selected;
     const auto prompt = row.profile ? "Delete this custom system?" : "Reset properties for this game?";
-    if (QMessageBox::question(this, "m2emu", prompt) != QMessageBox::Yes) return;
+    if (QMessageBox::question(this, "m2emulator", prompt) != QMessageBox::Yes) return;
     std::string error;
     const auto dir = settings_.parent_path();
     const bool ok = row.profile ? DeleteCustomProfile(dir, row.profile->id, error)
@@ -1099,7 +1094,7 @@ void Shell::MachineStopped() {
     uncapped = false;
     video->SetRelativeMouse(false);
     pages_->setCurrentWidget(library_);
-    setWindowTitle("m2emu");
+    setWindowTitle("m2emulator");
     ClearSession();
     Rescan();
     SyncActions();

@@ -35,8 +35,8 @@ namespace {
 
 void PrintUsage() {
     std::cout
-        << "m2emu " << M2EMU_VERSION << " (Qt 6 desktop 3DO M2/M2X emulator)\n"
-        << "Usage: m2emu [options]\n"
+        << "m2emulator " << M2EMU_VERSION << " (Qt 6 desktop 3DO M2/M2X emulator)\n"
+        << "Usage: m2emulator [options]\n"
         << "  --config <path.json>                      Load shared launch profile (CLI flags override)\n"
         << "  --profile <fz35s|devkit|konami|kiosk>  Hardware profile (default: fz35s)\n"
         << "  --ram <8|16>                             Installed SDRAM capacity in MiB\n"
@@ -127,7 +127,7 @@ bool SaveFramebufferPpm(const m2::FramebufferView& fb, const std::filesystem::pa
 
 std::string FormatTitle(std::string_view title, double fps, bool paused, bool uncapped) {
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "%.*s — m2emu | %.1f fps%s%s",
+    std::snprintf(buf, sizeof(buf), "%.*s — m2emulator | %.1f fps%s%s",
                   static_cast<int>(title.size()), title.data(), fps,
                   paused ? " [Paused]" : "",
                   uncapped ? " [Uncapped]" : "");
@@ -141,7 +141,7 @@ int main(int argc, char* argv[]) {
     m2::frontend::GlobalSettings global_settings;
     const bool welcome = argc == 1;
     std::filesystem::path settings_path;
-    if (char* pref = SDL_GetPrefPath("m2emulator", "m2emu")) {
+    if (char* pref = SDL_GetPrefPath(nullptr, "m2emulator")) {
         settings_path = std::filesystem::path(pref) / "settings.json";
         SDL_free(pref);
         std::error_code ec;
@@ -188,7 +188,7 @@ int main(int argc, char* argv[]) {
             return EXIT_SUCCESS;
         }
         if (arg == "--version") {
-            std::cout << "m2emu " << M2EMU_VERSION << "\n";
+            std::cout << "m2emulator " << M2EMU_VERSION << "\n";
             return EXIT_SUCCESS;
         }
         if (arg == "--profile" && (i + 1) < argc) {
@@ -381,7 +381,7 @@ int main(int argc, char* argv[]) {
     char* qt_argv[] = {argv[0], nullptr};
     QApplication::setAttribute(Qt::AA_DontUseNativeMenuBar);
     QApplication app(qt_argc, qt_argv);
-    app.setApplicationName("m2emu");
+    app.setApplicationName("m2emulator");
     app.setApplicationVersion(M2EMU_VERSION);
 
     SDL_SetMainReady();
@@ -592,7 +592,7 @@ int main(int argc, char* argv[]) {
         case Qt::Key_F12: {
             const auto shot = "m2_frame_" + std::to_string(machine->FrameCount()) + ".ppm";
             if (SaveFramebufferPpm(machine->CurrentFramebuffer(), shot)) {
-                std::cout << "\n[m2emu] Saved screenshot: " << shot << "\n";
+                std::cout << "\n[m2emulator] Saved screenshot: " << shot << "\n";
                 shell.Toast("Saved screenshot: " + shot);
             }
             return true;
