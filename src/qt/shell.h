@@ -23,6 +23,8 @@ class ImGuiPanel;
 class ControlsDialog;
 enum class Action { Stop, Boot, ApplyLive, PauseChanged, HardReset, SoftReset, Step, Eject, Reinsert, Insert };
 enum class MachineEdit { Cancel, Save, Boot };
+/// Settings dialog tabs, in display order.
+enum SettingsTab : int { kSettingsGeneral, kSettingsFirmware, kSettingsFolders };
 
 class Shell : public QMainWindow {
 public:
@@ -104,7 +106,7 @@ private:
     void NewProfile();
     void LoadProfileFile();
     void SaveProfileFile();
-    void GlobalSetup(int initial_tab = 0);
+    void GlobalSetup(int initial_tab = kSettingsGeneral);
     void ConfigureMachine(int initial_tab = 0);
     void CreateMedia(bool superdisk);
     std::filesystem::path SavesRoot() const;
@@ -112,7 +114,10 @@ private:
     frontend::InputBindings InheritedInputBindings() const;
     bool SaveTitle();
     frontend::LaunchConfigOverrides StoredOverrides(bool sparse = true) const;
-    bool ProvideHardDisk();
+    // Before a boot, offers to create or attach the hard disk or SuperDisk
+    // the title is known to need. Asked once per opened title.
+    bool OfferMissingMedia();
+    bool media_prompted_ = false;
 
     std::vector<std::string> generated_paths_;
     std::string title_id_, profile_name_, profile_id_, media_display_name_;
@@ -148,7 +153,7 @@ private:
     std::vector<QAction*> running_actions_;
 };
 
-bool EditGlobalSettings(QWidget*, frontend::GlobalSettings&, int initial_tab = 0);
+bool EditGlobalSettings(QWidget*, frontend::GlobalSettings&, int initial_tab = kSettingsGeneral);
 MachineEdit EditMachine(QWidget*, frontend::LaunchConfig&, std::string* profileName,
                         const frontend::GlobalSettings&, const frontend::SoftwareEntry*,
                         const frontend::LaunchConfig& recommended, bool stopped,

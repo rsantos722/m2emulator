@@ -522,7 +522,7 @@ int main(int argc, char* argv[]) {
                 machine = std::move(next); config = next_config; persistent_memory = std::move(persistence);
                 commands = launch.startup_commands; inserted_disc = launch.disc_path.empty() ? nullptr : disc;
                 arcade_hires = launch.arcade_hires; apply_live(); machine_started = true;
-                if (audio_stream) SDL_ClearAudioStream(audio_stream);
+                emu.ClearAudio();
             }
         }
         if (!failure.empty()) { shell.ShowError(failure); return false; }
@@ -547,10 +547,10 @@ int main(int argc, char* argv[]) {
                 emu.SetRunState(false, false);
                 saved = persistent_memory.Save(*machine);
                 if (saved) machine_started = false;
+                emu.ClearAudio();
             }
             if (!saved) { shell.ShowError("Cannot save persistent memory"); return false; }
             shell.MachineStopped();
-            if (audio_stream) SDL_ClearAudioStream(audio_stream);
             break;
         }
         case Action::Boot: {
@@ -568,7 +568,7 @@ int main(int argc, char* argv[]) {
                 // Let the frame in flight finish before dropping its audio.
                 sync_run_state();
                 auto lock = emu.Acquire();
-                if (audio_stream) SDL_ClearAudioStream(audio_stream);
+                emu.ClearAudio();
             }
             sync_title();
             break;
@@ -718,7 +718,7 @@ int main(int argc, char* argv[]) {
             else if (event.type == SDL_EVENT_JOYSTICK_REMOVED) shell.input.RemoveController(event.jdevice.which);
             else if (shell.input.ProcessEvent(event)) captured_input = true;
         }
-        // Controllers previews unsaved assignments while it is open.
+        // Inputs previews unsaved assignments while it is open.
         shell.input.AssignControllers(shell.input.open ? shell.input.assignments : shell.global.controller_assignments);
 
         using B = m2::ControlPadButtons;
@@ -864,9 +864,11 @@ int main(int argc, char* argv[]) {
     std::atomic<bool> present_queued{false};
     const auto present = [&] {
         present_queued.store(false);
+        emu.SetAudioStretch(shell.global.audio_stretch);
         if (!shell.stopped) video->Present(emu, shell.global.keep_aspect, shell.global.integer_scale);
     };
 
+    emu.SetAudioStretch(shell.global.audio_stretch);
     sync_title();
     if (start_fullscreen) shell.ToggleFullscreen();
     else shell.show();

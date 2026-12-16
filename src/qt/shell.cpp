@@ -332,7 +332,7 @@ void Shell::BuildToolBar() {
     properties_action_->setIconText("Properties");
     properties_action_->setToolTip("Properties");
     toolbar_->addAction(properties_action_);
-    tool(icon("input-gaming", QStyle::SP_ComputerIcon), "Controllers", "Controllers (Ctrl+I)", [this] { OpenControls(); });
+    tool(icon("input-gaming", QStyle::SP_ComputerIcon), "Inputs", "Inputs (Ctrl+I)", [this] { OpenControls(); });
     tool(icon("preferences-system", QStyle::SP_FileDialogInfoView), "Settings", "Settings", [this] { GlobalSetup(); });
 }
 
@@ -469,7 +469,7 @@ void Shell::ShowShortcuts() {
         "<tr><td><b>F11</b>, <b>Alt+Enter</b></td><td>Fullscreen</td></tr>"
         "<tr><td><b>Esc</b></td><td>Exit fullscreen</td></tr>"
         "<tr><td><b>F12</b></td><td>Screenshot</td></tr>"
-        "<tr><td><b>Ctrl+I</b></td><td>Controllers</td></tr>"
+        "<tr><td><b>Ctrl+I</b></td><td>Inputs</td></tr>"
         "</table>");
     box.exec();
 }
@@ -670,7 +670,7 @@ void Shell::BuildLibrary() {
         QMenu menu(this);
         AddAction(&menu, "Play", [this] { OpenLibraryRow(false); });
         AddAction(&menu, "Properties…", [this] { OpenLibraryRow(true); });
-        AddAction(&menu, "Controllers…", [this] { OpenRowControls(); });
+        AddAction(&menu, "Inputs…", [this] { OpenRowControls(); });
         if (!selected->profile) {
             const auto folder = QString::fromStdString(selected->media.path.parent_path().string());
             AddAction(&menu, "Show in Folder", [folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
@@ -878,7 +878,7 @@ bool Shell::EnsureFirmwareReady(const std::optional<MediaFingerprint>& media,
         return false;
     }
 
-    if (!EditGlobalSettings(this, global, 0)) {
+    if (!EditGlobalSettings(this, global, kSettingsFirmware)) {
         if (stopped) ClearSession();
         return false;
     }
@@ -938,6 +938,11 @@ void Shell::ResetLibraryRow() {
     const auto dir = settings_.parent_path();
     const bool ok = row.profile ? DeleteCustomProfile(dir, row.profile->id, error)
                                 : DeleteTitleOverride(dir, row.media.fingerprint, error);
+    if (!row.profile) {
+        const auto prefix = row.media.fingerprint + ":";
+        if (std::erase_if(global.dismissed_media_prompts, [&](const std::string& key) { return key.starts_with(prefix); }))
+            SaveGlobal(true);
+    }
     Rescan();
     if (!ok) ShowError(error);
 }
@@ -979,16 +984,6 @@ void Shell::OpenMedia(const std::filesystem::path& path, bool properties) {
         return;
     }
     if (!EnsureFirmwareReady(media, std::nullopt)) return;
-    if (!ProvideHardDisk()) return;
-
-    const bool missing_required_media = advisory_ &&
-        ((advisory_->required_media == "hard_disk" && launch.hard_disk_path.empty()) ||
-         (advisory_->required_media == "superdisk" && launch.superdisk_path.empty()) ||
-         (advisory_->required_media == "storage_card" && launch.storage_card_path.empty()));
-    if (missing_required_media) {
-        ConfigureMachine(1);
-        return;
-    }
     dispatch(Action::Boot);
 }
 
@@ -1175,6 +1170,7 @@ void Shell::SetAdvisory(const MediaFingerprint& media, bool restore_bindings) {
     const auto* entry = db.Match(media);
     advisory_ = entry ? std::optional<SoftwareEntry>(*entry) : std::nullopt;
     hard_disk_key_ = HardDiskKey(media);
+    media_prompted_ = false;
     auto defaults = global;
     if (global.isolate_saves_per_title) defaults.saves_dir.clear();
     recommended_ = ResolveMediaLaunchConfig(defaults, media, entry);
@@ -1228,29 +1224,60 @@ bool Shell::SaveTitle() {
     return saved;
 }
 
-bool Shell::ProvideHardDisk() {
-    if (!advisory_ || advisory_->required_media != "hard_disk" || !launch.hard_disk_path.empty()) return true;
-    const auto root = global.saves_dir.empty() ? settings_.parent_path() / "saves" : std::filesystem::path(global.saves_dir);
-    std::string error;
-    if (!frontend::ProvideHardDisk(launch, root, hard_disk_key_, error)) { ShowError(error); return false; }
-    generated_paths_.push_back(launch.hard_disk_path);
+bool Shell::OfferMissingMedia() {
+    if (!advisory_ || media_prompted_) return true;
+    media_prompted_ = true;
+    std::vector<std::string> wanted;
+    if (!advisory_->required_media.empty()) wanted.push_back(advisory_->required_media);
+    for (const auto& media : advisory_->uses_media)
+        if (std::find(wanted.begin(), wanted.end(), media) == wanted.end()) wanted.push_back(media);
+    const bool shared_slot = launch.preset != HardwarePreset::KonamiArcade;
+    for (const auto& media : wanted) {
+        const bool superdisk = media == "superdisk";
+        if (!superdisk && media != "hard_disk") continue;  // Storage cards are made with the saves.
+        if (!(superdisk ? launch.superdisk_path : launch.hard_disk_path).empty()) continue;
+        // The IDE HDD and SuperDisk share one slot; never displace the user's choice.
+        if (shared_slot && !(superdisk ? launch.hard_disk_path : launch.superdisk_path).empty()) continue;
+        const auto key = title_id_ + ":" + media;
+        auto& dismissed = global.dismissed_media_prompts;
+        if (std::find(dismissed.begin(), dismissed.end(), key) != dismissed.end()) continue;
+
+        const auto path = frontend::DefaultMediaImagePath(SavesRoot(), hard_disk_key_, media);
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(path, ec);
+        const QString kind = superdisk ? "SuperDisk" : "IDE hard disk";
+        QMessageBox box(QMessageBox::Question, "m2emulator",
+            QString("This software is known to need %1 %2 image to function properly. %3")
+                .arg(superdisk ? "a" : "an", kind,
+                     exists ? "Would you like to use the one in your saves folder?" : "Would you like to create one now?"),
+            QMessageBox::NoButton, this);
+        box.setInformativeText(QString("%1 %2. You can change it later in Properties › Media.")
+            .arg(exists ? "Image:" : superdisk ? "A blank 1.44 MB disk will be saved as" : "A blank 64 MiB disk will be saved as",
+                 QString::fromStdString(path.string())));
+        auto* yes = box.addButton(exists ? "Use It" : "Create", QMessageBox::AcceptRole);
+        auto* no = box.addButton("Not Now", QMessageBox::RejectRole);
+        auto* never = box.addButton("Don't Show Again", QMessageBox::DestructiveRole);
+        box.setDefaultButton(yes);
+        box.setEscapeButton(no);
+        box.exec();
+        if (box.clickedButton() == never) {
+            dismissed.push_back(key);
+            SaveGlobal(true);
+        } else if (box.clickedButton() == yes) {
+            std::string error;
+            if (!frontend::ProvideMediaImage(launch, SavesRoot(), hard_disk_key_, media, error)) {
+                ShowError(error);
+                return false;
+            }
+            if (!exists) Toast("Created " + path.filename().string() + " in " + path.parent_path().string());
+        }
+    }
     return true;
 }
 
 bool Shell::PrepareBoot() {
     if (custom_ && profile_name_.empty()) { ShowError("Custom system name is required."); return false; }
-    if (!ProvideHardDisk()) return false;
-    if (advisory_) {
-        if (advisory_->required_media == "hard_disk" && launch.hard_disk_path.empty()) {
-            ShowError("This game requires an IDE hard disk image."); return false;
-        }
-        if (advisory_->required_media == "superdisk" && launch.superdisk_path.empty()) {
-            ShowError("This game requires a SuperDisk image."); return false;
-        }
-        if (advisory_->required_media == "storage_card" && launch.storage_card_path.empty()) {
-            ShowError("This game requires a storage card image."); return false;
-        }
-    }
+    if (!OfferMissingMedia()) return false;
     if (custom_) title_id_ = CustomProfileId(profile_name_);
     pending_overrides_ = StoredOverrides();
     const auto root = global.saves_dir.empty() ? settings_.parent_path() / "saves" : std::filesystem::path(global.saves_dir);
@@ -1264,7 +1291,6 @@ bool Shell::PrepareBoot() {
     generated_paths_.clear();
     const auto before = launch;
     ApplyIsolatedSavePaths(launch, root, title_id_, global.isolate_saves_per_title);
-    if (!ProvideHardDisk()) return false;
     for (auto field : fields) {
         if ((before.*field).empty() && !(launch.*field).empty()) generated_paths_.push_back(launch.*field);
     }

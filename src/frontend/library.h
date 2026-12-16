@@ -22,11 +22,16 @@ bool SaveCustomProfile(const std::filesystem::path&, const std::string&, const L
 bool LoadCustomProfile(const std::filesystem::path&, const std::string&, LaunchConfigOverrides&, std::string&);
 bool DeleteCustomProfile(const std::filesystem::path&, const std::string&, std::string&);
 void ApplyIsolatedSavePaths(LaunchConfig&, const std::filesystem::path&, const std::string&, bool);
-// Key for a title's automatic IDE hard disk. Multi-disc kiosk sets share one
+// Key for a title's default hard disk or SuperDisk image. Multi-disc kiosk sets share one
 // disk, so the disc's volume label is used unless it is a generic "CD-ROM".
 std::string HardDiskKey(const MediaFingerprint&);
-// Point an empty hard_disk_path at <saves>/hard_disks/<key>.img, creating a
-// blank image on first use. Leaves a configured path untouched.
+// Default image for a title's hard disk or SuperDisk ("hard_disk" or
+// "superdisk"): <saves>/hard_disks/<key>.img or <saves>/superdisks/<key>.img.
+std::filesystem::path DefaultMediaImagePath(const std::filesystem::path& saves_root, const std::string& key, const std::string& media);
+// Point an empty hard_disk_path or superdisk_path at the default image,
+// creating a blank one if none exists. Leaves a configured path untouched.
+bool ProvideMediaImage(LaunchConfig&, const std::filesystem::path& saves_root, const std::string& key,
+                       const std::string& media, std::string& error);
 bool ProvideHardDisk(LaunchConfig&, const std::filesystem::path& saves_root, const std::string& key, std::string& error);
 const char* PresetName(HardwarePreset);
 }

@@ -182,16 +182,25 @@ std::string HardDiskKey(const MediaFingerprint& media) {
     if (key.empty() || Lower(key)=="cd-rom" || !Safe(key)) return media.fingerprint;
     return key;
 }
-bool ProvideHardDisk(LaunchConfig& c,const std::filesystem::path& root,const std::string& key,std::string& e) {
-    if (!c.hard_disk_path.empty()) return true;
-    if (!Safe(key)) { e="Invalid hard disk identifier"; return false; }
-    const auto path=root/"hard_disks"/(key+".img");
+std::filesystem::path DefaultMediaImagePath(const std::filesystem::path& root,const std::string& key,const std::string& media) {
+    return root/(media=="superdisk"?"superdisks":"hard_disks")/(key+".img");
+}
+bool ProvideMediaImage(LaunchConfig& c,const std::filesystem::path& root,const std::string& key,const std::string& media,std::string& e) {
+    if (media!="hard_disk" && media!="superdisk") { e="Unsupported media type"; return false; }
+    auto& field=media=="superdisk"?c.superdisk_path:c.hard_disk_path;
+    if (!field.empty()) return true;
+    if (!Safe(key)) { e="Invalid media identifier"; return false; }
+    const auto path=DefaultMediaImagePath(root,key,media);
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(),ec);
     if (ec) { e=ec.message(); return false; }
-    // Same default size as Create Blank IDE HDD; the file is written sparse.
-    if (!std::filesystem::exists(path,ec) && !CreateBlankHardDiskImage(path,64,e)) return false;
-    c.hard_disk_path=path.string(); return true;
+    // 64 MiB matches the New IDE Hard Disk default; the file is written sparse.
+    if (!std::filesystem::exists(path,ec) &&
+        !(media=="superdisk"?CreateBlankSuperDiskImage(path,e):CreateBlankHardDiskImage(path,64,e))) return false;
+    field=path.string(); return true;
+}
+bool ProvideHardDisk(LaunchConfig& c,const std::filesystem::path& root,const std::string& key,std::string& e) {
+    return ProvideMediaImage(c,root,key,"hard_disk",e);
 }
 const char* PresetName(HardwarePreset p) {switch(p) {case HardwarePreset::FZ35S:return "FZ-35S";case HardwarePreset::FZ21S:return "FZ-21S";case HardwarePreset::DevKit16MB:return "DevKit 16 MB";case HardwarePreset::KonamiArcade:return "Konami";}return "Unknown";}
 }

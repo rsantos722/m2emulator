@@ -87,7 +87,7 @@ std::vector<std::size_t> SlotsFor(InputManager::CaptureKind kind) {
 
 ControlsDialog::ControlsDialog(QWidget* parent, InputManager& input, LaunchConfig& config, Callbacks callbacks)
     : QDialog(parent), input_(input), config_(config), callbacks_(std::move(callbacks)) {
-    setWindowTitle("Controllers");
+    setWindowTitle("Inputs");
     resize(860, 560);
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(BuildPortBar());
@@ -327,7 +327,7 @@ void ControlsDialog::Discard() {
 
 void ControlsDialog::reject() {
     if (!Dirty()) { QDialog::reject(); return; }
-    const auto choice = QMessageBox::question(this, "Controllers", "Save changes?",
+    const auto choice = QMessageBox::question(this, "Inputs", "Save changes?",
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     if (choice == QMessageBox::Save) { if (Save()) QDialog::reject(); }
     else if (choice == QMessageBox::Discard) Discard();

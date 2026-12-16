@@ -130,12 +130,14 @@ std::string Serialize(const GlobalSettings& c) {
     j["devkit_dbinfo"] = c.devkit_dbinfo;
     j["saves_dir"] = c.saves_dir;
     j["library_dirs"] = c.library_dirs;
+    if (!c.dismissed_media_prompts.empty()) j["dismissed_media_prompts"] = c.dismissed_media_prompts;
     j["isolate_saves_per_title"] = c.isolate_saves_per_title;
     j["scale"] = c.scale;
     j["integer_scale"] = c.integer_scale;
     j["keep_aspect"] = c.keep_aspect;
     j["show_crosshair"] = c.show_crosshair;
     j["auto_hide_menu_in_fullscreen"] = c.auto_hide_menu_in_fullscreen;
+    j["audio_stretch"] = c.audio_stretch;
     return j.dump(2);
 }
 std::string Serialize(const LaunchConfigOverrides& c) {
@@ -190,12 +192,14 @@ bool Deserialize(const std::string& data, GlobalSettings& out, std::string& erro
         Read(j, "devkit_dbinfo", c.devkit_dbinfo);
         Read(j, "saves_dir", c.saves_dir);
         Read(j, "library_dirs", c.library_dirs);
+        Read(j, "dismissed_media_prompts", c.dismissed_media_prompts);
         Read(j, "isolate_saves_per_title", c.isolate_saves_per_title);
         Read(j, "scale", c.scale);
         Read(j, "integer_scale", c.integer_scale);
         Read(j, "keep_aspect", c.keep_aspect);
         Read(j, "show_crosshair", c.show_crosshair);
         Read(j, "auto_hide_menu_in_fullscreen", c.auto_hide_menu_in_fullscreen);
+        Read(j, "audio_stretch", c.audio_stretch);
         if (c.scale < 1 || c.scale > 4) throw std::runtime_error("scale must be 1-4");
         out = std::move(c); error.clear(); return true;
     } catch (const std::exception& e) { error = e.what(); return false; }

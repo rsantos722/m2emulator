@@ -70,6 +70,10 @@ int main(int argc,char** argv) {
         {std::ifstream f(disk,std::ios::binary);CHECK(f.get()=='Z');}  // An existing disk is never recreated.
         c.hard_disk_path="explicit.img";CHECK(ProvideHardDisk(c,dir/"saves","GMC",error)&&c.hard_disk_path=="explicit.img");
         LaunchConfig bad;CHECK(!ProvideHardDisk(bad,dir/"saves","../escape",error)&&bad.hard_disk_path.empty());
+        LaunchConfig floppy;CHECK(ProvideMediaImage(floppy,dir/"saves","PONPON","superdisk",error));
+        const auto sd=dir/"saves"/"superdisks"/"PONPON.img";
+        CHECK(floppy.superdisk_path==sd.string() && floppy.hard_disk_path.empty() && std::filesystem::file_size(sd)==1474560U);
+        CHECK(DefaultMediaImagePath(dir/"saves","PONPON","superdisk")==sd);
     }
     return 0;
 }

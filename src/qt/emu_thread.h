@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio_output.h"
 #include "input_mapping.h"
 #include "m2/machine/machine.h"
 #include <SDL3/SDL.h>
@@ -72,6 +73,10 @@ public:
     void SetRunState(bool running, bool uncapped);
     void Step();
     void SetMaxFrames(u64 frames);
+    /// Takes effect before the next frame's audio is queued.
+    void SetAudioStretch(bool enabled) { audio_stretch_.store(enabled, std::memory_order_relaxed); }
+    /// Drops queued audio. Call only while holding a Lock.
+    void ClearAudio() { audio_.Clear(); }
     void SubmitInput(const InputFrame& input, i32 mouse_dx, i32 mouse_dy);
     /// Swaps in the newest frame if it is newer than `front`.
     bool TakeFrame(VideoFrame& front);
@@ -83,8 +88,9 @@ private:
     void Publish();
 
     std::unique_ptr<Machine>& machine_;
-    SDL_AudioStream* audio_;
+    AudioOutput audio_;
     std::vector<i16> audio_buffer_;
+    std::atomic<bool> audio_stretch_{true};
     std::thread thread_;
     std::function<void()> on_frame_, on_limit_;
 

@@ -207,6 +207,17 @@ bool EditGlobalSettings(QWidget* parent, frontend::GlobalSettings& global, int i
     auto* tabs = new QTabWidget;
     layout->addWidget(tabs);
 
+    Form general(Tab(tabs, "General"));
+    general.Path("Saves Folder", draft.saves_dir, {.folder = true, .placeholder = "Default"});
+    general.Check("Separate saves per game", draft.isolate_saves_per_title);
+    general.Choice("Window Scale", {"1×", "2×", "3×", "4×"},
+        [&] { return std::clamp(draft.scale, 1, 4) - 1; },
+        [&](int index) { draft.scale = index + 1; });
+    general.Check("Keep aspect ratio", draft.keep_aspect);
+    general.Check("Integer scaling", draft.integer_scale);
+    general.Check("Hide interface in fullscreen", draft.auto_hide_menu_in_fullscreen);
+    general.Check("Stretch audio", draft.audio_stretch);
+
     Form firmware(Tab(tabs, "Firmware"));
     firmware.Path("FZ-35S Boot ROM", draft.fz35s_rom, {.validate_exists = true, .filter = rom_filter});
     firmware.Path("FZ-21S Boot ROM", draft.fz21s_rom, {.validate_exists = true, .filter = rom_filter});
@@ -242,16 +253,6 @@ bool EditGlobalSettings(QWidget* parent, frontend::GlobalSettings& global, int i
     QObject::connect(del_shortcut, &QShortcut::activated, &dialog, remove_selected);
     auto* bs_shortcut = new QShortcut(QKeySequence(Qt::Key_Backspace), folders);
     QObject::connect(bs_shortcut, &QShortcut::activated, &dialog, remove_selected);
-
-    Form general(Tab(tabs, "General"));
-    general.Path("Saves Folder", draft.saves_dir, {.folder = true, .placeholder = "Default"});
-    general.Check("Separate saves per game", draft.isolate_saves_per_title);
-    general.Choice("Window Scale", {"1×", "2×", "3×", "4×"},
-        [&] { return std::clamp(draft.scale, 1, 4) - 1; },
-        [&](int index) { draft.scale = index + 1; });
-    general.Check("Keep aspect ratio", draft.keep_aspect);
-    general.Check("Integer scaling", draft.integer_scale);
-    general.Check("Hide interface in fullscreen", draft.auto_hide_menu_in_fullscreen);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
     layout->addWidget(buttons);
@@ -372,7 +373,7 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
     hires_row = system.Check("512×384 hi-res", draft.arcade_hires);
 
     media.Path("Disc", draft.disc_path, {.validate_exists = true, .filter = disc_filter});
-    // New images default to "<saves>/<kind>/<title> <kind>.img", beside the automatic hard disks.
+    // New images default to "<saves>/<kind>/<title> <kind>.img", beside the images made by the launch prompt.
     const auto media_name = [&] {
         if (profileName && !name.empty()) return name;
         if (advisory) return advisory->title;
@@ -384,8 +385,7 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
             std::find(advisory->uses_media.begin(), advisory->uses_media.end(), kind) != advisory->uses_media.end());
     };
     hdd_row = media.Path("IDE HDD", draft.hard_disk_path, {.validate_exists = true, .filter = disk_filter,
-        .placeholder = advisory && advisory->required_media == "hard_disk" ? "Automatic: a blank 64 MiB disk is created on first boot"
-                     : uses("hard_disk") ? "None: this title uses a hard disk" : "None",
+        .placeholder = uses("hard_disk") ? "None: this title uses a hard disk" : "None",
         .create = [&](QWidget* anchor) {
             CreateBlankMedia(&dialog, anchor, false, saves_root / "hard_disks" / (media_name() + " HDD.img"), draft.hard_disk_path);
         }});

@@ -355,10 +355,11 @@ int main() {
         fz.superdisk_path=(rd/"floppy.img").string();
         CHECK(AssessReadiness(fz,&kiosk).level==Readiness::Ready);
         SoftwareEntry dealer;dealer.title="Dealer";dealer.required_media="hard_disk";
-        const auto auto_disk=AssessReadiness(fz,&dealer);
-        CHECK(auto_disk.level==Readiness::Ready && auto_disk.automatic.size()==1);  // Created on first boot.
+        CHECK(AssessReadiness(fz,&dealer).level==Readiness::Limited);  // Boots, but needs a disk to work.
+        fz.hard_disk_path=(rd/"disk.img").string();fz.superdisk_path.clear();
+        CHECK(AssessReadiness(fz,&dealer).level==Readiness::Ready);
         SoftwareEntry card;card.title="Card";card.required_media="storage_card";
-        CHECK(AssessReadiness(fz,&card).level==Readiness::Missing);
+        CHECK(AssessReadiness(fz,&card).level==Readiness::Limited);
     }
     {
         const auto bad=dir/"bad_uses.json";

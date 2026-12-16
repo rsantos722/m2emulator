@@ -21,11 +21,14 @@ struct GlobalSettings {
     bool keep_aspect{true};
     bool show_crosshair{false};
     bool auto_hide_menu_in_fullscreen{true};
+    bool audio_stretch{true};
     ControlPortMode control_port_mode{ControlPortMode::Pads};
     int pad_count{1};
     InputBindings input_bindings{DefaultInputBindings()};
     ControllerAssignments controller_assignments{};
     CrosshairSettings crosshair;
+    // "<title id>:<media>" pairs whose missing-media prompt the user turned off.
+    std::vector<std::string> dismissed_media_prompts{};
     bool operator==(const GlobalSettings&) const = default;
 };
 struct LaunchConfig {

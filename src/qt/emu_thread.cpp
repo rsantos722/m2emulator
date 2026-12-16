@@ -5,10 +5,6 @@
 #include <utility>
 
 namespace m2::qt {
-namespace {
-constexpr int kMaxQueuedAudioBytes = static_cast<int>(Dspp::kSampleRateHz) * 4 / 5;
-}
-
 EmuThread::Lock::Lock(EmuThread& owner) : owner_(owner) {
     {
         // Announce first, so the emulator waits instead of grabbing the
@@ -155,9 +151,8 @@ void EmuThread::Run() {
             ApplyInput();
             machine_->RunFrame();
             machine_->DrainStereoSamples(audio_buffer_);
-            if (audio_ && !audio_buffer_.empty() && SDL_GetAudioStreamQueued(audio_) < kMaxQueuedAudioBytes)
-                SDL_PutAudioStreamData(audio_, audio_buffer_.data(),
-                                       static_cast<int>(audio_buffer_.size() * sizeof(i16)));
+            audio_.SetStretch(audio_stretch_.load(std::memory_order_relaxed));
+            audio_.Push(audio_buffer_);
             Publish();
             frames_run_.fetch_add(1, std::memory_order_relaxed);
             frame_time = std::chrono::nanoseconds(

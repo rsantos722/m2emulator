@@ -70,13 +70,13 @@ ReadinessReport AssessReadiness(const LaunchConfig& c, const SoftwareEntry* entr
         const auto media_name = [](const std::string& media) {
             return media == "hard_disk" ? std::string("IDE hard disk") : media == "superdisk" ? std::string("SuperDisk image") : std::string("Storage card image");
         };
-        if (entry->required_media == "hard_disk") {
-            if (c.hard_disk_path.empty()) r.automatic.push_back("IDE hard disk: a blank image is created on first boot");
-        } else if (!entry->required_media.empty() && media_path(entry->required_media).empty()) {
-            critical.push_back(media_name(entry->required_media) + ": set one in Properties › Media");
-        }
+        // Missing media never blocks a boot: the title starts, but whatever
+        // needs the disk fails. Launching offers to create one.
+        if (!entry->required_media.empty() && media_path(entry->required_media).empty())
+            limited.push_back(media_name(entry->required_media) + ": not set; the software needs one to work properly (Properties › Media)");
         for (const auto& media : entry->uses_media)
-            if (media_path(media).empty()) limited.push_back(media_name(media) + ": not set; features that use it will not work (Properties › Media)");
+            if (media != entry->required_media && media_path(media).empty())
+                limited.push_back(media_name(media) + ": not set; features that use it will not work (Properties › Media)");
         if (!c.nvram_region.empty())
             r.automatic.push_back("EEPROM and timekeeper: rebuilt from " + ZipName(entry->nvram_set) + " with region " + c.nvram_region + " (not a board dump)");
     }
