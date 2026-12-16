@@ -8,7 +8,12 @@ struct SoftwareEntry {
     // this exact disc version; empty when MAME ships no defaults for it.
     // nvram_region rewrites the header region code of those images for a disc
     // version MAME has no set for (e.g. Battle Tryst AAA from btltryst/JAC).
+    // required_media blocks boot without it (an IDE hard disk is created
+    // automatically); uses_media lists media the software asks for but can
+    // start without. sound_rom marks Konami titles with a YMZ280B sub-board.
     std::string title, region, notes, arcade_rom_set, boot_rom_set, nvram_set, nvram_region, required_media;
+    std::vector<std::string> uses_media;
+    bool sound_rom{false};
     LaunchConfigOverrides recommended;
 };
 class SoftwareDatabase {

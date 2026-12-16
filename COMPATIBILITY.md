@@ -48,6 +48,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Tobe! Polystars | `ver JAA` (`623JAA02`) | 1997 | `KonamiArcade` | `In-Game` | |
 | Total Vice | `ver EBA` (`639EBA01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun |
 | Total Vice | `ver EAC` (`639EAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video |
+| Total Vice | `ver EAD` (`639EAD01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video |
 | Total Vice | `ver JAD` (`639JAD01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video |
 | Total Vice | `ver AAB` (`639AAB01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video |
 | Total Vice | `ver AAC` (`639AAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video |
@@ -55,7 +56,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 ### Konami M2 EEPROM & Timekeeper
 
-Each disc checks for its own game ID and region header in the 93C46 EEPROM and, on boards with one, the M48T58 timekeeper. A blank or mismatched header shows `HARDWARE ERROR` or hangs on `NOW LOADING`. The emulator automatically seeds a new or blank save with the defaults below, taken from the MAME set in the library or `bootroms/konami` folder. Rewritten defaults are not board dumps: they are the named set's images with only the region code changed. A real dump set in **Properties › Saves** (`93C46 EEPROM`, `Timekeeper`) always takes precedence.
+Each disc checks for its own game ID and region header in the 93C46 EEPROM and, on boards with one, the M48T58 timekeeper. A blank or mismatched header shows `HARDWARE ERROR` or hangs on `NOW LOADING`. The emulator automatically seeds a new or blank save with the defaults below, taken from the MAME set in the library or `bootroms/konami` folder; a clone's files are also found in its parent's merged ZIP (`hellngt/` inside `evilngt.zip`). Rewritten defaults are not board dumps: they are the named set's images with only the region code changed. A real dump set in **Properties › Saves** (`93C46 EEPROM`, `Timekeeper`) always takes precedence.
 
 | Disc | Header | Required set | Defaults |
 | --- | --- | --- | --- |
@@ -67,12 +68,13 @@ Each disc checks for its own game ID and region header in the 93C46 EEPROM and, 
 | Tobe! Polystars `ver JAA` | `GX623 1997 JAA` | `polystar` | `93c46.7k` (no timekeeper) |
 | Total Vice `ver EBA` | `GQ639 1997 EBA` | `totlvice` | `93c46.7k` (no timekeeper) |
 | Total Vice `ver EAC` | `GQ639 1997 EAC` | `totlvice` | Rewritten from EBA |
+| Total Vice `ver EAD` | `GQ639 1997 EAC` | `totlvice` | Rewritten from EBA |
 | Total Vice `ver JAD` | `GQ639 1997 JAD` | `totlvice` | Rewritten from EBA |
 | Total Vice `ver AAB` | `GQ639 1997 AAB` | `totlvice` | Rewritten from EBA |
 | Total Vice `ver AAC` | `GQ639 1997 AAB` | `totlvice` | Rewritten from EBA |
 | Total Vice `ver UAC` | `GQ639 1997 UAC` | `totlvice` | Rewritten from EBA |
 | Evil Night `ver UBA` | `GN810 1998 UBA` | `evilngt` | `93c46.7k`, `m48t58y.9n` |
-| Hell Night `ver EAA` | `GN810 1998 EAA` | `hellngt` | `93c46.7k`, `m48t58y.9n` |
+| Hell Night `ver EAA` | `GN810 1998 EAA` | `hellngt` or merged `evilngt` | `93c46.7k`, `m48t58y.9n` |
 | Evil Night (Hell Night Conversion) | `GN810 1998 UBA` | — | Space-padded UBA EEPROM and timekeeper, supplied in Properties › Saves |
 
 ---

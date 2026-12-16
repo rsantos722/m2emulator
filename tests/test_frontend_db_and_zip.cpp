@@ -1,5 +1,6 @@
 #include "software_db.h"
 #include "zip_rom.h"
+#include "readiness.h"
 #include "konami.h"
 #include <zlib.h>
 #include <chrono>
@@ -171,10 +172,21 @@ int main() {
         Write(sets/"heatof11.zip",Zip({{"636a01.8q",Bytes(2*1024*1024,0x5a),true},{"93c46.7k",Bytes(128,0x55),false},{"dallas.5e",Bytes(8192,0x66),true}}));
         Write(sets/"hellngt.zip",Zip({{"m48t58y.u1",Bytes(4096,0),false}}));
         Bytes eeprom,timekeeper;
-        CHECK(LoadKonamiNvramDefaults(sets/"heatof11.zip",eeprom,timekeeper) && eeprom==Bytes(128,0x55) && timekeeper==Bytes(8192,0x66));
-        CHECK(LoadKonamiNvramDefaults(sets/"btltrysta.zip",eeprom,timekeeper) && eeprom.empty() && timekeeper==Bytes(8192,0x44));
-        CHECK(LoadKonamiNvramDefaults(sets/"hellngt.zip",eeprom,timekeeper) && eeprom.empty() && timekeeper.empty());
-        CHECK(!LoadKonamiNvramDefaults(sets/"missing.zip",eeprom,timekeeper));
+        CHECK(LoadKonamiNvramDefaults(sets/"heatof11.zip","heatof11",eeprom,timekeeper) && eeprom==Bytes(128,0x55) && timekeeper==Bytes(8192,0x66));
+        CHECK(LoadKonamiNvramDefaults(sets/"btltrysta.zip","btltrysta",eeprom,timekeeper) && eeprom.empty() && timekeeper==Bytes(8192,0x44));
+        CHECK(LoadKonamiNvramDefaults(sets/"hellngt.zip","hellngt",eeprom,timekeeper) && eeprom.empty() && timekeeper.empty());
+        CHECK(!LoadKonamiNvramDefaults(sets/"missing.zip","missing",eeprom,timekeeper));
+        // Merged MAME set: parent files at the root, the clone's in its own folder.
+        Write(sets/"evilngt.zip",Zip({{"636a01.8q",Bytes(2*1024*1024,0x5a),true},{"810a03.16h",Bytes(4*1024*1024,0x01),true},
+            {"93c46.7k",Bytes(128,0x71),false},{"m48t58y.9n",Bytes(8192,0x72),true},
+            {"hellngt/93c46.7k",Bytes(128,0x81),false},{"hellngt/m48t58y.9n",Bytes(8192,0x82),true}}));
+        CHECK(LoadKonamiNvramDefaults(sets/"evilngt.zip","evilngt",eeprom,timekeeper) && eeprom==Bytes(128,0x71) && timekeeper==Bytes(8192,0x72));
+        CHECK(LoadKonamiNvramDefaults(sets/"evilngt.zip","hellngt",eeprom,timekeeper) && eeprom==Bytes(128,0x81) && timekeeper==Bytes(8192,0x82));
+        CHECK(LoadKonamiNvramDefaults(sets/"evilngt.zip","heatof11",eeprom,timekeeper) && eeprom.empty() && timekeeper.empty());
+        {
+            Bytes boot,ymz;std::string error;
+            CHECK(LoadBootRomAsset(sets/"evilngt.zip",boot,ymz,error) && boot==Bytes(2*1024*1024,0x5a) && ymz.size()==4*1024*1024);
+        }
         GlobalSettings nv;nv.library_dirs={sets.string()};
         MediaFingerprint jaa;jaa.path=dir/"elsewhere"/"Battle Tryst JAA.cue";
         SoftwareEntry jaa_entry;jaa_entry.title="JAA";jaa_entry.arcade_rom_set="btltryst";jaa_entry.nvram_set="btltrysta";jaa_entry.recommended.preset=HardwarePreset::KonamiArcade;
@@ -185,6 +197,11 @@ int main() {
         jaa_entry.nvram_set.clear();
         CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_defaults.empty());  // No MAME defaults: start blank.
         CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_region.empty());
+        // A split hellngt.zip without usable images falls back to the merged parent.
+        MediaFingerprint hell_disc;hell_disc.path=dir/"elsewhere"/"Hell Night EAA.cue";
+        SoftwareEntry hell_nv;hell_nv.title="Hell NV";hell_nv.nvram_set="hellngt";hell_nv.recommended.preset=HardwarePreset::KonamiArcade;
+        const auto hell_cfg=ResolveMediaLaunchConfig(nv,hell_disc,&hell_nv);
+        CHECK(hell_cfg.nvram_defaults==(sets/"evilngt.zip").string() && hell_cfg.nvram_defaults_set=="hellngt");
         // Region rewrite keeps the rest of the image and any header sum consistent.
         const auto header=[](std::string_view id,std::string_view region,bool summed) {
             Bytes b(128,0x11);
@@ -302,6 +319,52 @@ int main() {
         CHECK(ResolveLaunchConfig(devkit,HardwarePreset::DevKit16MB).dbinfo=="explicit.dbinfo");
         Write(sdk/"dbinfo.8M",Bytes(72,0));devkit.devkit_dbinfo.clear();
         CHECK(ResolveLaunchConfig(devkit,HardwarePreset::DevKit16MB).dbinfo.empty());
+    }
+    {
+        // Readiness: red when a part needed to start is missing, amber when a
+        // part the software uses is missing, green otherwise.
+        const auto rd=dir/"readiness";std::filesystem::create_directory(rd);
+        Write(rd/"evilngt.zip",Zip({{"636a01.8q",Bytes(2*1024*1024,0x5a),false},{"810a03.16h",Bytes(4*1024*1024,1),false},{"93c46.7k",Bytes(128,0x71),false}}));
+        Write(rd/"btltryst.zip",Zip({{"636a01.8q",Bytes(2*1024*1024,0x5a),false}}));
+        SoftwareEntry evil;evil.title="Evil";evil.arcade_rom_set="evilngt";evil.nvram_set="evilngt";evil.sound_rom=true;evil.recommended.preset=HardwarePreset::KonamiArcade;
+        LaunchConfig c;c.preset=HardwarePreset::KonamiArcade;
+        CHECK(AssessReadiness(c,&evil).level==Readiness::Missing);  // No boot ROM, no NVRAM.
+        c.boot_rom=(rd/"evilngt.zip").string();c.nvram_defaults=c.boot_rom;
+        CHECK(AssessReadiness(c,&evil).level==Readiness::Ready);
+        c.boot_rom=(rd/"btltryst.zip").string();
+        const auto silent=AssessReadiness(c,&evil);
+        CHECK(silent.level==Readiness::Limited && silent.missing.size()==1);  // Boots, but no YMZ280B ROM.
+        Write(rd/"810a03.16h",Bytes(4*1024*1024,1));c.ymz_rom_path=(rd/"810a03.16h").string();
+        CHECK(AssessReadiness(c,&evil).level==Readiness::Ready);
+        c.nvram_defaults.clear();
+        CHECK(AssessReadiness(c,&evil).level==Readiness::Missing);
+        c.eeprom_path=(rd/"eeprom.bin").string();Write(rd/"eeprom.bin",Bytes(128,0xff));
+        CHECK(AssessReadiness(c,&evil).level==Readiness::Missing);  // A blank save does not count.
+        Bytes written(128,0xff);written[0]=0x47;Write(rd/"eeprom.bin",written);
+        CHECK(AssessReadiness(c,&evil).level==Readiness::Ready);
+        c.nvram_defaults=c.boot_rom;c.nvram_region="AAA";
+        CHECK(AssessReadiness(c,&evil).automatic.size()==1);
+
+        Write(rd/"fz35s.bin",Bytes(1024*1024,0));
+        LaunchConfig fz;fz.preset=HardwarePreset::FZ35S;
+        CHECK(AssessReadiness(fz,nullptr).level==Readiness::Missing);
+        fz.boot_rom=(rd/"fz35s.bin").string();
+        CHECK(AssessReadiness(fz,nullptr).level==Readiness::Unknown);
+        SoftwareEntry kiosk;kiosk.title="Kiosk";kiosk.uses_media={"superdisk"};
+        CHECK(AssessReadiness(fz,&kiosk).level==Readiness::Limited);
+        fz.superdisk_path=(rd/"floppy.img").string();
+        CHECK(AssessReadiness(fz,&kiosk).level==Readiness::Ready);
+        SoftwareEntry dealer;dealer.title="Dealer";dealer.required_media="hard_disk";
+        const auto auto_disk=AssessReadiness(fz,&dealer);
+        CHECK(auto_disk.level==Readiness::Ready && auto_disk.automatic.size()==1);  // Created on first boot.
+        SoftwareEntry card;card.title="Card";card.required_media="storage_card";
+        CHECK(AssessReadiness(fz,&card).level==Readiness::Missing);
+    }
+    {
+        const auto bad=dir/"bad_uses.json";
+        {std::ofstream f(bad); f<<R"({"entries":[{"arcade_set":"a","title":"Bad Uses","uses_media":["floppy"]}]})";}
+        SoftwareDatabase db;std::string error;
+        CHECK(!db.Load(bad,error) && error.find("uses_media")!=std::string::npos);
     }
     std::cout<<"Frontend database and ZIP tests passed\n";
     return EXIT_SUCCESS;

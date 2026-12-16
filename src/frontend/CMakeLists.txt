@@ -5,7 +5,7 @@ FetchContent_Declare(frontend_json
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   SOURCE_SUBDIR m2-fetch-only)
 FetchContent_MakeAvailable(frontend_json)
-add_library(m2frontend STATIC input_config.cpp config.cpp library.cpp zip_rom.cpp software_db.cpp)
+add_library(m2frontend STATIC input_config.cpp config.cpp library.cpp zip_rom.cpp software_db.cpp readiness.cpp)
 target_include_directories(m2frontend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(m2frontend SYSTEM PRIVATE ${frontend_json_SOURCE_DIR}/single_include)
 target_link_libraries(m2frontend PUBLIC m2core PRIVATE m2_project_options)

@@ -23,7 +23,10 @@ struct Archive {
     std::uint32_t U32(std::size_t p) const { return U16(p) | (static_cast<std::uint32_t>(U16(p+2)) << 16); }
     std::string Name(std::size_t p, std::size_t n) const { Check(p,n); return std::string(reinterpret_cast<const char*>(bytes.data()+p),n); }
 };
-struct Member { std::string name; Bytes bytes; };
+// MAME merged sets keep the parent's ROMs at the root and each clone's own
+// files in a folder named after the clone, so a member is its lowercase file
+// name plus that folder ("" at the root).
+struct Member { std::string folder, name; Bytes bytes; };
 std::vector<Member> ReadZip(const std::filesystem::path& path) {
     Archive a;
     std::ifstream f(path,std::ios::binary | std::ios::ate);
@@ -67,9 +70,11 @@ std::vector<Member> ReadZip(const std::filesystem::path& path) {
         const auto data=local+30+n+a.U16(local+28);
         a.Check(data,compressed);
         if (data>directory || compressed>directory-data) throw std::runtime_error("Invalid ZIP member bounds");
-        const auto base=Lower(std::filesystem::path(name).filename().string());
+        const auto member_path=std::filesystem::path(name);
+        const auto base=Lower(member_path.filename().string());
+        const auto folder=Lower(member_path.parent_path().generic_string());
         if (!base.empty()) {
-            if (!names.insert(base).second) throw std::runtime_error("Duplicate ZIP ROM member");
+            if (!names.insert(folder+"/"+base).second) throw std::runtime_error("Duplicate ZIP ROM member");
             Bytes output(static_cast<std::size_t>(size)+1); // room to detect excess inflate output, including empty members
             if (method==0) {
                 if (compressed!=size) throw std::runtime_error("Invalid stored ZIP member");
@@ -86,7 +91,7 @@ std::vector<Member> ReadZip(const std::filesystem::path& path) {
             }
             output.resize(size);
             if (crc32(0,output.data(),size)!=crc) throw std::runtime_error("ZIP CRC mismatch");
-            members.push_back({base,std::move(output)});
+            members.push_back({folder,base,std::move(output)});
         }
         p=next;
     }
@@ -101,6 +106,8 @@ bool LoadBootRomAsset(const std::filesystem::path& path, Bytes& boot, Bytes& ymz
     }
     try {
         auto members=ReadZip(path);
+        // Clone folders in a merged set hold only that clone's NVRAM.
+        std::erase_if(members,[](const Member& m){return !m.folder.empty();});
         const Member* selected=nullptr;
         for (const auto& m : members) {
             if (m.name=="623b01.8q" || m.name=="636a01.8q") {
@@ -128,10 +135,17 @@ bool LoadBootRomAsset(const std::filesystem::path& path, Bytes& boot, Bytes& ymz
         boot=selected->bytes; return true;
     } catch (const std::exception& e) { boot.clear(); ymz.clear(); error=e.what(); return false; }
 }
-bool LoadKonamiNvramDefaults(const std::filesystem::path& path,std::vector<std::uint8_t>& eeprom,std::vector<std::uint8_t>& timekeeper) {
+bool LoadKonamiNvramDefaults(const std::filesystem::path& path,const std::string& set,
+                             std::vector<std::uint8_t>& eeprom,std::vector<std::uint8_t>& timekeeper) {
     eeprom.clear(); timekeeper.clear();
     try {
-        for (const auto& m : ReadZip(path)) {
+        const auto members=ReadZip(path);
+        // The set's own folder in a merged parent set, else the root of the set's own ZIP.
+        const auto wanted=Lower(set);
+        const bool merged=!wanted.empty() && std::any_of(members.begin(),members.end(),[&](const Member& m){return m.folder==wanted;});
+        if (!merged && !wanted.empty() && Lower(path.stem().string())!=wanted) return true;
+        for (const auto& m : members) {
+            if (m.folder!=(merged?wanted:std::string{})) continue;
             // MAME member names: 93c46.7k; m48t58, m48t58y, m48t58y.9n, dallas.5e.
             if (m.name.find("93c46")!=std::string::npos && m.bytes.size()==128) eeprom=m.bytes;
             else if ((m.name.find("m48t58")!=std::string::npos || m.name=="dallas.5e") && m.bytes.size()==8192) timekeeper=m.bytes;

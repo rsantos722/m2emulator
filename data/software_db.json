@@ -18,6 +18,9 @@
       "title": "Pon Pon Land M2 Vol. 1",
       "region": "Japan",
       "notes": "",
+      "uses_media": [
+        "superdisk"
+      ],
       "recommended": {
         "preset": "FZ35S"
       },
@@ -215,6 +218,7 @@
         "totlvice"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice"
     },
     {
@@ -228,7 +232,10 @@
       "arcade_set": [
         "totlvicd"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "sound_rom": true,
+      "nvram_set": "totlvice",
+      "nvram_region": "EAC"
     },
     {
       "title": "Total Vice (totlvicu ROM Set)",
@@ -242,6 +249,7 @@
         "totlvicu"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice",
       "nvram_region": "UAC"
     },
@@ -257,6 +265,7 @@
         "totlvica"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice",
       "nvram_region": "AAB"
     },
@@ -272,6 +281,7 @@
         "totlvicj"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice",
       "nvram_region": "JAD"
     },
@@ -288,6 +298,7 @@
         "639eba01"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice"
     },
     {
@@ -304,6 +315,7 @@
         "639eac01"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice",
       "nvram_region": "EAC"
     },
@@ -313,13 +325,18 @@
       "notes": "Lightgun title.",
       "recommended": {
         "preset": "KonamiArcade",
+        "arcade_hires": true,
         "arcade_lightgun_crosshair": true
       },
       "arcade_set": [
         "Total Vice EAD",
-        "639ead01"
+        "639ead01",
+        "Total Vice (Europe) (EAD)"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "sound_rom": true,
+      "nvram_set": "totlvice",
+      "nvram_region": "EAC"
     },
     {
       "title": "Total Vice (JAD)",
@@ -336,6 +353,7 @@
         "GQ639_1997_JAD"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice",
       "nvram_region": "JAD"
     },
@@ -353,6 +371,7 @@
         "639aab01"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice",
       "nvram_region": "AAB"
     },
@@ -370,6 +389,7 @@
         "639aac01"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice",
       "nvram_region": "AAB"
     },
@@ -388,6 +408,7 @@
         "GQ639_1997_UAC"
       ],
       "arcade_rom_set": "totlvice",
+      "sound_rom": true,
       "nvram_set": "totlvice",
       "nvram_region": "UAC"
     },
@@ -403,6 +424,7 @@
         "evilngt"
       ],
       "arcade_rom_set": "evilngt",
+      "sound_rom": true,
       "nvram_set": "evilngt"
     },
     {
@@ -418,8 +440,9 @@
         "810uba02"
       ],
       "arcade_rom_set": "evilngt",
+      "sound_rom": true,
       "nvram_set": "evilngt",
-      "boot_rom_set": "btltryst"
+      "boot_rom_set": "evilngt"
     },
     {
       "title": "Evil Night (Hell Night Conversion)",
@@ -433,7 +456,8 @@
         "Evil Night to Hell Night Conversion"
       ],
       "arcade_rom_set": "evilngt",
-      "boot_rom_set": "btltryst"
+      "sound_rom": true,
+      "boot_rom_set": "evilngt"
     },
     {
       "title": "Hell Night (hellngt ROM Set)",
@@ -448,7 +472,9 @@
         "hellngt"
       ],
       "arcade_rom_set": "hellngt",
-      "nvram_set": "hellngt"
+      "sound_rom": true,
+      "nvram_set": "hellngt",
+      "boot_rom_set": "evilngt"
     },
     {
       "title": "Hell Night (EAA)",
@@ -464,8 +490,9 @@
         "810eaa02"
       ],
       "arcade_rom_set": "hellngt",
+      "sound_rom": true,
       "nvram_set": "hellngt",
-      "boot_rom_set": "btltryst"
+      "boot_rom_set": "evilngt"
     },
     {
       "title": "Ironblood (IB_RUNTIME)",
@@ -494,6 +521,9 @@
       "title": "vizHouse (v1.01)",
       "region": "",
       "notes": "Plan storage requires FZ-35S SRAM and a SuperDisk image.",
+      "uses_media": [
+        "superdisk"
+      ],
       "recommended": {
         "preset": "FZ35S",
         "ram_mib": 16,

@@ -61,6 +61,8 @@ bool SoftwareDatabase::Load(const std::filesystem::path& path,std::string& error
             e.nvram_set=j.value("nvram_set","");
             e.nvram_region=j.value("nvram_region","");
             e.required_media=j.value("required_media","");
+            if (j.contains("uses_media")) e.uses_media=Keys(j,"uses_media");
+            e.sound_rom=j.value("sound_rom",false);
             if (e.title.empty()) throw std::runtime_error("Software entry requires a non-empty title");
             if (!seen_titles.insert(Lower(e.title)).second) throw std::runtime_error("Duplicate software entry title: " + e.title);
             if (!ValidSetStem(e.arcade_rom_set)) throw std::runtime_error("arcade_rom_set must be a ZIP stem");
@@ -71,6 +73,9 @@ bool SoftwareDatabase::Load(const std::filesystem::path& path,std::string& error
                 throw std::runtime_error("nvram_region must be 3 uppercase letters alongside nvram_set");
             if (!e.required_media.empty() && e.required_media!="hard_disk" && e.required_media!="superdisk" && e.required_media!="storage_card")
                 throw std::runtime_error("required_media must be hard_disk, superdisk or storage_card");
+            for (const auto& media:e.uses_media)
+                if (media!="hard_disk" && media!="superdisk" && media!="storage_card")
+                    throw std::runtime_error("uses_media must list hard_disk, superdisk or storage_card");
             if (j.contains("recommended") && !Deserialize(j["recommended"].dump(),e.recommended,error)) throw std::runtime_error(error);
             entries.push_back(std::move(e));
         }
@@ -141,11 +146,21 @@ std::vector<std::filesystem::path> KonamiSetDirectories(const GlobalSettings& gl
 }
 std::filesystem::path FindKonamiNvramSet(const GlobalSettings& global,const MediaFingerprint& media,const std::string& set) {
     if (set.empty()) return {};
-    if (media.media_kind==MediaKind::ArcadeZip && media.path.stem()==set) return media.path;
-    for (const auto& dir : KonamiSetDirectories(global,media)) {
+    const auto has_defaults=[&](const std::filesystem::path& path) {
         std::error_code ec;
-        if (std::filesystem::is_regular_file(dir/(set+".zip"),ec)) return dir/(set+".zip");
-    }
+        if (!std::filesystem::is_regular_file(path,ec)) return false;
+        std::vector<std::uint8_t> eeprom,timekeeper;
+        return LoadKonamiNvramDefaults(path,set,eeprom,timekeeper) && (!eeprom.empty() || !timekeeper.empty());
+    };
+    if (media.media_kind==MediaKind::ArcadeZip && media.path.stem()==set && has_defaults(media.path)) return media.path;
+    const auto dirs=KonamiSetDirectories(global,media);
+    for (const auto& dir : dirs)
+        if (has_defaults(dir/(set+".zip"))) return dir/(set+".zip");
+    // A clone's NVRAM may live in its parent's merged set (hellngt/ inside evilngt.zip).
+    constexpr std::string_view parents[]{"btltryst","heatof11","evilngt","totlvice","polystar"};
+    for (const auto parent : parents)
+        for (const auto& dir : dirs)
+            if (parent!=set && has_defaults(dir/(std::string(parent)+".zip"))) return dir/(std::string(parent)+".zip");
     return {};
 }
 std::filesystem::path FindKonamiBootRom(const GlobalSettings& global,const MediaFingerprint& media,
@@ -199,7 +214,7 @@ LaunchConfig ResolveMediaLaunchConfig(const GlobalSettings& global,const MediaFi
     }
     if (c.preset==HardwarePreset::KonamiArcade && entry) {
         c.nvram_defaults=FindKonamiNvramSet(global,media,entry->nvram_set).string();
-        if (!c.nvram_defaults.empty()) c.nvram_region=entry->nvram_region;
+        if (!c.nvram_defaults.empty()) { c.nvram_defaults_set=entry->nvram_set; c.nvram_region=entry->nvram_region; }
     }
     return c;
 }

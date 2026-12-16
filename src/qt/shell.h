@@ -1,6 +1,7 @@
 #pragma once
 
 #include "emulator_view.h"
+#include "readiness.h"
 #include "software_db.h"
 #include "ui_input.h"
 #include <QMainWindow>
@@ -71,7 +72,7 @@ private:
         std::optional<frontend::CustomProfile> profile;
         std::string region;
         std::optional<frontend::HardwarePreset> preset;
-        std::string firmware_issue;
+        frontend::ReadinessReport readiness;
         bool has_overrides = false;
     };
 
@@ -106,6 +107,7 @@ private:
     void GlobalSetup(int initial_tab = 0);
     void ConfigureMachine(int initial_tab = 0);
     void CreateMedia(bool superdisk);
+    std::filesystem::path SavesRoot() const;
     void SaveGlobal(bool quiet = false);
     frontend::InputBindings InheritedInputBindings() const;
     bool SaveTitle();
@@ -149,7 +151,11 @@ private:
 bool EditGlobalSettings(QWidget*, frontend::GlobalSettings&, int initial_tab = 0);
 MachineEdit EditMachine(QWidget*, frontend::LaunchConfig&, std::string* profileName,
                         const frontend::GlobalSettings&, const frontend::SoftwareEntry*,
-                        const frontend::LaunchConfig& recommended, bool stopped, int initial_tab = 0);
-bool CreateBlankMedia(QWidget*, bool superdisk, std::string& destination);
+                        const frontend::LaunchConfig& recommended, bool stopped,
+                        const std::filesystem::path& saves_root, int initial_tab = 0);
+// Asks for a size (hard disk, from a menu at `anchor`) and a file name, starting
+// from `suggested`, then creates the blank image and stores its path.
+bool CreateBlankMedia(QWidget* parent, QWidget* anchor, bool superdisk, const std::filesystem::path& suggested,
+                      std::string& destination);
 
 }

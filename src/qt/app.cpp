@@ -502,7 +502,7 @@ int main(int argc, char* argv[]) {
         persistence.storage_rom_path = launch.storage_card_rom_path; persistence.sram_disk_path = launch.sram_path;
         persistence.eeprom_path = launch.eeprom_path; persistence.timekeeper_path = launch.timekeeper_path;
         if (!launch.nvram_defaults.empty() &&
-            m2::frontend::LoadKonamiNvramDefaults(launch.nvram_defaults, persistence.eeprom_default, persistence.timekeeper_default)) {
+            m2::frontend::LoadKonamiNvramDefaults(launch.nvram_defaults, launch.nvram_defaults_set, persistence.eeprom_default, persistence.timekeeper_default)) {
             m2::frontend::SetKonamiNvramRegion(persistence.eeprom_default, launch.nvram_region);
             m2::frontend::SetKonamiNvramRegion(persistence.timekeeper_default, launch.nvram_region);
         }

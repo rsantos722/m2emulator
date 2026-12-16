@@ -19,6 +19,8 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QShortcut>
 #include <QStackedWidget>
@@ -47,6 +49,54 @@ std::string FirmwareIssue(const LaunchConfig& config) {
     if (!std::filesystem::is_regular_file(config.boot_rom, ec))
         return "Boot ROM not found: " + config.boot_rom;
     return {};
+}
+
+enum LibraryColumn { kStatusColumn, kTitleColumn, kSystemColumn, kRegionColumn, kTypeColumn, kFileColumn, kColumnCount };
+
+// Sorts by an explicit key, so the icon-only Status column orders by severity.
+class SortItem : public QTableWidgetItem {
+public:
+    using QTableWidgetItem::QTableWidgetItem;
+    bool operator<(const QTableWidgetItem& other) const override {
+        const auto a = data(Qt::UserRole + 1), b = other.data(Qt::UserRole + 1);
+        if (a.isValid() && b.isValid()) return a.toInt() < b.toInt();
+        return QTableWidgetItem::operator<(other);
+    }
+};
+
+// Green check, amber dash or red cross, drawn so no icon assets are needed.
+QIcon ReadinessIcon(Readiness level, qreal dpr) {
+    if (level == Readiness::Unknown) return {};
+    constexpr int size = 16;
+    QPixmap pixmap(QSize(size, size) * dpr);
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QColor fill = level == Readiness::Ready ? QColor(46, 158, 79) : level == Readiness::Limited ? QColor(214, 160, 23) : QColor(208, 69, 59);
+    p.setPen(Qt::NoPen);
+    p.setBrush(fill);
+    p.drawEllipse(QRectF(1, 1, size - 2, size - 2));
+    p.setPen(QPen(Qt::white, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (level == Readiness::Ready) {
+        QPainterPath check;
+        check.moveTo(4.5, 8.5); check.lineTo(7, 11); check.lineTo(11.5, 5.5);
+        p.drawPath(check);
+    } else if (level == Readiness::Limited) {
+        p.drawLine(QPointF(4.5, 8), QPointF(11.5, 8));
+    } else {
+        p.drawLine(QPointF(5.5, 5.5), QPointF(10.5, 10.5));
+        p.drawLine(QPointF(10.5, 5.5), QPointF(5.5, 10.5));
+    }
+    return QIcon(pixmap);
+}
+
+QString ReadinessTooltip(const ReadinessReport& report) {
+    QString text = QString("<b>%1</b>").arg(ReadinessName(report.level));
+    if (report.level == Readiness::Unknown) text += "<br>Not in the software database; default settings are used.";
+    for (const auto& item : report.missing) text += "<br>• " + QString::fromStdString(item).toHtmlEscaped();
+    for (const auto& item : report.automatic) text += "<br>✓ " + QString::fromStdString(item).toHtmlEscaped();
+    return text;
 }
 
 ImGuiPanel* AddPanel(QDialog* dialog, const QString& title, QSize size) {
@@ -223,8 +273,8 @@ void Shell::BuildMenus() {
         console_action->setChecked(console_ && console_->isVisible());
     });
     tools->addSeparator();
-    AddAction(tools, "Create Blank IDE HDD…", [this] { CreateMedia(false); });
-    AddAction(tools, "Create Blank SuperDisk…", [this] { CreateMedia(true); });
+    AddAction(tools, "New IDE Hard Disk Image…", [this] { CreateMedia(false); });
+    AddAction(tools, "New SuperDisk Image…", [this] { CreateMedia(true); });
 
     auto* help = menuBar()->addMenu("&Help");
     AddAction(help, "Shortcuts", [this] { ShowShortcuts(); });
@@ -586,8 +636,9 @@ void Shell::BuildLibrary() {
     bar->addWidget(refresh);
     connect(refresh, &QPushButton::clicked, this, [this] { Rescan(); });
 
-    table_ = new QTableWidget(0, 5);
-    table_->setHorizontalHeaderLabels({"Title", "System", "Region", "Type", "File"});
+    table_ = new QTableWidget(0, kColumnCount);
+    table_->setHorizontalHeaderLabels({"", "Title", "System", "Region", "Type", "File"});
+    table_->horizontalHeaderItem(kStatusColumn)->setToolTip("Status: whether the files this title needs have been found");
     table_->horizontalHeader()->setStretchLastSection(true);
     table_->verticalHeader()->hide();
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -595,11 +646,13 @@ void Shell::BuildLibrary() {
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setShowGrid(false);
     table_->setAlternatingRowColors(true);
-    table_->sortByColumn(0, Qt::AscendingOrder);
-    table_->setColumnWidth(0, 320);
-    table_->setColumnWidth(1, 110);
-    table_->setColumnWidth(2, 75);
-    table_->setColumnWidth(3, 85);
+    table_->sortByColumn(kTitleColumn, Qt::AscendingOrder);
+    table_->setColumnWidth(kStatusColumn, 28);
+    table_->horizontalHeader()->setSectionResizeMode(kStatusColumn, QHeaderView::Fixed);
+    table_->setColumnWidth(kTitleColumn, 320);
+    table_->setColumnWidth(kSystemColumn, 110);
+    table_->setColumnWidth(kRegionColumn, 75);
+    table_->setColumnWidth(kTypeColumn, 85);
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
     table_->installEventFilter(this);
     layout->addWidget(table_);
@@ -679,6 +732,7 @@ void Shell::Rescan() {
     rows_.clear();
     const auto dir = settings_.parent_path();
     const auto db = LoadSoftwareDatabase(dir, QCoreApplication::applicationDirPath().toStdString());
+    const auto saves_root = global.saves_dir.empty() ? dir / "saves" : std::filesystem::path(global.saves_dir);
     for (auto& media : ScanLibraryDirectories(global.library_dirs)) {
         LibraryRow row;
         const auto* entry = db.Match(media);
@@ -692,9 +746,15 @@ void Shell::Rescan() {
         }
         // A /remote folder always boots the DevKit, matched or not.
         if (entry || configured || media.media_kind == MediaKind::Folder) {
-            const auto resolved = ResolveMediaLaunchConfig(global, media, entry, overrides);
+            // Resolve as a launch would, so saves the game already wrote count.
+            auto defaults = global;
+            if (global.isolate_saves_per_title) defaults.saves_dir.clear();
+            auto resolved = ResolveMediaLaunchConfig(defaults, media, entry, overrides);
+            ApplyIsolatedSavePaths(resolved, saves_root, media.fingerprint, global.isolate_saves_per_title);
             row.preset = resolved.preset;
-            row.firmware_issue = FirmwareIssue(resolved);
+            row.readiness = AssessReadiness(resolved, entry);
+        } else {
+            row.readiness.level = Readiness::Unknown;
         }
         row.media = std::move(media);
         rows_.push_back(std::move(row));
@@ -703,7 +763,7 @@ void Shell::Rescan() {
         LibraryRow row;
         const auto resolved = ResolveLaunchConfig(global, HardwarePreset::FZ35S, {}, profile.overrides);
         row.preset = resolved.preset;
-        row.firmware_issue = FirmwareIssue(resolved);
+        row.readiness = AssessReadiness(resolved, nullptr);
         row.profile = std::move(profile);
         rows_.push_back(std::move(row));
     }
@@ -748,18 +808,19 @@ void Shell::PopulateLibrary(const std::string& select_key) {
 
         const int index = table_->rowCount();
         table_->insertRow(index);
-        const QStringList values{title, system_name, region, kind, filename};
+        const QStringList values{QString{}, title, system_name, region, kind, filename};
         for (int column = 0; column < values.size(); ++column) {
-            auto* item = new QTableWidgetItem(values[column]);
-            item->setToolTip(column == 4 && !row.profile ? QString::fromStdString(row.media.path.string()) : values[column]);
+            auto* item = new SortItem(values[column]);
+            item->setToolTip(column == kFileColumn && !row.profile ? QString::fromStdString(row.media.path.string()) : values[column]);
             item->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(i));
             table_->setItem(index, column, item);
         }
-        if (!row.firmware_issue.empty()) {
-            auto* item = table_->item(index, 0);
-            item->setIcon(QIcon::fromTheme("dialog-warning", style()->standardIcon(QStyle::SP_MessageBoxWarning)));
-            item->setToolTip(QString::fromStdString(row.firmware_issue));
-        }
+        auto* status = table_->item(index, kStatusColumn);
+        status->setIcon(ReadinessIcon(row.readiness.level, devicePixelRatioF()));
+        status->setToolTip(ReadinessTooltip(row.readiness));
+        // Most severe first when sorted ascending: Missing, Limited, Unknown, Ready.
+        constexpr int rank[]{3, 1, 0, 2};
+        status->setData(Qt::UserRole + 1, rank[static_cast<int>(row.readiness.level)]);
     }
     table_->setSortingEnabled(true);
     if (!keep_key.empty()) {
@@ -990,7 +1051,7 @@ void Shell::GlobalSetup(int initial_tab) {
 
 void Shell::ConfigureMachine(int initial_tab) {
     const auto edit = EditMachine(this, launch, custom_ ? &profile_name_ : nullptr, global,
-        advisory_ ? &*advisory_ : nullptr, recommended_, stopped, initial_tab);
+        advisory_ ? &*advisory_ : nullptr, recommended_, stopped, SavesRoot(), initial_tab);
     if (edit == MachineEdit::Cancel) {
         if (stopped) ClearSession();
         return;
@@ -1008,9 +1069,16 @@ void Shell::ConfigureMachine(int initial_tab) {
     }
 }
 
+std::filesystem::path Shell::SavesRoot() const {
+    return global.saves_dir.empty() ? settings_.parent_path() / "saves" : std::filesystem::path(global.saves_dir);
+}
+
 void Shell::CreateMedia(bool superdisk) {
     std::string path;
-    if (CreateBlankMedia(this, superdisk, path)) Toast("Created blank image");
+    const auto suggested = SavesRoot() / (superdisk ? "superdisks" : "hard_disks") / (superdisk ? "SuperDisk.img" : "Hard Disk.img");
+    if (!CreateBlankMedia(this, nullptr, superdisk, suggested, path)) return;
+    const auto file = std::filesystem::path(path);
+    Toast("Created " + file.filename().string() + " in " + file.parent_path().string() + "; set it in Properties › Media");
 }
 
 void Shell::SaveGlobal(bool quiet) {

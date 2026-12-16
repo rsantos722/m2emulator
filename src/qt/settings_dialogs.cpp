@@ -11,6 +11,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QCursor>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -36,7 +38,8 @@ struct PathOptions {
     bool validate_exists = false;
     QString filter;
     QString placeholder;
-    std::function<void()> create;
+    // Adds a "New…" button; the callback gets the button to anchor a menu on.
+    std::function<void(QWidget*)> create;
 };
 
 class Form {
@@ -82,10 +85,11 @@ public:
         };
 
         if (opts.create) {
-            auto* blank = new QPushButton("Create…");
+            auto* blank = new QPushButton("New…");
+            blank->setToolTip("Create a blank image and use it here");
             layout->addWidget(blank);
-            QObject::connect(blank, &QPushButton::clicked, blank, [this, create = std::move(opts.create)] {
-                create();
+            QObject::connect(blank, &QPushButton::clicked, blank, [this, blank, create = std::move(opts.create)] {
+                create(blank);
                 Refresh();
             });
         }
@@ -266,7 +270,8 @@ bool EditGlobalSettings(QWidget* parent, frontend::GlobalSettings& global, int i
 
 MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::string* profileName,
                         const frontend::GlobalSettings& global, const frontend::SoftwareEntry* advisory,
-                        const frontend::LaunchConfig& recommended, bool stopped, int initial_tab) {
+                        const frontend::LaunchConfig& recommended, bool stopped, const std::filesystem::path& saves_root,
+                        int initial_tab) {
     using namespace frontend;
     auto draft = launch;
     auto name = profileName ? *profileName : std::string{};
@@ -367,12 +372,28 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
     hires_row = system.Check("512×384 hi-res", draft.arcade_hires);
 
     media.Path("Disc", draft.disc_path, {.validate_exists = true, .filter = disc_filter});
-    hdd_row = media.Path("IDE HDD", draft.hard_disk_path, {.validate_exists = true, .filter = disk_filter, .create = [&] {
-        CreateBlankMedia(&dialog, false, draft.hard_disk_path);
-    }});
-    superdisk_row = media.Path("SuperDisk", draft.superdisk_path, {.validate_exists = true, .filter = disk_filter, .create = [&] {
-        CreateBlankMedia(&dialog, true, draft.superdisk_path);
-    }});
+    // New images default to "<saves>/<kind>/<title> <kind>.img", beside the automatic hard disks.
+    const auto media_name = [&] {
+        if (profileName && !name.empty()) return name;
+        if (advisory) return advisory->title;
+        if (!draft.disc_path.empty()) return std::filesystem::path(draft.disc_path).stem().string();
+        return std::string("Untitled");
+    };
+    const auto uses = [&](const char* kind) {
+        return advisory && (advisory->required_media == kind ||
+            std::find(advisory->uses_media.begin(), advisory->uses_media.end(), kind) != advisory->uses_media.end());
+    };
+    hdd_row = media.Path("IDE HDD", draft.hard_disk_path, {.validate_exists = true, .filter = disk_filter,
+        .placeholder = advisory && advisory->required_media == "hard_disk" ? "Automatic: a blank 64 MiB disk is created on first boot"
+                     : uses("hard_disk") ? "None: this title uses a hard disk" : "None",
+        .create = [&](QWidget* anchor) {
+            CreateBlankMedia(&dialog, anchor, false, saves_root / "hard_disks" / (media_name() + " HDD.img"), draft.hard_disk_path);
+        }});
+    superdisk_row = media.Path("SuperDisk", draft.superdisk_path, {.validate_exists = true, .filter = disk_filter,
+        .placeholder = uses("superdisk") ? "None: this title uses a SuperDisk" : "None",
+        .create = [&](QWidget* anchor) {
+            CreateBlankMedia(&dialog, anchor, true, saves_root / "superdisks" / (media_name() + " SuperDisk.img"), draft.superdisk_path);
+        }});
     remote_row = media.Path("/remote", draft.remote_dir, {.folder = true, .validate_exists = true});
 
     nvram_row = saves.Path("BattMem", draft.nvram_path, {.save = true, .placeholder = "Automatic"});
@@ -430,31 +451,43 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
     return result == 2 ? MachineEdit::Boot : MachineEdit::Save;
 }
 
-bool CreateBlankMedia(QWidget* parent, bool superdisk, std::string& destination) {
-    auto path = destination;
-    int size = 64;
-    QDialog dialog(parent);
-    dialog.setWindowTitle(superdisk ? "Create Blank SuperDisk" : "Create Blank IDE HDD");
-    auto* layout = new QVBoxLayout(&dialog);
-    auto* fields = new QFormLayout;
-    layout->addLayout(fields);
-    Form form(fields);
-    form.Path("File", path, {.save = true, .filter = disk_filter});
-    if (!superdisk) form.Number("Size (MiB)", size, 1, 131072);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
-    auto* create = buttons->addButton("Create", QDialogButtonBox::AcceptRole);
-    layout->addWidget(buttons);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(create, &QPushButton::clicked, &dialog, [&] {
-        std::string error;
-        const bool ok = superdisk ? frontend::CreateBlankSuperDiskImage(path, error)
-                                  : frontend::CreateBlankHardDiskImage(path, static_cast<std::uint64_t>(size), error);
-        if (ok) dialog.accept();
-        else QMessageBox::warning(&dialog, dialog.windowTitle(), QString::fromStdString(error));
-    });
-    form.Refresh();
-    if (dialog.exec() != QDialog::Accepted) return false;
-    destination = std::move(path);
+bool CreateBlankMedia(QWidget* parent, QWidget* anchor, bool superdisk, const std::filesystem::path& suggested,
+                      std::string& destination) {
+    std::uint64_t size_mib = 0;
+    QString size_label;
+    if (!superdisk) {
+        // The automatic dealership disk is 64 MiB; larger sizes are written sparse.
+        QMenu menu(parent);
+        menu.addSection("New IDE Hard Disk");
+        for (const auto& [label, size] : {std::pair{"64 MiB (default)", 64}, std::pair{"128 MiB", 128}, std::pair{"256 MiB", 256},
+                                          std::pair{"512 MiB", 512}, std::pair{"1 GiB", 1024}, std::pair{"2 GiB", 2048}})
+            menu.addAction(label)->setData(size);
+        auto* chosen = menu.exec(anchor ? anchor->mapToGlobal(QPoint(0, anchor->height())) : QCursor::pos());
+        if (!chosen) return false;
+        size_mib = chosen->data().toULongLong();
+        size_label = chosen->text().section(' ', 0, 1);
+    }
+    // Suggest a name that does not exist yet, so the save dialog only asks to
+    // replace a file the user picked on purpose.
+    std::filesystem::path start = suggested;
+    std::string stem = suggested.stem().string();
+    for (char& c : stem) if (std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos) c = '_';
+    start.replace_filename(stem + suggested.extension().string());
+    std::error_code ec;
+    for (int n = 2; std::filesystem::exists(start, ec) && n < 1000; ++n)
+        start.replace_filename(stem + " " + std::to_string(n) + suggested.extension().string());
+    std::filesystem::create_directories(start.parent_path(), ec);
+    const QString title = superdisk ? QString("New SuperDisk Image (1.44 MB)") : QString("New IDE Hard Disk (%1)").arg(size_label);
+    const auto chosen = QFileDialog::getSaveFileName(parent, title, QString::fromStdString(start.string()), disk_filter);
+    if (chosen.isEmpty()) return false;
+    const std::filesystem::path path = chosen.toStdString();
+    // The save dialog already confirmed replacing an existing file.
+    if (std::filesystem::is_regular_file(path, ec)) std::filesystem::remove(path, ec);
+    std::string error;
+    const bool ok = superdisk ? frontend::CreateBlankSuperDiskImage(path, error)
+                              : frontend::CreateBlankHardDiskImage(path, size_mib, error);
+    if (!ok) { QMessageBox::warning(parent, title, QString::fromStdString(error)); return false; }
+    destination = path.string();
     return true;
 }
 
