@@ -54,7 +54,7 @@ void PrintUsage() {
         << "  --lightgun                              Connect a lightgun\n"
         << "  --crosshair                               Show a lightgun crosshair\n"
         << "  --mouse                                   Connect a Control Port mouse\n"
-        << "  --storage-card-rom <path>                 Microslot icon ROM accepted by the guest\n"
+        << "  --storage-card-rom <path>                 Microslot configuration ROM\n"
         << "  --storage-card <path>                     Persistent 128 KiB flash card image\n"
         << "  --arcade-dips <hex>                       Konami JAMMA DIP byte (default FF)\n"
         << "  --arcade-hires                            Use the Konami 512x384 video strap\n"
@@ -66,7 +66,7 @@ void PrintUsage() {
         << "  --nvram <path>                            Persistent 15-byte BattMem image\n"
         << "  --remote <dir>                            Optional read-only /remote host directory\n"
         << "  --cmd <line>                              Queue a Portfolio shell command (repeatable)\n"
-        << "  --diag-port                               Simulate diagnostic serial terminal attached\n"
+        << "  --diag-port                               Attach a diagnostic serial terminal\n"
         << "  --scale <N>                               Initial window scale factor (default: 1)\n"
         << "  --fullscreen                              Start in fullscreen mode\n"
         << "  --uncapped                                Disable 60/50 Hz frame pacing\n"
@@ -75,16 +75,17 @@ void PrintUsage() {
         << "  --help                                    Show this help\n"
         << "\nHotkeys:\n"
         << "  Esc        Exit fullscreen  F1         Pause / Resume\n"
-        << "  F7         Eject disc    F8         Insert configured --disc image\n"
-        << "  F2         Step 1 frame   Tab        Toggle uncapped speed\n"
-        << "  F5         Hard reset     F6         Soft reset\n"
-        << "  Pad 0: Arrows=D-Pad, Z/X/C=A/B/C, Q or A=L, E or S=R\n"
-        << "         Return=Start/Play, Backspace or RightShift=Stop/X\n"
-        << "  Gamepads 0/1: D-Pad/left stick, South/East/West=A/B/C,\n"
-        << "               shoulders=L/R, Start=Play, Back=Stop\n"
+        << "  F2         Step 1 frame     Tab        Toggle uncapped speed\n"
+        << "  F5         Hard reset       F6         Soft reset\n"
+        << "  F7         Eject disc       F8         Insert configured --disc image\n"
         << "  F9         Toggle menu bar (also reveals it in fullscreen)\n"
         << "  F10        DevKit Console\n"
-        << "  F11        Fullscreen     F12        Save PPM screenshot\n";
+        << "  F11        Fullscreen       F12        Save PPM screenshot\n"
+        << "\nControls:\n"
+        << "  Pad 0: Arrows=D-Pad, Z/X/C=A/B/C, Q or A=L, E or S=R,\n"
+        << "         Return=Start/Play, Backspace or RightShift=Stop/X\n"
+        << "  Gamepads 0/1: D-Pad/left stick, South/East/West=A/B/C,\n"
+        << "                shoulders=L/R, Start=Play, Back=Stop\n";
 }
 
 bool ParseProfile(std::string_view text, m2::HardwareProfile& out) {

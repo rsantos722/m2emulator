@@ -2,7 +2,7 @@
 
 Experimental cross-platform emulator for 3DO M2 / M2X software (FZ-35S/FZ-21S titles, developer kits, Konami M2 arcade hardware, and Panasonic M2/M2X kiosks).
 
-> Early development — features, CLI flags, and the UI are actively changing.
+> Work in progress. Features, CLI flags, and the UI may change.
 
 ## Compatibility
 
@@ -37,8 +37,7 @@ Run the desktop app or headless CLI:
 
 ## Profiling
 
-Build in Release for realistic numbers, then attribute frame time to emulator
-subsystems with `--frame-profile`:
+Use a Release build for profiling. `--frame-profile` breaks down frame time by subsystem:
 
 ```sh
 ./build/release/src/cli/m2emulator-cli --profile fz35s \
@@ -46,25 +45,12 @@ subsystems with `--frame-profile`:
   --frames 600 --bench --frame-profile detail --hash
 ```
 
-`coarse` reports the whole CPU core plus each per-slice peripheral. `detail`
-splits the CPU core into the master and slave PPC602, interrupt lines, graphics
-engine, and audio DSP. Attribution samples a phase tag from a host thread, so it
-works even where the host clock is too coarse to time a single emulated step;
-frame total still comes from the host clock. Profiling is passive, so `--hash`
-output is identical with and without it, at a few percent of host overhead while
-enabled.
+- `coarse` separates the CPU core from per-slice peripherals.
+- `detail` splits the CPU core into master/slave PPC602, interrupts, Triangle Engine, and DSPP.
 
-`--graphics-profile` adds opt-in triangle and covered-sample counts grouped by
-texture, blending, depth, source-read and flat-color state. Covered samples include
-scissor, depth and discard rejects; packed-fill fast-path counts describe
-eligible triangles and their covered samples. Counters survive guest resets. Use
-`--reference-rasterizer` to disable raster fast paths for equal-workload timing
-and hash comparisons against the same binary.
+Profiling samples a host-side phase tag rather than timing individual emulated steps, so `--hash` output is unaffected (expect a few percent overhead while enabled).
 
-Blend tuples report A/B multiplier controls and the ALU operation/scale, sorted
-by covered samples outside the packed-fill cache (`general_covered_pixels`).
-`specialized_covered_pixels` is the subset eligible for the specialized blend.
-These counts also include samples rejected before shading.
+`--graphics-profile` prints triangle and covered-pixel counts grouped by rasterizer state (texture, blend, depth, source-read, flat color) and blend mode, including pixels rejected before shading. Counters persist across guest resets. Pass `--reference-rasterizer` to disable rasterizer fast paths for A/B timing and hash checks.
 
 ## License
 

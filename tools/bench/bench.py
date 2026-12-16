@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Benchmark and determinism harness for m2emulator-cli.
 
-Runs explicitly supplied media with the emulator's --bench and --hash flags,
-reports throughput, and compares the hashes against a saved
-baseline. A hash mismatch on the same frame count fails the run.
+Runs m2emulator-cli with --bench and --hash, reports throughput, and compares
+output hashes against a saved baseline (failing on any mismatch).
 """
 
 from __future__ import annotations

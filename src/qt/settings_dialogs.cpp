@@ -385,12 +385,12 @@ MachineEdit EditMachine(QWidget* parent, frontend::LaunchConfig& launch, std::st
             std::find(advisory->uses_media.begin(), advisory->uses_media.end(), kind) != advisory->uses_media.end());
     };
     hdd_row = media.Path("IDE HDD", draft.hard_disk_path, {.validate_exists = true, .filter = disk_filter,
-        .placeholder = uses("hard_disk") ? "None: this title uses a hard disk" : "None",
+        .placeholder = uses("hard_disk") ? "Not set (used by this title)" : "None",
         .create = [&](QWidget* anchor) {
             CreateBlankMedia(&dialog, anchor, false, saves_root / "hard_disks" / (media_name() + " HDD.img"), draft.hard_disk_path);
         }});
     superdisk_row = media.Path("SuperDisk", draft.superdisk_path, {.validate_exists = true, .filter = disk_filter,
-        .placeholder = uses("superdisk") ? "None: this title uses a SuperDisk" : "None",
+        .placeholder = uses("superdisk") ? "Not set (used by this title)" : "None",
         .create = [&](QWidget* anchor) {
             CreateBlankMedia(&dialog, anchor, true, saves_root / "superdisks" / (media_name() + " SuperDisk.img"), draft.superdisk_path);
         }});

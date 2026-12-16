@@ -56,7 +56,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 ### Konami M2 EEPROM & Timekeeper
 
-Each disc checks for its own game ID and region header in the 93C46 EEPROM and, on boards with one, the M48T58 timekeeper. A blank or mismatched header shows `HARDWARE ERROR` or hangs on `NOW LOADING`. The emulator automatically seeds a new or blank save with the defaults below, taken from the MAME set in the library or `bootroms/konami` folder; a clone's files are also found in its parent's merged ZIP (`hellngt/` inside `evilngt.zip`). Rewritten defaults are not board dumps: they are the named set's images with only the region code changed. A real dump set in **Properties › Saves** (`93C46 EEPROM`, `Timekeeper`) always takes precedence.
+Each disc checks its game ID and region in the 93C46 EEPROM (and M48T58 timekeeper, where present); a blank or mismatched header triggers `HARDWARE ERROR` or hangs on `NOW LOADING`. New or blank saves are seeded automatically from the matching MAME ZIP in your library or `bootroms/konami` (including clone folders inside merged parent ZIPs, such as `hellngt/` in `evilngt.zip`). Entries marked "Rewritten" use the parent set's image with only the region code patched. Manual dumps set under **Properties › Saves** always take precedence.
 
 | Disc | Header | Required set | Defaults |
 | --- | --- | --- | --- |
@@ -90,7 +90,7 @@ Each disc checks for its own game ID and region header in the 93C46 EEPROM and, 
 | shooter2d | Companion 2D shooter demo | `FZ35S` / `DevKit16MB` | `In-Game` | |
 | Ironblood | `IB_RUNTIME.ISO` | `FZ35S` | `In-Game` | |
 | Ironblood | `IB_JOHN_RUNTIME2.ISO` | `FZ35S` | `In-Game` | |
-| M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `FZ35S` | `In-Game` | Guest bug (not emulator): OS 32.3 TE driver frees task-owned timers on demo exit while keeping dangling pointers, corrupting the guest heap after *Mirror Car* causing a freeze |
+| M2 Morsels (Tech Demo Compilation) | *D2* alpha demo, *Skater*, *Reflections*, *Mirror Car*, etc. | `FZ35S` | `In-Game` | Freezes after *Mirror Car* (guest OS 32.3 TE driver heap corruption bug) |
 
 ---
 

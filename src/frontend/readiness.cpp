@@ -40,7 +40,7 @@ ReadinessReport AssessReadiness(const LaunchConfig& c, const SoftwareEntry* entr
 
     if (c.boot_rom.empty()) {
         if (konami) critical.push_back("Konami boot ROM: add " + (boot_set.empty() ? std::string("a MAME set with 623b01.8q or 636a01.8q") : ZipName(boot_set)) + " to a game folder");
-        else critical.push_back(std::string(PresetName(c.preset)) + " boot ROM: not configured (Settings › System)");
+        else critical.push_back(std::string(PresetName(c.preset)) + " boot ROM: not configured (Settings › Firmware)");
     } else if (!IsFile(c.boot_rom)) {
         critical.push_back("Boot ROM not found: " + c.boot_rom);
     }
@@ -73,12 +73,12 @@ ReadinessReport AssessReadiness(const LaunchConfig& c, const SoftwareEntry* entr
         // Missing media never blocks a boot: the title starts, but whatever
         // needs the disk fails. Launching offers to create one.
         if (!entry->required_media.empty() && media_path(entry->required_media).empty())
-            limited.push_back(media_name(entry->required_media) + ": not set; the software needs one to work properly (Properties › Media)");
+            limited.push_back(media_name(entry->required_media) + " required (set in Properties › Media)");
         for (const auto& media : entry->uses_media)
             if (media != entry->required_media && media_path(media).empty())
-                limited.push_back(media_name(media) + ": not set; features that use it will not work (Properties › Media)");
+                limited.push_back(media_name(media) + " not set (optional; set in Properties › Media)");
         if (!c.nvram_region.empty())
-            r.automatic.push_back("EEPROM and timekeeper: rebuilt from " + ZipName(entry->nvram_set) + " with region " + c.nvram_region + " (not a board dump)");
+            r.automatic.push_back("EEPROM/timekeeper seeded from " + ZipName(entry->nvram_set) + " with region patched to " + c.nvram_region);
     }
 
     r.missing = critical;

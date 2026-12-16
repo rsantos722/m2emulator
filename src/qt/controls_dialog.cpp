@@ -181,7 +181,7 @@ QWidget* ControlsDialog::BuildPortBar() {
     row->addWidget(pad_count_);
     row->addSpacing(12);
 
-    row->addWidget(new QLabel("Plugged-in Peripheral"));
+    row->addWidget(new QLabel("Peripheral"));
     extra_device_ = new QComboBox;
     extra_device_->addItems({"None", "Mouse", "Flightstick", "Lightgun"});
     row->addWidget(extra_device_);

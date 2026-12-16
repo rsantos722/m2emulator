@@ -205,7 +205,7 @@ void Shell::BuildMenus() {
     }
 
     auto* extra_group = new QActionGroup(this);
-    auto* extra = controls->addMenu("Plugged-in Peripheral");
+    auto* extra = controls->addMenu("Peripheral");
     std::vector<QAction*> extra_actions;
     const QStringList modes{"None", "Mouse", "Flightstick", "Lightgun"};
     for (int n = 0; n < modes.size(); ++n) {
@@ -638,7 +638,7 @@ void Shell::BuildLibrary() {
 
     table_ = new QTableWidget(0, kColumnCount);
     table_->setHorizontalHeaderLabels({"", "Title", "System", "Region", "Type", "File"});
-    table_->horizontalHeaderItem(kStatusColumn)->setToolTip("Status: whether the files this title needs have been found");
+    table_->horizontalHeaderItem(kStatusColumn)->setToolTip("Readiness status (required ROMs and media)");
     table_->horizontalHeader()->setStretchLastSection(true);
     table_->verticalHeader()->hide();
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -1073,7 +1073,7 @@ void Shell::CreateMedia(bool superdisk) {
     const auto suggested = SavesRoot() / (superdisk ? "superdisks" : "hard_disks") / (superdisk ? "SuperDisk.img" : "Hard Disk.img");
     if (!CreateBlankMedia(this, nullptr, superdisk, suggested, path)) return;
     const auto file = std::filesystem::path(path);
-    Toast("Created " + file.filename().string() + " in " + file.parent_path().string() + "; set it in Properties › Media");
+    Toast("Created " + file.filename().string() + " (attach in Properties › Media)");
 }
 
 void Shell::SaveGlobal(bool quiet) {
@@ -1247,12 +1247,12 @@ bool Shell::OfferMissingMedia() {
         const bool exists = std::filesystem::exists(path, ec);
         const QString kind = superdisk ? "SuperDisk" : "IDE hard disk";
         QMessageBox box(QMessageBox::Question, "m2emulator",
-            QString("This software is known to need %1 %2 image to function properly. %3")
+            QString("This title needs %1 %2 image. %3")
                 .arg(superdisk ? "a" : "an", kind,
-                     exists ? "Would you like to use the one in your saves folder?" : "Would you like to create one now?"),
+                     exists ? "Use the existing image in your saves folder?" : "Create a blank one now?"),
             QMessageBox::NoButton, this);
-        box.setInformativeText(QString("%1 %2. You can change it later in Properties › Media.")
-            .arg(exists ? "Image:" : superdisk ? "A blank 1.44 MB disk will be saved as" : "A blank 64 MiB disk will be saved as",
+        box.setInformativeText(QString("%1 %2\nYou can change this later in Properties › Media.")
+            .arg(exists ? "File:" : superdisk ? "Creates a blank 1.44 MB image at:" : "Creates a blank 64 MiB image at:",
                  QString::fromStdString(path.string())));
         auto* yes = box.addButton(exists ? "Use It" : "Create", QMessageBox::AcceptRole);
         auto* no = box.addButton("Not Now", QMessageBox::RejectRole);
