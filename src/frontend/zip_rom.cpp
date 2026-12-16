@@ -139,4 +139,15 @@ bool LoadKonamiNvramDefaults(const std::filesystem::path& path,std::vector<std::
         return true;
     } catch (const std::exception&) { eeprom.clear(); timekeeper.clear(); return false; }
 }
+void SetKonamiNvramRegion(std::vector<std::uint8_t>& image,const std::string& region) {
+    if (region.size()!=3 || image.size()<16 || image[0]!='G' || (image[1]!='X' && image[1]!='Q')) return;
+    const auto header_sum=[&] {
+        unsigned sum=0;
+        for (std::size_t i=0;i<14;++i) sum+=image[i];
+        return sum&0xffffU;
+    };
+    const bool summed=((unsigned(image[14])<<8)|image[15])==header_sum() && header_sum()!=0;
+    for (std::size_t i=0;i<3;++i) image[10+i]=static_cast<std::uint8_t>(region[i]);
+    if (summed) { const auto sum=header_sum(); image[14]=static_cast<std::uint8_t>(sum>>8); image[15]=static_cast<std::uint8_t>(sum); }
+}
 }

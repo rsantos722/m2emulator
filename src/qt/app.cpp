@@ -501,8 +501,11 @@ int main(int argc, char* argv[]) {
         persistence.nvram_path = launch.nvram_path; persistence.storage_path = launch.storage_card_path;
         persistence.storage_rom_path = launch.storage_card_rom_path; persistence.sram_disk_path = launch.sram_path;
         persistence.eeprom_path = launch.eeprom_path; persistence.timekeeper_path = launch.timekeeper_path;
-        if (!launch.nvram_defaults.empty())
-            m2::frontend::LoadKonamiNvramDefaults(launch.nvram_defaults, persistence.eeprom_default, persistence.timekeeper_default);
+        if (!launch.nvram_defaults.empty() &&
+            m2::frontend::LoadKonamiNvramDefaults(launch.nvram_defaults, persistence.eeprom_default, persistence.timekeeper_default)) {
+            m2::frontend::SetKonamiNvramRegion(persistence.eeprom_default, launch.nvram_region);
+            m2::frontend::SetKonamiNvramRegion(persistence.timekeeper_default, launch.nvram_region);
+        }
         next->SystemCde().SetDiagPortConnected(launch.diag_port);
         if (next_config.profile == m2::HardwareProfile::KonamiArcade) next->SetArcadeDips(static_cast<m2::u8>(launch.arcade_dips), !launch.arcade_hires);
         next->SetConsoleCallback(console_callback);

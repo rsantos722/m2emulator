@@ -92,7 +92,8 @@
         "btltrysta"
       ],
       "arcade_rom_set": "btltryst",
-      "nvram_set": "btltrysta"
+      "nvram_set": "btltryst",
+      "nvram_region": "JAA"
     },
     {
       "title": "Battle Tryst (JAC)",
@@ -122,12 +123,13 @@
         "636jaa02"
       ],
       "arcade_rom_set": "btltryst",
-      "nvram_set": "btltrysta"
+      "nvram_set": "btltryst",
+      "nvram_region": "JAA"
     },
     {
       "title": "Battle Tryst (AAA)",
       "region": "Asia",
-      "notes": "Use AAA EEPROM and timekeeper files.",
+      "notes": "",
       "recommended": {
         "preset": "KonamiArcade",
         "ram_mib": 16
@@ -136,7 +138,9 @@
         "Battle Tryst AAA",
         "636aaa02"
       ],
-      "arcade_rom_set": "btltryst"
+      "arcade_rom_set": "btltryst",
+      "nvram_set": "btltryst",
+      "nvram_region": "AAA"
     },
     {
       "title": "Battle Tryst (FZ-35S Prototype)",
@@ -195,7 +199,9 @@
         "World Soccer Championship JAA",
         "703jaa02"
       ],
-      "arcade_rom_set": "heatof11"
+      "arcade_rom_set": "heatof11",
+      "nvram_set": "heatof11",
+      "nvram_region": "JAA"
     },
     {
       "title": "Total Vice (totlvice ROM Set)",
@@ -235,7 +241,9 @@
       "arcade_set": [
         "totlvicu"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice",
+      "nvram_region": "UAC"
     },
     {
       "title": "Total Vice (totlvica ROM Set)",
@@ -248,7 +256,9 @@
       "arcade_set": [
         "totlvica"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice",
+      "nvram_region": "AAB"
     },
     {
       "title": "Total Vice (totlvicj ROM Set)",
@@ -261,7 +271,9 @@
       "arcade_set": [
         "totlvicj"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice",
+      "nvram_region": "JAD"
     },
     {
       "title": "Total Vice (EBA)",
@@ -291,7 +303,9 @@
         "Total Vice EAC",
         "639eac01"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice",
+      "nvram_region": "EAC"
     },
     {
       "title": "Total Vice (EAD)",
@@ -321,7 +335,9 @@
         "639jad01",
         "GQ639_1997_JAD"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice",
+      "nvram_region": "JAD"
     },
     {
       "title": "Total Vice (AAB)",
@@ -336,7 +352,9 @@
         "Total Vice AAB",
         "639aab01"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice",
+      "nvram_region": "AAB"
     },
     {
       "title": "Total Vice (AAC)",
@@ -351,7 +369,9 @@
         "Total Vice AAC",
         "639aac01"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice",
+      "nvram_region": "AAB"
     },
     {
       "title": "Total Vice (UAC)",
@@ -367,7 +387,9 @@
         "639uac01",
         "GQ639_1997_UAC"
       ],
-      "arcade_rom_set": "totlvice"
+      "arcade_rom_set": "totlvice",
+      "nvram_set": "totlvice",
+      "nvram_region": "UAC"
     },
     {
       "title": "Evil Night (evilngt ROM Set)",

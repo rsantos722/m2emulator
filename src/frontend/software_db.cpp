@@ -59,12 +59,16 @@ bool SoftwareDatabase::Load(const std::filesystem::path& path,std::string& error
             e.title=j.at("title").get<std::string>(); e.region=j.value("region",""); e.notes=j.value("notes",""); e.arcade_rom_set=j.value("arcade_rom_set","");
             e.boot_rom_set=j.value("boot_rom_set","");
             e.nvram_set=j.value("nvram_set","");
+            e.nvram_region=j.value("nvram_region","");
             e.required_media=j.value("required_media","");
             if (e.title.empty()) throw std::runtime_error("Software entry requires a non-empty title");
             if (!seen_titles.insert(Lower(e.title)).second) throw std::runtime_error("Duplicate software entry title: " + e.title);
             if (!ValidSetStem(e.arcade_rom_set)) throw std::runtime_error("arcade_rom_set must be a ZIP stem");
             if (!ValidSetStem(e.boot_rom_set)) throw std::runtime_error("boot_rom_set must be a ZIP stem");
             if (!ValidSetStem(e.nvram_set)) throw std::runtime_error("nvram_set must be a ZIP stem");
+            if (!e.nvram_region.empty() && (e.nvram_set.empty() || e.nvram_region.size()!=3 ||
+                !std::all_of(e.nvram_region.begin(),e.nvram_region.end(),[](char ch){return ch>='A' && ch<='Z';})))
+                throw std::runtime_error("nvram_region must be 3 uppercase letters alongside nvram_set");
             if (!e.required_media.empty() && e.required_media!="hard_disk" && e.required_media!="superdisk" && e.required_media!="storage_card")
                 throw std::runtime_error("required_media must be hard_disk, superdisk or storage_card");
             if (j.contains("recommended") && !Deserialize(j["recommended"].dump(),e.recommended,error)) throw std::runtime_error(error);
@@ -193,7 +197,10 @@ LaunchConfig ResolveMediaLaunchConfig(const GlobalSettings& global,const MediaFi
             c.boot_rom=FindKonamiBootRom(global,media,set,entry?entry->boot_rom_set:std::string{}).string();
         }
     }
-    if (c.preset==HardwarePreset::KonamiArcade && entry) c.nvram_defaults=FindKonamiNvramSet(global,media,entry->nvram_set).string();
+    if (c.preset==HardwarePreset::KonamiArcade && entry) {
+        c.nvram_defaults=FindKonamiNvramSet(global,media,entry->nvram_set).string();
+        if (!c.nvram_defaults.empty()) c.nvram_region=entry->nvram_region;
+    }
     return c;
 }
 }

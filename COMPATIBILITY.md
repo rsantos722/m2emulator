@@ -38,20 +38,42 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 | Title | Revision / Code | Year | Profile | Status | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Battle Tryst | `ver JAC` (`636JAC02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM |
-| Battle Tryst | `ver JAA` (`636JAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, JAA EEPROM and Timekeeper |
-| Battle Tryst | `ver AAA` (`636AAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, AAA EEPROM and Timekeeper |
+| Battle Tryst | `ver JAA` (`636JAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM |
+| Battle Tryst | `ver AAA` (`636AAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM |
 | Evil Night | `ver UBA` (`810UBA02`) | 1998 | `KonamiArcade` | `Nothing` | Lightgun |
-| Evil Night (Hell Night Conversion) | Modded | 1998 | `KonamiArcade` | `Intro / Menu` | Lightgun, low-resolution arcade video, space-padded UBA EEPROM and Timekeeper |
-| Hell Night | `ver EAA` (`810EAA02`) | 1998 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video, initialized EEPROM |
+| Evil Night (Hell Night Conversion) | Modded | 1998 | `KonamiArcade` | `Intro / Menu` | Lightgun, low-resolution arcade video |
+| Hell Night | `ver EAA` (`810EAA02`) | 1998 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video |
 | Heat of Eleven '98 | `ver EAA` (`703EAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, 512×384 arcade video |
-| World Soccer Championship | `ver JAA` (`703JAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, 512×384 arcade video, JAA EEPROM and Timekeeper |
+| World Soccer Championship | `ver JAA` (`703JAA02`) | 1998 | `KonamiArcade` | `In-Game` | 16 MiB SDRAM, 512×384 arcade video |
 | Tobe! Polystars | `ver JAA` (`623JAA02`) | 1997 | `KonamiArcade` | `In-Game` | |
 | Total Vice | `ver EBA` (`639EBA01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun |
-| Total Vice | `ver EAC` (`639EAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, EAC EEPROM |
-| Total Vice | `ver JAD` (`639JAD01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video, JAD EEPROM |
-| Total Vice | `ver AAB` (`639AAB01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, AAB EEPROM |
-| Total Vice | `ver AAC` (`639AAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, AAC EEPROM |
-| Total Vice | `ver UAC` (`639UAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video, UAC EEPROM |
+| Total Vice | `ver EAC` (`639EAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video |
+| Total Vice | `ver JAD` (`639JAD01`) | 1997 | `KonamiArcade` | `In-Game` | Lightgun, 512×384 arcade video |
+| Total Vice | `ver AAB` (`639AAB01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video |
+| Total Vice | `ver AAC` (`639AAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video |
+| Total Vice | `ver UAC` (`639UAC01`) | 1997 | `KonamiArcade` | `Intro / Menu` | Lightgun, 512×384 arcade video |
+
+### Konami M2 EEPROM & Timekeeper
+
+Each disc checks for its own game ID and region header in the 93C46 EEPROM and, on boards with one, the M48T58 timekeeper. A blank or mismatched header shows `HARDWARE ERROR` or hangs on `NOW LOADING`. The emulator automatically seeds a new or blank save with the defaults below, taken from the MAME set in the library or `bootroms/konami` folder. Rewritten defaults are not board dumps: they are the named set's images with only the region code changed. A real dump set in **Properties › Saves** (`93C46 EEPROM`, `Timekeeper`) always takes precedence.
+
+| Disc | Header | Required set | Defaults |
+| --- | --- | --- | --- |
+| Battle Tryst `ver JAC` | `GX636 1998 JAC` | `btltryst` | `93c46.7k`, `m48t58` |
+| Battle Tryst `ver JAA` | `GX636 1998 JAA` | `btltryst` | Rewritten from JAC |
+| Battle Tryst `ver AAA` | `GX636 1998 AAA` | `btltryst` | Rewritten from JAC |
+| Heat of Eleven '98 `ver EAA` | `GX703 1998 EAA` | `heatof11` | `93c46.7k`, `dallas.5e` |
+| World Soccer Championship `ver JAA` | `GX703 1998 JAA` | `heatof11` | Rewritten from EAA |
+| Tobe! Polystars `ver JAA` | `GX623 1997 JAA` | `polystar` | `93c46.7k` (no timekeeper) |
+| Total Vice `ver EBA` | `GQ639 1997 EBA` | `totlvice` | `93c46.7k` (no timekeeper) |
+| Total Vice `ver EAC` | `GQ639 1997 EAC` | `totlvice` | Rewritten from EBA |
+| Total Vice `ver JAD` | `GQ639 1997 JAD` | `totlvice` | Rewritten from EBA |
+| Total Vice `ver AAB` | `GQ639 1997 AAB` | `totlvice` | Rewritten from EBA |
+| Total Vice `ver AAC` | `GQ639 1997 AAB` | `totlvice` | Rewritten from EBA |
+| Total Vice `ver UAC` | `GQ639 1997 UAC` | `totlvice` | Rewritten from EBA |
+| Evil Night `ver UBA` | `GN810 1998 UBA` | `evilngt` | `93c46.7k`, `m48t58y.9n` |
+| Hell Night `ver EAA` | `GN810 1998 EAA` | `hellngt` | `93c46.7k`, `m48t58y.9n` |
+| Evil Night (Hell Night Conversion) | `GN810 1998 UBA` | — | Space-padded UBA EEPROM and timekeeper, supplied in Properties › Saves |
 
 ---
 

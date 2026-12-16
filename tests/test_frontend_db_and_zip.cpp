@@ -179,8 +179,27 @@ int main() {
         MediaFingerprint jaa;jaa.path=dir/"elsewhere"/"Battle Tryst JAA.cue";
         SoftwareEntry jaa_entry;jaa_entry.title="JAA";jaa_entry.arcade_rom_set="btltryst";jaa_entry.nvram_set="btltrysta";jaa_entry.recommended.preset=HardwarePreset::KonamiArcade;
         CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_defaults==(sets/"btltrysta.zip").string());
+        CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_region.empty());
+        jaa_entry.nvram_region="AAA";
+        CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_region=="AAA");
         jaa_entry.nvram_set.clear();
         CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_defaults.empty());  // No MAME defaults: start blank.
+        CHECK(ResolveMediaLaunchConfig(nv,jaa,&jaa_entry).nvram_region.empty());
+        // Region rewrite keeps the rest of the image and any header sum consistent.
+        const auto header=[](std::string_view id,std::string_view region,bool summed) {
+            Bytes b(128,0x11);
+            const std::string text=std::string(id)+std::string(3,'\0');
+            for (std::size_t i=0;i<8;++i) b[i]=static_cast<std::uint8_t>(text[i]);
+            b[8]=0x19;b[9]=0x98;
+            for (std::size_t i=0;i<3;++i) b[10+i]=static_cast<std::uint8_t>(region[i]);
+            b[13]=0;
+            unsigned sum=0;for (std::size_t i=0;i<14;++i) sum+=b[i];
+            b[14]=summed?static_cast<std::uint8_t>(sum>>8):0;b[15]=summed?static_cast<std::uint8_t>(sum):0;
+            return b;
+        };
+        Bytes plain=header("GX636","JAC",false);SetKonamiNvramRegion(plain,"AAA");CHECK(plain==header("GX636","AAA",false));
+        Bytes summed=header("GX703","EAA",true);SetKonamiNvramRegion(summed,"JAA");CHECK(summed==header("GX703","JAA",true));
+        Bytes blank(128,0xff);SetKonamiNvramRegion(blank,"AAA");CHECK(blank==Bytes(128,0xff));
         MediaFingerprint heat_zip;heat_zip.path=sets/"heatof11.zip";heat_zip.media_kind=MediaKind::ArcadeZip;
         SoftwareEntry heat_set;heat_set.title="Heat Set";heat_set.nvram_set="heatof11";
         CHECK(ResolveMediaLaunchConfig({},heat_zip,&heat_set).nvram_defaults==heat_zip.path.string());

@@ -12,4 +12,10 @@ bool LoadBootRomAsset(const std::filesystem::path&, std::vector<std::uint8_t>& b
 // lacks a correctly sized member; returns false only for an unreadable ZIP.
 bool LoadKonamiNvramDefaults(const std::filesystem::path&, std::vector<std::uint8_t>& eeprom,
                              std::vector<std::uint8_t>& timekeeper);
+// Konami NVRAM images open with a game header: "GX636\0\0\0", BCD year, then
+// a 3-letter region code at bytes 10-12 the game checks against its own disc
+// (a mismatch or blank image shows HARDWARE ERROR). Rewrites that code, and
+// the 16-bit header sum at bytes 14-15 when the image carries one. Images
+// without a recognisable header are left untouched.
+void SetKonamiNvramRegion(std::vector<std::uint8_t>& image, const std::string& region);
 }

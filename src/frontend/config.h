@@ -46,6 +46,8 @@ struct LaunchConfig {
     std::string timekeeper_path{};
     // Resolved only: ROM set ZIP that seeds a new or blank EEPROM/timekeeper save.
     std::string nvram_defaults{};
+    // Resolved only: region code written into those defaults' headers, or empty.
+    std::string nvram_region{};
     int ram_mib{0};
     bool diag_port{false};
     int arcade_dips{255};

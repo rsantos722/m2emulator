@@ -6,7 +6,9 @@ struct SoftwareEntry {
     std::vector<std::string> volume_labels, arcade_sets, fingerprints;
     // nvram_set names the MAME set whose factory EEPROM/timekeeper belongs to
     // this exact disc version; empty when MAME ships no defaults for it.
-    std::string title, region, notes, arcade_rom_set, boot_rom_set, nvram_set, required_media;
+    // nvram_region rewrites the header region code of those images for a disc
+    // version MAME has no set for (e.g. Battle Tryst AAA from btltryst/JAC).
+    std::string title, region, notes, arcade_rom_set, boot_rom_set, nvram_set, nvram_region, required_media;
     LaunchConfigOverrides recommended;
 };
 class SoftwareDatabase {
