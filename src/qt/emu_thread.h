@@ -6,10 +6,12 @@
 #include <SDL3/SDL.h>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -38,7 +40,8 @@ struct InputFrame {
 /// steady-state presentation allocates nothing.
 struct VideoFrame {
     u32 width = 0, height = 0;
-    u64 sequence = 0;
+    u64 sequence = 0;  // 0 marks a free buffer
+    std::chrono::steady_clock::time_point due{};
     std::vector<u32> pixels;
 };
 
@@ -78,14 +81,25 @@ public:
     /// Drops queued audio. Call only while holding a Lock.
     void ClearAudio() { audio_.Clear(); }
     void SubmitInput(const InputFrame& input, i32 mouse_dx, i32 mouse_dy);
-    /// Swaps in the newest frame if it is newer than `front`.
+    /// Swaps in the newest frame that is due, if any.
     bool TakeFrame(VideoFrame& front);
-    [[nodiscard]] u64 FramesRun() const { return frames_run_.load(std::memory_order_relaxed); }
+    /// Time until the next finished frame is due, or nothing if none is waiting.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> NextFrameDelay();
+    /// Forgets frames not yet shown, so a new machine never shows the old one's picture.
+    /// Call only while holding a Lock.
+    void DropFrames();
+    /// Emulated time run so far. Against wall time this is the emulation speed.
+    [[nodiscard]] std::chrono::nanoseconds EmulatedTime() const {
+        return std::chrono::nanoseconds(emulated_ns_.load(std::memory_order_relaxed));
+    }
+    /// Scanouts whose picture differed from the one before. Games often draw less
+    /// than once per video field, so this is their frame rate, not the field rate.
+    [[nodiscard]] u64 PicturesDrawn() const { return pictures_drawn_.load(std::memory_order_relaxed); }
 
 private:
     void Run();
     void ApplyInput();
-    void Publish();
+    void Publish(std::chrono::steady_clock::time_point due);
 
     std::unique_ptr<Machine>& machine_;
     AudioOutput audio_;
@@ -107,9 +121,12 @@ private:
     i32 mouse_dx_ = 0, mouse_dy_ = 0;
 
     std::mutex frame_mutex_;
-    VideoFrame back_, ready_;
+    VideoFrame back_;
+    std::array<VideoFrame, 3> pending_;
     u64 sequence_ = 0;
 
-    std::atomic<u64> frames_run_{0};
+    std::vector<u32> last_picture_;
+    std::atomic<u64> pictures_drawn_{0};
+    std::atomic<std::chrono::nanoseconds::rep> emulated_ns_{0};
 };
 }

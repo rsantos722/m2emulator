@@ -14,9 +14,11 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -129,10 +131,10 @@ bool SaveFramebufferPpm(const m2::FramebufferView& fb, const std::filesystem::pa
     return static_cast<bool>(out);
 }
 
-std::string FormatTitle(std::string_view title, double fps, bool paused, bool uncapped) {
+std::string FormatTitle(std::string_view title, double fps, double speed, bool paused, bool uncapped) {
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "%.*s — m2emulator | %.1f fps%s%s",
-                  static_cast<int>(title.size()), title.data(), fps,
+    std::snprintf(buf, sizeof(buf), "%.*s — m2emulator | %.1f FPS | %.0f%%%s%s",
+                  static_cast<int>(title.size()), title.data(), fps, speed * 100.0,
                   paused ? " [Paused]" : "",
                   uncapped ? " [Uncapped]" : "");
     return std::string(buf);
@@ -416,9 +418,12 @@ int main(int argc, char* argv[]) {
     machine->Bulldog().ControllerPort().SetMouseConnected(mouse_connected);
     machine->Bulldog().ControllerPort().SetFlightstickConnected(flightstick);
     machine->Bulldog().ControllerPort().SetLightgunConnected(lightgun);
-    m2::u64 title_last_ns = SDL_GetTicksNS();
-    m2::u64 title_last_frames = 0;
-    double measured_fps = 0.0;
+    // The title averages over a few samples, so a low frame rate still reads steadily.
+    struct SpeedSample { m2::u64 wall_ns, pictures; std::chrono::nanoseconds emulated; };
+    constexpr std::size_t kSpeedSamples = 5;
+    constexpr m2::u64 kSpeedSampleNs = 500000000ULL;
+    std::deque<SpeedSample> speed_samples;
+    double measured_fps = 0.0, measured_speed = 0.0;
 
     global_settings.scale = initial_scale;
     Shell shell(settings_path, global_settings, welcome);
@@ -524,6 +529,7 @@ int main(int argc, char* argv[]) {
                 commands = launch.startup_commands; inserted_disc = launch.disc_path.empty() ? nullptr : disc;
                 arcade_hires = launch.arcade_hires; apply_live(); machine_started = true;
                 emu.ClearAudio();
+                emu.DropFrames();
             }
         }
         if (!failure.empty()) { shell.ShowError(failure); return false; }
@@ -534,7 +540,7 @@ int main(int argc, char* argv[]) {
         if (!shell.stopped) {
             const auto active = shell.ActiveTitle();
             const std::string_view label = active.empty() ? std::string_view(machine->ProfileSpec().name) : std::string_view(active);
-            shell.setWindowTitle(QString::fromStdString(FormatTitle(label, measured_fps, paused, shell.uncapped)));
+            shell.setWindowTitle(QString::fromStdString(FormatTitle(label, measured_fps, measured_speed, paused, shell.uncapped)));
         }
     };
     const auto sync_run_state = [&] { emu.SetRunState(!shell.stopped && !paused, shell.uncapped); };
@@ -850,24 +856,39 @@ int main(int argc, char* argv[]) {
     QObject::connect(&ui_timer, &QTimer::timeout, &shell, [&] {
         sync_run_state();
         shell.UpdateTools();
-        const auto now_ns = SDL_GetTicksNS();
-        if (now_ns - title_last_ns >= 500000000ULL) {
-            const auto frames = emu.FramesRun();
-            measured_fps = static_cast<double>(frames - title_last_frames) * 1e9 / static_cast<double>(now_ns - title_last_ns);
-            title_last_frames = frames;
-            title_last_ns = now_ns;
-            sync_title();
+        if (shell.stopped || paused) {
+            speed_samples.clear();
+            return;
         }
+        const auto now_ns = SDL_GetTicksNS();
+        if (!speed_samples.empty() && now_ns - speed_samples.back().wall_ns < kSpeedSampleNs) return;
+        speed_samples.push_back({now_ns, emu.PicturesDrawn(), emu.EmulatedTime()});
+        if (speed_samples.size() > kSpeedSamples) speed_samples.pop_front();
+        if (speed_samples.size() < 2) return;
+        const auto& first = speed_samples.front();
+        const auto& last = speed_samples.back();
+        const auto wall_ns = static_cast<double>(last.wall_ns - first.wall_ns);
+        measured_fps = static_cast<double>(last.pictures - first.pictures) * 1e9 / wall_ns;
+        measured_speed = static_cast<double>((last.emulated - first.emulated).count()) / wall_ns;
+        sync_title();
     });
 
     // The emulation thread announces each frame; one queued presentation at a
-    // time is enough, since presenting always takes the newest frame.
+    // time is enough, since presenting always takes the newest due frame. Frames
+    // finished early wait on the timer.
     std::atomic<bool> present_queued{false};
+    QTimer present_timer;
+    present_timer.setTimerType(Qt::PreciseTimer);
+    present_timer.setSingleShot(true);
     const auto present = [&] {
         present_queued.store(false);
         emu.SetAudioStretch(shell.global.audio_stretch);
-        if (!shell.stopped) video->Present(emu, shell.global.keep_aspect, shell.global.integer_scale);
+        if (shell.stopped) return;
+        video->Present(emu, shell.global.keep_aspect, shell.global.integer_scale);
+        if (const auto delay = emu.NextFrameDelay())
+            present_timer.start(std::chrono::ceil<std::chrono::milliseconds>(*delay));
     };
+    QObject::connect(&present_timer, &QTimer::timeout, &shell, present);
 
     emu.SetAudioStretch(shell.global.audio_stretch);
     sync_title();
@@ -884,6 +905,7 @@ int main(int argc, char* argv[]) {
     const int result = app.exec();
     input_timer.stop();
     ui_timer.stop();
+    present_timer.stop();
     emu.Stop();
 
     if (audio_stream) SDL_DestroyAudioStream(audio_stream);

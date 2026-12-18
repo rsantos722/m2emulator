@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <span>
 #include <utility>
 
 namespace m2::qt {
@@ -79,9 +80,31 @@ void EmuThread::SubmitInput(const InputFrame& input, i32 mouse_dx, i32 mouse_dy)
 
 bool EmuThread::TakeFrame(VideoFrame& front) {
     const std::scoped_lock lock(frame_mutex_);
-    if (ready_.sequence <= front.sequence) return false;
-    std::swap(front, ready_);
+    const auto now = std::chrono::steady_clock::now();
+    VideoFrame* newest = nullptr;
+    for (auto& frame : pending_)
+        if (frame.sequence != 0 && frame.due <= now && (!newest || frame.sequence > newest->sequence)) newest = &frame;
+    if (!newest) return false;
+    std::swap(front, *newest);
+    newest->sequence = 0;
+    for (auto& frame : pending_)
+        if (frame.sequence < front.sequence) frame.sequence = 0;
     return true;
+}
+
+std::optional<std::chrono::nanoseconds> EmuThread::NextFrameDelay() {
+    const std::scoped_lock lock(frame_mutex_);
+    const VideoFrame* next = nullptr;
+    for (const auto& frame : pending_)
+        if (frame.sequence != 0 && (!next || frame.due < next->due)) next = &frame;
+    if (!next) return std::nullopt;
+    return std::max(std::chrono::nanoseconds{0},
+                    std::chrono::nanoseconds(next->due - std::chrono::steady_clock::now()));
+}
+
+void EmuThread::DropFrames() {
+    const std::scoped_lock lock(frame_mutex_);
+    for (auto& frame : pending_) frame.sequence = 0;
 }
 
 void EmuThread::ApplyInput() {
@@ -111,17 +134,25 @@ void EmuThread::ApplyInput() {
         port.UpdateMouse(dx + input.mouse_rate_x, dy + input.mouse_rate_y, input.mouse_buttons);
 }
 
-void EmuThread::Publish() {
+void EmuThread::Publish(std::chrono::steady_clock::time_point due) {
     const auto fb = machine_->CurrentFramebuffer();
     if (!fb.rgba8888 || !fb.width || !fb.height) return;
     const std::size_t count = static_cast<std::size_t>(fb.width) * fb.height;
+    const std::span picture(fb.rgba8888, count);
+    if (!std::ranges::equal(picture, last_picture_)) {
+        last_picture_.assign(picture.begin(), picture.end());
+        pictures_drawn_.fetch_add(1, std::memory_order_relaxed);
+    }
     back_.pixels.resize(count);
     std::memcpy(back_.pixels.data(), fb.rgba8888, count * sizeof(u32));
     back_.width = fb.width;
     back_.height = fb.height;
     back_.sequence = ++sequence_;
+    back_.due = due;
     const std::scoped_lock lock(frame_mutex_);
-    std::swap(back_, ready_);
+    // Takes a free buffer, or the oldest frame's if the view has fallen behind.
+    std::swap(back_, *std::min_element(pending_.begin(), pending_.end(),
+                                       [](const auto& a, const auto& b) { return a.sequence < b.sequence; }));
 }
 
 void EmuThread::Run() {
@@ -153,10 +184,13 @@ void EmuThread::Run() {
             machine_->DrainStereoSamples(audio_buffer_);
             audio_.SetStretch(audio_stretch_.load(std::memory_order_relaxed));
             audio_.Push(audio_buffer_);
-            Publish();
-            frames_run_.fetch_add(1, std::memory_order_relaxed);
             frame_time = std::chrono::nanoseconds(
                 1000000000ULL * machine_->CyclesPerFrame() / machine_->ProfileSpec().cpu_clock_hz);
+            // `deadline` is when this frame was scheduled to start. Showing it a fixed time after
+            // that, rather than when it finishes, hides uneven host time per frame. Half a frame of
+            // slack absorbs a heavy frame; one later than that is shown at once.
+            Publish(stepped || uncapped ? Clock::now() : deadline + frame_time * 3 / 2);
+            emulated_ns_.fetch_add(frame_time.count(), std::memory_order_relaxed);
             {
                 const std::scoped_lock state(state_mutex_);
                 limit = max_frames_ > 0 && machine_->FrameCount() >= max_frames_;
@@ -175,9 +209,12 @@ void EmuThread::Run() {
             deadline = now;
             continue;
         }
-        // A late frame (or a resume after a pause) restarts the schedule rather than racing to catch up.
-        if (now > deadline + frame_time) deadline = now;
+        // Guest load is uneven, so a late frame keeps its place in the schedule and the following
+        // lighter frames make up the time. Falling further behind than this (sustained slowness, or
+        // a resume after a pause) restarts the schedule rather than racing to catch up.
+        constexpr int kMaxCatchUpFrames = 4;
         deadline += frame_time;
+        if (now > deadline + kMaxCatchUpFrames * frame_time) deadline = now;
         if (deadline > now)
             SDL_DelayPrecise(static_cast<Uint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count()));
     }

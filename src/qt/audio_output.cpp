@@ -14,6 +14,8 @@ constexpr int kMaxFrames = kRate / 5;
 // Gaps longer than this are pauses or stalls, not a measure of speed.
 constexpr double kMaxSpeedSampleSeconds = 0.25;
 constexpr double kSpeedSmoothing = 0.1;
+// Starting point for the averages, so playback begins at normal speed.
+constexpr double kNominalFrameSeconds = 1.0 / 60.0;
 constexpr double kQueueSmoothing = 0.05;
 // How strongly the queue level trims tempo around the measured speed.
 constexpr double kQueueGain = 0.5;
@@ -60,7 +62,7 @@ void AudioOutput::Clear() {
 int AudioOutput::QueuedFrames() const { return SDL_GetAudioStreamQueued(stream_) / kBytesPerFrame; }
 
 void AudioOutput::ResetTiming() {
-    speed_ = 1.0;
+    guest_avg_ = wall_avg_ = kNominalFrameSeconds;
     queued_avg_ = kTargetFrames;
     have_last_push_ = false;
 }
@@ -77,7 +79,10 @@ void AudioOutput::PushStretched(std::span<const i16> stereo) {
         const double wall = std::chrono::duration<double>(now - last_push_).count();
         if (wall > 0.0 && wall < kMaxSpeedSampleSeconds) {
             const double guest = static_cast<double>(frames) / kRate;
-            speed_ += kSpeedSmoothing * (guest / wall - speed_);
+            // Smooth both times rather than their ratio: frame intervals are uneven, and an
+            // average of ratios overstates speed and drains the queue.
+            guest_avg_ += kSpeedSmoothing * (guest - guest_avg_);
+            wall_avg_ += kSpeedSmoothing * (wall - wall_avg_);
         }
     }
     last_push_ = now;
@@ -89,7 +94,7 @@ void AudioOutput::PushStretched(std::span<const i16> stereo) {
     queued_avg_ += kQueueSmoothing * (queued - queued_avg_);
     const double correction = std::clamp(
         1.0 + kQueueGain * (queued_avg_ - kTargetFrames) / kTargetFrames, kMinCorrection, kMaxCorrection);
-    stretcher_->setTempo(std::clamp(speed_ * correction, kMinTempo, kMaxTempo));
+    stretcher_->setTempo(std::clamp(guest_avg_ / wall_avg_ * correction, kMinTempo, kMaxTempo));
 
     scratch_in_.resize(stereo.size());
     std::transform(stereo.begin(), stereo.end(), scratch_in_.begin(),

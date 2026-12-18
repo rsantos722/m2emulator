@@ -40,7 +40,8 @@ private:
     SDL_AudioStream* stream_;
     std::unique_ptr<soundtouch::SoundTouch> stretcher_;
     bool stretch_ = true;
-    double speed_ = 1.0;          // smoothed emulated-seconds per wall-second
+    double guest_avg_ = 0.0;      // smoothed emulated seconds per push
+    double wall_avg_ = 0.0;       // smoothed wall seconds per push; guest / wall is speed
     double queued_avg_ = 0.0;     // smoothed device queue level, frames
     Clock::time_point last_push_{};
     bool have_last_push_ = false;
