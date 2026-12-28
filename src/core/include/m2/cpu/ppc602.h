@@ -2,6 +2,7 @@
 
 #include "m2/bus/address_bus.h"
 #include "m2/common/types.h"
+#include "m2/cpu/execution_profile.h"
 
 #include <array>
 
@@ -400,6 +401,8 @@ class Ppc602 : public CacheSnooper {
     bool ExecuteSystem(u32 op);
     u32 ReadSpr(unsigned spr);
     bool WriteSpr(unsigned spr, u32 value);
+    friend class Machine;
+    ExecutionProfile* profile_ = nullptr;
     CpuId id_;
     AddressBus &bus_;
     CpuExecutionMode mode_ = CpuExecutionMode::Interpreter;

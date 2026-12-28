@@ -68,6 +68,7 @@ void PrintUsage() {
         << "  --frames <N>                              Frames to execute (default: 1)\n"
         << "  --bench                                   Time the emulation loop and print BENCH stats\n"
         << "  --warmup <N>                              Run N frames before timing or profiling starts\n"
+        << "  --cpu-profile                             Count PPC dispatches, register runs and data sharing after warmup\n"
         << "  --frame-profile <coarse|detail>           Report host time per emulator subsystem\n"
         << "      coarse: per-slice peripherals plus the whole CPU core\n"
         << "      detail: splits the CPU core into CPU, graphics engine and audio DSP\n"
@@ -144,6 +145,33 @@ void PrintGraphicsProfile(const m2::TriangleEngine::RasterStats& stats) {
                   << " host_ms=" << count.host_ns / 1000000U
                   << " ns_per_pixel=" << ns_per_pixel(count.host_ns, count.covered_pixels)
                   << '\n';
+    }
+}
+
+void PrintCpuProfile(const m2::ExecutionProfile& profile, m2::u64 cycles) {
+    const auto paired = profile.PairedDispatches();
+    const auto master = profile.Counts(m2::CpuId::Master).dispatched;
+    const auto slave = profile.Counts(m2::CpuId::Slave).dispatched;
+    std::cout << "\nCPU_PROFILE cycles=" << cycles << " both=" << paired
+              << " master_only=" << master - paired << " slave_only=" << slave - paired
+              << " neither=" << cycles - master - (slave - paired) << '\n';
+    for (const auto id : {m2::CpuId::Master, m2::CpuId::Slave}) {
+        const auto& c = profile.Counts(id);
+        const auto* name = id == m2::CpuId::Master ? "master" : "slave";
+        std::cout << "CPU_DISPATCH cpu=" << name << " total=" << c.dispatched
+                  << " integer=" << c.integer << " fp=" << c.floating
+                  << " branch=" << c.branches << " memory=" << c.memory
+                  << " other=" << c.other << " decoded_fetch_hits=" << c.decoded_fetch_hits << '\n'
+                  << "CPU_DATA cpu=" << name << " loads=" << c.loads << " stores=" << c.stores
+                  << " fast_hits=" << c.fast_data_hits << " sdram=" << c.sdram_accesses
+                  << " peer_after_store=" << c.peer_after_store
+                  << " store_after_peer_read=" << c.store_after_peer_read << '\n'
+                  << "CPU_REGISTER_RUNS cpu=" << name << " instructions=" << c.runs.instructions
+                  << " longest=" << c.runs.longest;
+        constexpr std::array labels{"1", "2_3", "4_7", "8_15", "16_31", "32_plus"};
+        for (std::size_t i = 0; i < labels.size(); ++i)
+            std::cout << " len_" << labels[i] << '=' << c.runs.counts[i];
+        std::cout << '\n';
     }
 }
 
@@ -334,6 +362,7 @@ int main(int argc, char** argv) {
     bool trace_mmio = false;
     bool bench = false;
     bool hash_output = false;
+    bool cpu_profile = false;
     bool frame_profile = false;
     bool frame_profile_detail = false;
     bool graphics_profile = false;
@@ -358,6 +387,7 @@ int main(int argc, char** argv) {
             }
             continue;
         }
+        if (arg == "--cpu-profile") { cpu_profile = true; continue; }
         if (arg == "--frame-profile" && (i + 1) < argc) {
             const std::string_view mode(argv[++i]);
             if (mode == "coarse") {
@@ -657,6 +687,7 @@ int main(int argc, char** argv) {
     const auto begin_measurement = [&]() {
         measured_frames_base = frames_executed;
         measured_cycles_base = emulated_cycles;
+        if (cpu_profile) machine.EnableCpuProfile(true);
         machine.Bulldog().GraphicsEngine().ClearRasterStats();
         machine.Bulldog().GraphicsEngine().SetRasterStatsEnabled(graphics_profile);
         if (frame_profile) {
@@ -753,6 +784,7 @@ int main(int argc, char** argv) {
         hash_cpu(machine.MasterCpu());
         hash_cpu(machine.SlaveCpu());
     }
+    if (cpu_profile) PrintCpuProfile(*machine.CpuProfile(), emulated_cycles - measured_cycles_base);
     if (bench || hash_output) std::cout << '\n';
     if (bench) {
         const m2::u64 measured_frames = frames_executed - measured_frames_base;

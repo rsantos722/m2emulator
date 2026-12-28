@@ -15,6 +15,7 @@ Ppc602::Ppc602(CpuId id, AddressBus &bus) : id_(id), bus_(bus) {
 }
 Ppc602::~Ppc602() { bus_.DetachCacheSnooper(id_); }
 void Ppc602::Reset(bool preserve_instruction_cache) {
+    if (profile_) profile_->EndWindow();
     if (!preserve_instruction_cache) {
         // A hard reset invalidates both caches. A soft reset (SRESET) leaves
         // them intact on real 602 silicon; guest boot code strobes the cache
@@ -65,6 +66,7 @@ void Ppc602::WriteMsr(u32 value) {
     state_.msr = value;
 }
 void Ppc602::RaiseException(u32 vector, u32 cause, bool next_instruction) {
+    if (profile_) profile_->EndWindow();
     state_.srr0 = state_.pc + (next_instruction ? 4U : 0U);
     state_.srr1 = (state_.msr & ((vector == 0xD00U || vector == 0x1300U)
                                   ? 0xFFFFU : 0x87C0FFFFU)) | cause;
@@ -267,6 +269,7 @@ u64 Ppc602::Load(u32 ea, unsigned width) {
         return 0;
     if ((state_.dabr & 0x3U) != 0 && CheckDataBreakpoint(ea, false))
         return 0;
+    if (profile_) profile_->Access(id_, pa, false, false);
     if (!attributes.cacheable || (state_.hid0 & kDataCacheEnable) == 0) {
         if (attributes.coherent)
             bus_.SnoopCoherentRead(pa, width, id_);
@@ -307,6 +310,7 @@ void Ppc602::Store(u32 ea, u64 value, unsigned width) {
         return;
     if ((state_.dabr & 0x3U) != 0 && CheckDataBreakpoint(ea, true))
         return;
+    if (profile_) profile_->Access(id_, pa, true, false);
     reservation_valid_ = false;
     const u32 line_address = pa & ~(kCacheLineBytes - 1U);
     if (attributes.coherent)
@@ -462,6 +466,7 @@ bool Ppc602::DispatchReference(u32 op) {
     return handled;
 }
 CycleCount Ppc602::Step() {
+    if (profile_) profile_->BeginStep(id_);
     if (state_.halted)
         return 1;
     fault_ = false;
@@ -540,6 +545,7 @@ CycleCount Ppc602::Step() {
     // Trace state is sampled before execution: mtmsr takes effect for the
     // following instruction, matching the 602's completion-time trace rule.
     const u32 trace_msr = state_.msr;
+    if (profile_) profile_->Dispatch(id_, op, decoded_hit);
     const unsigned primary = op >> 26U;
     const bool handled = handler != nullptr ? handler(*this, op) : DispatchReference(op);
     if (!handled) {

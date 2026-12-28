@@ -217,6 +217,11 @@ void Machine::ProcessPendingResets() {
     }
 }
 
+void Machine::EnableCpuProfile(bool enabled) {
+    cpu_profile_ = enabled ? std::make_unique<ExecutionProfile>(spec_.sdram_bytes) : nullptr;
+    master_cpu_.profile_ = slave_cpu_.profile_ = cpu_profile_.get();
+}
+
 void Machine::RunCycles(CycleCount cpu_cycles) {
     constexpr CycleCount kSliceCycles = 64U;
     CycleCount remaining = cpu_cycles;
@@ -421,6 +426,7 @@ void Machine::RunCyclesCore(CycleCount count) {
         if constexpr (Detail) profiler_.SetPhase(ProfileZone::CpuCore);
         if (const CycleCount horizon = BatchHorizon(count - i); horizon != 0) {
             const CycleCount done = RunBatch<Detail>(horizon);
+            if (cpu_profile_) cpu_profile_->EndWindow();
             if constexpr (Detail) profiler_.RecordCpuBatch(done);
             i += done - 1U;
             continue;
@@ -428,6 +434,7 @@ void Machine::RunCyclesCore(CycleCount count) {
         if constexpr (Detail) profiler_.SetPhase(ProfileZone::MasterCpu);
         master_cpu_.Step();
         FinishCycleAfterMaster<Detail>();
+        if (cpu_profile_) cpu_profile_->EndWindow();
     }
 }
 

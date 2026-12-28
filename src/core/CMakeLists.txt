@@ -2,6 +2,7 @@ add_library(m2core STATIC
   src/common/log.cpp
   src/common/scheduler.cpp
   src/bus/address_bus.cpp
+  src/cpu/execution_profile.cpp
   src/cpu/ppc602.cpp
   src/cpu/ppc602_cache.cpp
   src/cpu/ppc602_dispatch.cpp

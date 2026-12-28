@@ -33,6 +33,10 @@ public:
 
     explicit Machine(const MachineConfig& config = {});
 
+    // Start a fresh measurement, or detach the counters and release line history.
+    void EnableCpuProfile(bool enabled);
+    [[nodiscard]] const ExecutionProfile* CpuProfile() const noexcept { return cpu_profile_.get(); }
+
     void Reset();
     void SoftReset();
     void EjectDisc();
@@ -130,6 +134,7 @@ private:
     Ppc602 master_cpu_;
     Ppc602 slave_cpu_;
     MachineProfiler profiler_;
+    std::unique_ptr<ExecutionProfile> cpu_profile_;
     std::vector<u8> dbinfo_bytes_;
     ConsoleCallback console_cb_;
     bool pending_soft_reset_ = false;

@@ -201,6 +201,7 @@ struct Ppc602Handlers {
         const u32 pa = translation.pa_page | (ea & 0xFFFU);
         auto* line = cpu.FindDataCacheLine(pa);
         if (line == nullptr) return nullptr;
+        if (cpu.profile_) cpu.profile_->Access(cpu.id_, pa, Store, true);
         if constexpr (Store) {
             cpu.reservation_valid_ = false;
             line->dirty = true;

@@ -118,3 +118,27 @@ Run the unit tests (no ROMs or discs required):
 ```sh
 python3 -m unittest discover -s tools/bench -p 'test_*.py' -v
 ```
+
+## CPU execution profile
+
+Run the CLI directly with `--cpu-profile` to count guest activity. This example
+uses six short A presses to enter an IMSA race and measures frames 1500–1619.
+
+```sh
+./build/release/src/cli/m2emulator-cli --profile fz35s --ram 16 \
+  --rom "/path/to/boot.bin" --disc "/path/to/game.iso" \
+  --input 650:A:6 --input 740:A:6 --input 830:A:6 --input 920:A:6 \
+  --input 1000:A:6 --input 1080:A:6 --warmup 1500 --frames 1620 \
+  --cpu-profile --graphics-profile --hash --dump-frame build/race.ppm
+```
+
+- `CPU_PROFILE` divides cycles by which CPUs dispatched an instruction. Spin loops count as dispatches. Idle cycles and steps spent entering an interrupt can have no dispatch.
+- `CPU_DISPATCH` counts instructions by opcode class, including attempts that fault. `decoded_fetch_hits` counts reuse of the current decoded instruction block.
+- `CPU_DATA` counts translated loads and stores, including split accesses. `fast_hits` counts the decoded handler's direct data-cache path. For each physical 32-byte SDRAM line, `peer_after_store` counts accesses following a store by the other CPU, and `store_after_peer_read` counts stores following a read by the other CPU. This can include different words and excludes DMA, instruction fetches and cache maintenance.
+- `CPU_REGISTER_RUNS` groups consecutive integer and floating-point instructions per CPU. Branches, memory and other instructions, exceptions, resets and scheduler window boundaries end a run. Each length bucket counts runs. These are candidates for compilation. Fetch effects, timers and CPU ordering still need to be checked.
+
+For a Konami attract loop, omit inputs and supply the matching ROM and disc
+with `--profile konami`. Use disposable copies of the matching `--eeprom` and
+`--timekeeper` images where required. Restore the same initial copies for each run.
+Check the final frame and triangle counts before interpreting a window.
+Repeat with profiling disabled to compare hashes or measure throughput.
