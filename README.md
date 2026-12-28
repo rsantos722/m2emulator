@@ -13,7 +13,7 @@ See [COMPATIBILITY.md](COMPATIBILITY.md) for known software emulation status.
 - `src/core/` (`m2core`): Emulator core 
 - `src/cli/` (`m2emulator-cli`): Headless CLI runner.
 - `src/qt/` (`m2emulator`): Desktop frontend built on Qt 6.
-- - `src/frontend/`: Frontend profiles, settings, and helpers
+- `src/frontend/`: Frontend profiles, settings, and helpers
 - `tests/`: CTest.
 
 ## Building
