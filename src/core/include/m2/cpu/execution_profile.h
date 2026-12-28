@@ -20,6 +20,8 @@ struct RegisterRuns {
 
 struct CpuCounts {
     u64 dispatched = 0;
+    u64 block_entries = 0;
+    u64 block_instructions = 0;
     u64 branches = 0;
     u64 integer = 0;
     u64 floating = 0;
@@ -39,6 +41,11 @@ class ExecutionProfile {
 public:
     explicit ExecutionProfile(u32 sdram_bytes);
     void EndWindow() noexcept;
+    void RecordBlock(CpuId id, u64 instructions) noexcept {
+        auto& counts = cpus_[static_cast<unsigned>(id)];
+        ++counts.block_entries;
+        counts.block_instructions += instructions;
+    }
     void BeginStep(CpuId id) noexcept {
         if (id == CpuId::Master) master_dispatched_ = false;
     }

@@ -142,3 +142,16 @@ with `--profile konami`. Use disposable copies of the matching `--eeprom` and
 `--timekeeper` images where required. Restore the same initial copies for each run.
 Check the final frame and triangle counts before interpreting a window.
 Repeat with profiling disabled to compare hashes or measure throughput.
+
+## Portable block execution
+
+Add `--cpu-mode blocks` to a CLI run to try the portable block interpreter.
+The default is `--cpu-mode interpreter`. Both use the same instruction handlers.
+Blocks stay inside one resident instruction-cache line and run only during
+master CPU batches with the slave idle. Dual-CPU work still runs in lockstep.
+
+With `--cpu-profile`, a CPU that used blocks also prints `CPU_BLOCKS`.
+Divide `instructions` by `entries` for the mean executed block length.
+`fallback` counts instructions dispatched outside blocks, including lockstep
+execution. Compare `--hash` output across modes with identical inputs and
+initial persistent memory. Disable profilers for timing runs.

@@ -379,6 +379,7 @@ u32 Ppc602::FetchInstruction(u32 pa, bool cache_inhibited) {
             block.words[i] = bus_.Read32(base + i * 4U, id_);
     }
     block.handlers = {};
+    block.planned = false;
     set.least_recently_used = way ^ 1U;
     cached_instruction_set_ = &set;
     cached_instruction_block_ = &block;
@@ -504,11 +505,7 @@ CycleCount Ppc602::Step() {
     // permission/attribute checks. Keep cache enable, validity and generation
     // guards live; no fetch/LRU update occurs before the IABR check below.
     InstructionBlock* block = cached_instruction_block_;
-    const bool decoded_hit = predecode_enabled_ &&
-        (state_.hid0 & kInstructionCacheEnable) != 0 && block != nullptr && block->valid &&
-        cached_fetch_generation_ == translation_generation_ &&
-        cached_fetch_ea_base_ == (state_.pc & ~31U) &&
-        cached_fetch_pa_base_ == block->base;
+    const bool decoded_hit = HasDecodedMapping();
     if (!decoded_hit && !TranslateInstructionFast(state_.pc, pa, attributes)) {
         AdvanceTimersForStep();
         return 1;
@@ -541,6 +538,11 @@ CycleCount Ppc602::Step() {
     } else {
         op = FetchInstructionFast(pa, !attributes.cacheable);
     }
+    ExecuteDecoded(op, handler, decoded_hit);
+    return 1;
+}
+
+void Ppc602::ExecuteDecoded(u32 op, OpHandler handler, bool decoded_hit) {
     const u32 pc = state_.pc;
     // Trace state is sampled before execution: mtmsr takes effect for the
     // following instruction, matching the 602's completion-time trace rule.
@@ -572,12 +574,46 @@ CycleCount Ppc602::Step() {
         }
     }
     AdvanceTimersForStep();
-    return 1;
 }
+
+// Zero means that the caller must take the ordinary Step path, including
+// cold instruction fetches, precise debugging and interrupt delivery.
+CycleCount Ppc602::TryBlock(CycleCount budget, CycleCount& deferred, const bool& device_access) {
+    if (!HasDecodedMapping() || (state_.pc & 3U) || (state_.iabr & 2U) ||
+        (state_.msr & 0x600U) || IsIdle())
+        return 0;
+    auto& line = *cached_instruction_block_;
+    if (!line.planned) PlanBlocks(line);
+    const unsigned start = (state_.pc >> 2U) & 7U;
+    const unsigned end = line.ends[start];
+    CycleCount done = 0;
+    for (unsigned i = start; i < end && done < budget; ++i) {
+        // DEC can become pending on any instruction, including mid-block.
+        if ((state_.msr & 0x8000U) && (state_.external_irq_pending || state_.decrementer_pending))
+            break;
+        if (profile_) profile_->BeginStep(id_);
+        fault_ = false;
+        cached_instruction_set_->least_recently_used = cached_instruction_way_ ^ 1U;
+        ExecuteDecoded(line.words[i], line.handlers[i], true);
+        ++done;
+        // The device hook consumes earlier deferred cycles *inside* a load
+        // or store. The machine finishes the accessing cycle separately.
+        if (device_access) break;
+        ++deferred;
+        if (fault_) break;
+    }
+    if (profile_ && done) profile_->RecordBlock(id_, done);
+    return done;
+}
+
 CycleCount Ppc602::RunCycles(CycleCount budget_cycles) {
     CycleCount executed = 0;
-    while (executed < budget_cycles && !state_.halted)
-        executed += Step();
+    CycleCount deferred = 0;
+    while (executed < budget_cycles && !state_.halted) {
+        const auto done = mode_ == CpuExecutionMode::Blocks
+                              ? TryBlock(budget_cycles - executed, deferred, false) : 0;
+        executed += done ? done : Step();
+    }
     return executed;
 }
 } // namespace m2

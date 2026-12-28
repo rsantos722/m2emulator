@@ -410,4 +410,26 @@ Ppc602::OpHandler Ppc602::Decode(u32 op) noexcept {
         return &H::Integer;
     }
 }
+
+void Ppc602::PlanBlocks(InstructionBlock& line) noexcept {
+    // Decode only words already resident in the guest I-cache. Never fetch
+    // ahead from the bus, change replacement order or translate another page.
+    using H = Ppc602Handlers;
+    u8 end = 8;
+    for (unsigned i = 8; i-- > 0;) {
+        auto& handler = line.handlers[i];
+        if (!handler) handler = DecodeMemoized(line.words[i]);
+        // System and unresolved extended operations may change translation,
+        // interrupt state or cache contents. Leave them to the interpreter.
+        if (handler == &H::System || handler == &H::MoveMsr ||
+            handler == &H::NoOperation || handler == &H::Extended) {
+            end = static_cast<u8>(i);
+        } else if (handler == &H::Branch || handler == &H::BranchConditional ||
+                   handler == &H::BranchToLink || handler == &H::BranchToCount) {
+            end = static_cast<u8>(i + 1U);
+        }
+        line.ends[i] = end;
+    }
+    line.planned = true;
+}
 } // namespace m2

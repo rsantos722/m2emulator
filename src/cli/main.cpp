@@ -68,6 +68,7 @@ void PrintUsage() {
         << "  --frames <N>                              Frames to execute (default: 1)\n"
         << "  --bench                                   Time the emulation loop and print BENCH stats\n"
         << "  --warmup <N>                              Run N frames before timing or profiling starts\n"
+        << "  --cpu-mode <interpreter|blocks>           PPC execution backend (default: interpreter)\n"
         << "  --cpu-profile                             Count PPC dispatches, register runs and data sharing after warmup\n"
         << "  --frame-profile <coarse|detail>           Report host time per emulator subsystem\n"
         << "      coarse: per-slice peripherals plus the whole CPU core\n"
@@ -158,6 +159,10 @@ void PrintCpuProfile(const m2::ExecutionProfile& profile, m2::u64 cycles) {
     for (const auto id : {m2::CpuId::Master, m2::CpuId::Slave}) {
         const auto& c = profile.Counts(id);
         const auto* name = id == m2::CpuId::Master ? "master" : "slave";
+        if (c.block_entries)
+            std::cout << "CPU_BLOCKS cpu=" << name << " entries=" << c.block_entries
+                      << " instructions=" << c.block_instructions
+                      << " fallback=" << c.dispatched - c.block_instructions << '\n';
         std::cout << "CPU_DISPATCH cpu=" << name << " total=" << c.dispatched
                   << " integer=" << c.integer << " fp=" << c.floating
                   << " branch=" << c.branches << " memory=" << c.memory
@@ -383,6 +388,16 @@ int main(int argc, char** argv) {
         if (arg == "--profile" && (i + 1) < argc) {
             if (!ParseProfile(argv[++i], config.profile)) {
                 std::cerr << "Unknown profile: " << argv[i] << "\n";
+                return EXIT_FAILURE;
+            }
+            continue;
+        }
+        if (arg == "--cpu-mode") {
+            const std::string_view mode = i + 1 < argc ? argv[++i] : "";
+            if (mode == "interpreter") config.cpu_mode = m2::CpuExecutionMode::Interpreter;
+            else if (mode == "blocks") config.cpu_mode = m2::CpuExecutionMode::Blocks;
+            else {
+                std::cerr << "Expected interpreter or blocks for --cpu-mode\n";
                 return EXIT_FAILURE;
             }
             continue;

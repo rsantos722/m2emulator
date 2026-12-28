@@ -10,6 +10,7 @@ namespace m2 {
 
 enum class CpuExecutionMode : u8 {
     Interpreter = 0,
+    Blocks, // Portable, cached basic blocks with single-step fallback
     Jit, // Future x86_64 / ARM64 dynamic recompiler backend
 };
 
@@ -173,6 +174,10 @@ class Ppc602 : public CacheSnooper {
         /// Decoded handlers for words, filled lazily. Words change only when
         /// the block is filled (which clears these) or reset with the block.
         std::array<OpHandler, 8> handlers{};
+        // Exclusive end for each possible entry point. An empty span uses
+        // Step(). Refilled lines must discard both handlers and boundaries.
+        std::array<u8, 8> ends{};
+        bool planned = false;
     };
     struct InstructionSet {
         std::array<InstructionBlock, 2> ways{};
@@ -192,6 +197,15 @@ class Ppc602 : public CacheSnooper {
     u32 cached_fetch_ea_base_ = 0;
     u32 cached_fetch_pa_base_ = 0;
     u64 cached_fetch_generation_ = 0;
+    [[nodiscard]] bool HasDecodedMapping() const noexcept {
+        const auto* line = cached_instruction_block_;
+        return predecode_enabled_ && (state_.hid0 & kInstructionCacheEnable) != 0 &&
+               line != nullptr && line->valid && cached_fetch_generation_ == translation_generation_ &&
+               cached_fetch_ea_base_ == (state_.pc & ~31U) && cached_fetch_pa_base_ == line->base;
+    }
+    void PlanBlocks(InstructionBlock& line) noexcept;
+    void ExecuteDecoded(u32 op, OpHandler handler, bool decoded_hit);
+    CycleCount TryBlock(CycleCount budget, CycleCount& deferred, const bool& device_access);
     u32 FetchInstruction(u32 pa, bool cache_inhibited);
     [[nodiscard]] u32 FetchInstructionFast(u32 pa, bool cache_inhibited) {
         if (!cache_inhibited && (state_.hid0 & kInstructionCacheEnable) != 0 &&

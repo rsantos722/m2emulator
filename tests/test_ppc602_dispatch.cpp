@@ -61,7 +61,7 @@ bool SameState(const Ppc602State &x, const Ppc602State &y) {
            x.dabr == y.dabr && x.tcr == y.tcr && x.ibr == y.ibr && x.esasrr == y.esasrr &&
            x.sebr == y.sebr && x.ser == y.ser && x.sp == y.sp && x.lt == y.lt &&
            x.mmu == y.mmu && x.decrementer_pending == y.decrementer_pending &&
-           x.halted == y.halted;
+           x.halted == y.halted && x.external_irq_pending == y.external_irq_pending && x.pvr == y.pvr;
 }
 
 u32 RandomRegister(Rng &rng) {
@@ -364,6 +364,104 @@ int main() {
             CHECK(SameState(fast.cpu->State(), reference.cpu->State()));
         }
         CHECK(fast.cpu->State().pc == (instruction_breakpoint ? 0x1300U : 0x300U));
+    }
+    // Variable budgets enter in the middle of lines and stop on either side
+    // of a branch. Compare against the unit-probing interpreter after every
+    // chunk, including the cache contents made visible by a final DMA read.
+    fast.cpu->SetExecutionMode(CpuExecutionMode::Blocks);
+    const auto compare_chunk = [&](CycleCount cycles) {
+        const auto ran = fast.cpu->RunCycles(cycles);
+        for (CycleCount i = 0; i < cycles; ++i) reference.cpu->Step();
+        return ran == cycles && SameState(fast.cpu->State(), reference.cpu->State()) &&
+               same_memory() && fast.bus.WriteGeneration() == reference.bus.WriteGeneration();
+    };
+    for (unsigned trial = 0; trial < 512; ++trial) {
+        reset_memory(rng.Next());
+        Ppc602State state{};
+        Randomize(rng, state);
+        state.pc = kCode;
+        state.msr = 0x2000U;
+        state.gpr[10] = kData;
+        state.gpr[11] = 28;
+        const auto hid = kIcacheEnable | (trial % 2U ? 0x4000U : 0U);
+        for (Core* core : {&fast, &reference}) {
+            core->cpu->Reset();
+            Seed(*core, state, hid);
+            for (unsigned i = 0; i < memory_program.size(); ++i)
+                WriteBe32(core->Ram(kCode + i * 4U, 4), memory_program[i]);
+        }
+        for (unsigned chunk = 0; chunk < 12; ++chunk) {
+            if (chunk == 6)
+                for (Core* core : {&fast, &reference}) core->bus.DmaWrite(kData, 64);
+            CHECK(compare_chunk(rng.Below(32)));
+        }
+        for (Core* core : {&fast, &reference}) core->bus.DmaRead(kData, 64);
+        CHECK(same_memory());
+    }
+
+    // Rotate three loops through two cache ways. Each refill has a different
+    // branch position, so reusing the previous line's plan is observable.
+    for (Core* core : {&fast, &reference}) core->cpu->Reset();
+    for (unsigned visit = 0; visit < 96; ++visit) {
+        const u32 base = kCode + (visit % 3U) * 0x800U;
+        const u32 branch = 1U + rng.Below(7);
+        Ppc602State state{};
+        state.pc = base;
+        state.ctr = 2;
+        state.msr = 0x2000U;
+        for (Core* core : {&fast, &reference}) {
+            Seed(*core, state, kIcacheEnable);
+            for (unsigned i = 0; i < 8; ++i)
+                core->bus.Write32(base + 4U * i, dform(14, 3, 3, i + 1U));
+            // bdnz back to the first word, then fall through on pass two.
+            core->bus.Write32(base + 4U * branch, 0x42000000U | ((0U - 4U * branch) & 0xfffcU));
+        }
+        CHECK(compare_chunk(2U * (branch + 1U)));
+        CHECK(fast.cpu->State().pc == base + 4U * (branch + 1U));
+        CHECK(fast.cpu->State().gpr[3] == branch * (branch + 1U));
+    }
+
+    // Rewriting an instruction must preserve the old plan until icbi. Make
+    // the replacement a branch so stale boundaries would execute past it.
+    for (Core* core : {&fast, &reference}) {
+        core->cpu->Reset();
+        Ppc602State state{};
+        state.pc = kCode;
+        state.gpr[4] = kCode;
+        Seed(*core, state, kIcacheEnable);
+        core->bus.Write32(kCode, 0x60000000U);
+        core->bus.Write32(kCode + 4, dform(14, 3, 3, 1));
+        core->bus.Write32(kCode + 8, 0x4bfffff8U);
+        core->bus.Write32(kCode + 32, xform(982, 0, 0, 4));
+        core->bus.Write32(kCode + 36, 0x4bffffdcU);
+    }
+    CHECK(compare_chunk(6));
+    for (Core* core : {&fast, &reference}) core->bus.Write32(kCode + 4, 0x4bfffffcU);
+    CHECK(compare_chunk(3));
+    CHECK(fast.cpu->State().gpr[3] == 3);
+    for (Core* core : {&fast, &reference}) core->cpu->MutableState().pc = kCode + 32;
+    CHECK(compare_chunk(10));
+    CHECK(fast.cpu->State().gpr[3] == 3 && fast.cpu->State().pc == kCode);
+
+    // A decrementer edge, faulting FP operation and breakpoint must all
+    // preempt the following addi at the interpreter's exact cycle.
+    for (const u32 vector : {0x900U, 0x800U, 0x1300U, 0xd00U}) {
+        for (Core* core : {&fast, &reference}) {
+            core->cpu->Reset();
+            Ppc602State state{};
+            state.pc = kCode;
+            if (vector == 0x900U) { state.msr = 0x8000U; state.dec = 1; }
+            if (vector == 0x1300U) state.iabr = (kCode + 8U) | 2U;
+            if (vector == 0xd00U) state.msr = 0x400U;
+            Seed(*core, state, kIcacheEnable);
+            core->bus.Write32(kCode, 0x60000000U);
+            core->bus.Write32(kCode + 4, dform(14, 3, 3, 1));
+            core->bus.Write32(kCode + 8, vector == 0x800U ? 0xec00002aU : dform(14, 3, 3, 2));
+            core->bus.Write32(kCode + 12, dform(14, 3, 3, 4));
+        }
+        CHECK(compare_chunk(vector == 0xd00U ? 1 : 3));
+        CHECK(fast.cpu->State().pc == vector);
+        CHECK(fast.cpu->State().gpr[3] == (vector == 0xd00U ? 0U : 1U));
     }
     return EXIT_SUCCESS;
 }

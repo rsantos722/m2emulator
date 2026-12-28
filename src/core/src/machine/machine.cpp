@@ -371,6 +371,12 @@ CycleCount Machine::RunBatch(CycleCount limit) {
     if (!batch_runs_slave_) {
         while (done < limit) {
             if constexpr (Detail) profiler_.SetPhase(ProfileZone::MasterCpu);
+            if (master_cpu_.ExecutionMode() == CpuExecutionMode::Blocks) {
+                const auto ran = master_cpu_.TryBlock(limit - done, batch_deferred_, batch_device_access_);
+                done += ran;
+                if (batch_device_access_) break;
+                if (ran) continue;
+            }
             master_cpu_.Step();
             ++done;
             if (batch_device_access_) break;

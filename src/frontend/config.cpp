@@ -445,7 +445,7 @@ bool ExpandConfigArguments(int argc, char** argv, const GlobalSettings& global,
     bool commands_set = false;
     // Walk options, not values: a shell command or filename may itself be "--config".
     constexpr std::string_view value_options[] = {
-        "--profile", "--ram", "--rom", "--dbinfo", "--disc", "--hard-disk", "--superdisk", "--sram",
+        "--profile", "--cpu-mode", "--ram", "--rom", "--dbinfo", "--disc", "--hard-disk", "--superdisk", "--sram",
         "--storage-card-rom", "--storage-card", "--arcade-dips", "--eeprom", "--timekeeper", "--ymz-rom",
         "--nvram", "--remote", "--cmd", "--scale", "--max-frames", "--config", "--frames", "--steps",
         "--dump-audio", "--dump-frame", "--input", "--gun", "--mouse-input", "--pads", "--eject-disc",

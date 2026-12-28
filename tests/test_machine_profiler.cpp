@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 #include "m2/bus/memory_map.h"
@@ -79,8 +80,12 @@ int main() {
 
     // Detail mode must use the same batching as normal execution, including
     // batches interrupted by master/slave MMIO and device event horizons.
-    for (const bool busy_slave : {false, true}) {
-        m2::Machine plain_batch, detailed_batch;
+    for (const auto& [mode, busy_slave] : {
+             std::pair{m2::CpuExecutionMode::Interpreter, false},
+             std::pair{m2::CpuExecutionMode::Interpreter, true},
+             std::pair{m2::CpuExecutionMode::Blocks, false},
+             std::pair{m2::CpuExecutionMode::Blocks, true}}) {
+        m2::Machine plain_batch, detailed_batch({m2::HardwareProfile::FZ35S, mode});
         for (auto* instance : {&plain_batch, &detailed_batch}) {
             constexpr m2::u32 code = m2::mem::kSdramBase + 0x1000U;
             const m2::u32 program[]{
@@ -94,6 +99,7 @@ int main() {
             for (auto* cpu : {&instance->MasterCpu(), &instance->SlaveCpu()}) {
                 auto& state = cpu->MutableState();
                 state.pc = code;
+                if (mode == m2::CpuExecutionMode::Blocks) state.hid0 |= 0x8000U;
                 state.msr = 0;
                 state.gpr[5] = code + (cpu == &instance->MasterCpu() ? 0x100U : 0x104U);
                 state.gpr[6] = m2::mem::kBdaBase;
@@ -143,6 +149,13 @@ int main() {
         const auto& slave = profile.Counts(m2::CpuId::Slave);
         constexpr auto iterations = (1U + 63U + 65U + 1512U + 4099U) / 4U;
         CHECK(master.dispatched == iterations * 4U);
+        if (mode == m2::CpuExecutionMode::Blocks && !busy_slave) {
+            CHECK(master.block_entries > 0 && master.block_instructions > master.block_entries);
+            CHECK(master.block_instructions < master.dispatched); // cold fetch and single steps
+        } else {
+            CHECK(master.block_entries == 0 && master.block_instructions == 0);
+        }
+        CHECK(slave.block_entries == 0);
         CHECK(master.integer == iterations && master.branches == iterations);
         CHECK(master.memory == iterations * 2U && master.other == 0U);
         CHECK(master.runs.counts[0] == iterations && master.runs.longest == 1U);
