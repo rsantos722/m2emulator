@@ -1,17 +1,13 @@
-# Software Compatibility List
-
-Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system builds, commercial/kiosk discs, prototypes, and SDK samples.
+# Known Software Compatibility List
 
 ## Status Key
 
 | Status | Meaning |
 | --- | --- |
-| `Nothing` | Does not boot or not yet tested |
-| `Boots` | Executes boot code / initializes hardware |
-| `Intro / Menu` | Reaches intro screens, attract mode, or menus |
-| `In-Game` | Enters gameplay / main application with major issues |
-| `Playable` | Completes with minor graphical, audio, or timing issues |
-| `Perfect` | Runs accurately with no known issues |
+| `Nothing` | Does not boot |
+| `Boots` | Does not run past initialization |
+| `Playable` | Runs with issues, or works perfectly but cannot run at full speed |
+| `Perfect` | Runs at full speed on host hardware with no known issues |
 
 ---
 
@@ -33,7 +29,7 @@ Known publicly dumped **3DO M2 / Panasonic M2 / M2X** firmware, operating system
 
 ---
 
-## Konami M2 Arcade
+## Konami M2
 
 | Title | Revision / Code | Year | Profile | Status | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -79,7 +75,7 @@ Each disc checks its game ID and region in the 93C46 EEPROM (and M48T58 timekeep
 
 ---
 
-## Prototypes & Demo Compilations
+## Prototypes
 
 | Title | Build / Notes | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
@@ -94,7 +90,7 @@ Each disc checks its game ID and region in the 93C46 EEPROM (and M48T58 timekeep
 
 ---
 
-## Panasonic M2 / M2X Kiosk & Commercial Software
+## Kiosk/Commercial Software
 
 | Title | Version / Discs | Profile | Status | Notes |
 | --- | --- | --- | --- | --- |
@@ -157,7 +153,7 @@ Each disc checks its game ID and region in the 93C46 EEPROM (and M48T58 timekeep
 | `graphics/fonts/showmessage` | Command-line text rendering | `Playable` | |
 | `graphics/fonts/transform` | Interactive text transforms | `Playable` | |
 
-### Audio (DSPP) Samples
+### Audio Samples
 
 | Sample | Focus | Status | Notes |
 | --- | --- | --- | --- |
