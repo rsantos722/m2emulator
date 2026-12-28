@@ -1,24 +1,24 @@
 # m2emulator
 
-Experimental cross-platform emulator for 3DO M2 / M2X software (FZ-35S/FZ-21S titles, developer kits, Konami M2 arcade hardware, and Panasonic M2/M2X kiosks).
+m2emulator is an experimental cross-platform emulator for 3DO M2 software that can emulate an FZ-21S, FZ-35S, the devkit, or Konami M2. The emulator is a work in progress but already has an extremely high level of compatibility, and all known publicly-available software function properly. As the current focus is to keep this cycle-accurate, some software cannot run at full-speed yet.
 
-> Work in progress. Features, CLI flags, and the UI may change.
+The application is designed on purpose to give maximum flexibility in terms of hardware setup, so all software from the past, present, or future could potentially run. I have attempted to make the GUI as user friendly as possible with automatic setup for known software so you don't have to deal with most of the available options. As more software is discovered, I will try to keep this updated with automatic setup profiles.
 
 ## Compatibility
 
-See [COMPATIBILITY.md](COMPATIBILITY.md) for tracked M2/M2X software and current emulation status.
+See [COMPATIBILITY.md](COMPATIBILITY.md) for known software emulation status.
 
 ## Structure
 
-- `src/core/` (`m2core`): Platform-agnostic emulator core (dual PPC602, memory bus, Bulldog ASIC, CDE, board expansions, scheduler).
-- `src/frontend/`: Shared launch profiles, settings, ROM inspection, and media helpers.
-- `src/cli/` (`m2emulator-cli`): Headless CLI runner for bring-up and debugging.
-- `src/qt/` (`m2emulator`): Qt 6 desktop frontend (uses SDL3 for audio and gamepads).
-- `tests/`: CTest unit tests.
+- `src/core/` (`m2core`): Emulator core 
+- `src/cli/` (`m2emulator-cli`): Headless CLI runner.
+- `src/qt/` (`m2emulator`): Desktop frontend built on Qt 6.
+- - `src/frontend/`: Frontend profiles, settings, and helpers
+- `tests/`: CTest.
 
 ## Building
 
-Requires a C++20 compiler, CMake (>= 3.24), Ninja, and zlib. For the desktop frontend (`m2emulator`), also install Qt (>= 6.5, `Widgets` and `OpenGLWidgets`) and SDL (>= 3.2); on macOS with Homebrew, `brew install qtbase sdl3`.
+Requires a C++20 compiler, CMake (>= 3.24), Ninja, and zlib. Desktop frontend requires Qt (>= 6.5, `Widgets` and `OpenGLWidgets`) and SDL (>= 3.2).
 
 ```sh
 cmake --preset debug
@@ -34,23 +34,6 @@ Run the desktop app or headless CLI:
 ./build/debug/src/qt/m2emulator
 ./build/debug/src/cli/m2emulator-cli --profile fz35s --frames 1
 ```
-
-## Profiling
-
-Use a Release build for profiling. `--frame-profile` breaks down frame time by subsystem:
-
-```sh
-./build/release/src/cli/m2emulator-cli --profile fz35s \
-  --rom path/to/boot-rom.bin --disc path/to/game.iso \
-  --frames 600 --bench --frame-profile detail --hash
-```
-
-- `coarse` separates the CPU core from per-slice peripherals.
-- `detail` splits the CPU core into master/slave PPC602, interrupts, Triangle Engine, and DSPP.
-
-Profiling samples a host-side phase tag rather than timing individual emulated steps, so `--hash` output is unaffected (expect a few percent overhead while enabled).
-
-`--graphics-profile` prints triangle and covered-pixel counts grouped by rasterizer state (texture, blend, depth, source-read, flat color) and blend mode, including pixels rejected before shading. Counters persist across guest resets. Pass `--reference-rasterizer` to disable rasterizer fast paths for A/B timing and hash checks.
 
 ## License
 
