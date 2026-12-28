@@ -1,6 +1,6 @@
 # m2emulator
 
-m2emulator is an experimental cross-platform emulator for 3DO M2 software that can emulate an FZ-21S, FZ-35S, the devkit, or Konami M2. The emulator is a work in progress but already has an extremely high level of compatibility, and all known publicly-available software function properly. As the current focus is to keep this cycle-accurate, some software cannot run at full-speed yet.
+m2emulator is an experimental cross-platform emulator for 3DO M2 software that can emulate an FZ-21S, FZ-35S, the devkit, or Konami M2. The emulator is a work in progress but already has an extremely high level of compatibility, and most known publicly-available software function properly. The current focus is accuracy over speed, so some software cannot run at full-speed yet.
 
 The application is designed on purpose to give maximum flexibility in terms of hardware setup, so all software from the past, present, or future could potentially run. I have attempted to make the GUI as user friendly as possible with automatic setup for known software so you don't have to deal with most of the available options. As more software is discovered, I will try to keep this updated with automatic setup profiles.
 
